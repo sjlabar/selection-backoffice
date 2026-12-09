@@ -37,6 +37,8 @@ export type HomeCounts = {
   negative_or_zero: number;
   adjustments_pending: number;
   sync_failed: number;
+  courier_not_received: number;
+  not_found_open: number;
 };
 
 export function listSkus(): Promise<SkuListRow[]> {
@@ -83,7 +85,9 @@ export async function homeCounts(): Promise<HomeCounts> {
         FROM stock_movements
         WHERE movement_type = 'adjustment' AND approval_status = 'pending'
       ) AS adjustments_pending,
-      (SELECT count(*)::int FROM shopify_inventory_sync WHERE status = 'failed') AS sync_failed
+      (SELECT count(*)::int FROM shopify_inventory_sync WHERE status = 'failed') AS sync_failed,
+      (SELECT count(*)::int FROM returns_courier_returned_not_received) AS courier_not_received,
+      (SELECT count(*)::int FROM returns_not_found_open) AS not_found_open
   `);
   return (
     rows[0] ?? {
@@ -97,6 +101,8 @@ export async function homeCounts(): Promise<HomeCounts> {
       negative_or_zero: 0,
       adjustments_pending: 0,
       sync_failed: 0,
+      courier_not_received: 0,
+      not_found_open: 0,
     }
   );
 }

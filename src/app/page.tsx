@@ -26,7 +26,7 @@ export default async function HomePage() {
         <h1>Queues</h1>
         <p className="lede">
           {counts
-            ? `${counts.orders} orders, ${counts.products} products, and ${counts.skus} SKUs. ${counts.booked_waiting} booked ${counts.booked_waiting === 1 ? "parcel is" : "parcels are"} waiting for pickup. ${counts.cn_pending} prepaid ${counts.cn_pending === 1 ? "parcel still has" : "parcels still have"} no CN.`
+            ? `${counts.orders} orders, ${counts.products} products, and ${counts.skus} SKUs. ${counts.booked_waiting} booked ${counts.booked_waiting === 1 ? "parcel is" : "parcels are"} waiting for pickup. ${counts.cn_pending} prepaid ${counts.cn_pending === 1 ? "parcel still has" : "parcels still have"} no CN. ${counts.courier_not_received} returned by the courier and not received. ${counts.not_found_open} not-found ${counts.not_found_open === 1 ? "scan is" : "scans are"} open.`
             : "The queue counts that need later tables stay blank."}
         </p>
       </header>
@@ -54,7 +54,11 @@ export default async function HomePage() {
                               ? counts.adjustments_pending
                               : tile.live === "syncFailed" && counts
                                 ? counts.sync_failed
-                                : null;
+                                : tile.live === "courierNotReceived" && counts
+                                  ? counts.courier_not_received
+                                  : tile.live === "notFoundOpen" && counts
+                                    ? counts.not_found_open
+                                    : null;
                 return (
                   <li key={tile.label}>
                     <Link href={tile.href}>{tile.label}</Link>

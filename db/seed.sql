@@ -545,3 +545,30 @@ BEGIN
     );
   END LOOP;
 END $$;
+
+-- Example not-found scan. #9002 stays courier-returned and not received, so the
+-- pending list has a row. This batch is R-EX and is not the live scanning batch.
+DO $$
+DECLARE
+  v_actor bigint;
+  v_batch bigint;
+BEGIN
+  SELECT id INTO v_actor
+  FROM users
+  WHERE email = 'dispatch.placeholder@selection.pk';
+
+  v_batch := open_return_batch(
+    p_actor => v_actor,
+    p_batch_no => 'R-EX-9001',
+    p_notes => 'EXAMPLE: not a real returns batch'
+  );
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM return_scans
+    WHERE batch_id = v_batch
+      AND cn_norm = normalize_return_cn('MX7590000999')
+  ) THEN
+    PERFORM record_return_scan(v_batch, 'mx7590000999', v_actor, NULL);
+  END IF;
+END $$;

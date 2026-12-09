@@ -6,7 +6,7 @@ export type NavItem = {
 };
 
 // Top-level screens from the Phase 0 wireframes (11).
-// Products, Orders, Dispatch, and Stock are working. The rest are placeholders.
+// Products, Orders, Dispatch, Stock, and Returns are working. The rest are placeholders.
 export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/", label: "Home", ready: true, screen: "Home / queues" },
   { href: "/orders", label: "Orders", ready: true, screen: "Order list and detail" },
@@ -14,7 +14,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/products", label: "Products", ready: true, screen: "Products and SKUs" },
   { href: "/stock", label: "Stock", ready: true, screen: "Stock and movements" },
   { href: "/dispatch", label: "Dispatch", ready: true, screen: "Dispatch and booking" },
-  { href: "/returns", label: "Returns", ready: false, screen: "Returns scan" },
+  { href: "/returns", label: "Returns", ready: true, screen: "Returns scan" },
   { href: "/payments", label: "Payments", ready: false, screen: "Courier payments" },
   { href: "/expenses", label: "Expenses", ready: false, screen: "Expenses" },
   { href: "/parties", label: "Parties", ready: false, screen: "Party bills and ledger" },
@@ -32,7 +32,9 @@ export type HomeTile = {
     | "openingReview"
     | "negativeStock"
     | "adjustmentsPending"
-    | "syncFailed";
+    | "syncFailed"
+    | "courierNotReceived"
+    | "notFoundOpen";
 };
 
 export type HomeGroup = {
@@ -54,8 +56,8 @@ export const HOME_GROUPS: readonly HomeGroup[] = [
   {
     title: "Returns",
     tiles: [
-      { label: "Returned (courier), not received", href: "/returns" },
-      { label: "Not-found scans open", href: "/returns" },
+      { label: "Returned (courier), not received", href: "/returns#pending", live: "courierNotReceived" },
+      { label: "Not-found scans open", href: "/returns#not-found", live: "notFoundOpen" },
     ],
   },
   {
