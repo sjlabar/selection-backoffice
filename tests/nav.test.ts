@@ -23,9 +23,9 @@ describe("navigation", () => {
     );
   });
 
-  it("marks Home, Orders, Products, and Dispatch as built", () => {
+  it("marks Home, Orders, Products, Stock, and Dispatch as built", () => {
     const ready = NAV_ITEMS.filter((item) => item.ready).map((item) => item.href);
-    assert.deepEqual(ready, ["/", "/orders", "/products", "/dispatch"]);
+    assert.deepEqual(ready, ["/", "/orders", "/products", "/stock", "/dispatch"]);
   });
 
   it("includes the home queue tiles from the wireframe", () => {

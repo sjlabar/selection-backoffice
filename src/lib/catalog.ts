@@ -33,6 +33,10 @@ export type HomeCounts = {
   open_reviews: number;
   booked_waiting: number;
   cn_pending: number;
+  opening_review: number;
+  negative_or_zero: number;
+  adjustments_pending: number;
+  sync_failed: number;
 };
 
 export function listSkus(): Promise<SkuListRow[]> {
@@ -71,7 +75,15 @@ export async function homeCounts(): Promise<HomeCounts> {
       (SELECT count(*)::int FROM skus) AS skus,
       (SELECT count(*)::int FROM sku_review_queue WHERE status = 'open') AS open_reviews,
       (SELECT count(*)::int FROM shipments_booked_not_picked_up) AS booked_waiting,
-      (SELECT count(*)::int FROM shipments_cn_pending) AS cn_pending
+      (SELECT count(*)::int FROM shipments_cn_pending) AS cn_pending,
+      (SELECT count(*)::int FROM stock_opening_review WHERE status = 'open') AS opening_review,
+      (SELECT count(*)::int FROM stock_negative_or_zero) AS negative_or_zero,
+      (
+        SELECT count(*)::int
+        FROM stock_movements
+        WHERE movement_type = 'adjustment' AND approval_status = 'pending'
+      ) AS adjustments_pending,
+      (SELECT count(*)::int FROM shopify_inventory_sync WHERE status = 'failed') AS sync_failed
   `);
   return (
     rows[0] ?? {
@@ -81,6 +93,10 @@ export async function homeCounts(): Promise<HomeCounts> {
       open_reviews: 0,
       booked_waiting: 0,
       cn_pending: 0,
+      opening_review: 0,
+      negative_or_zero: 0,
+      adjustments_pending: 0,
+      sync_failed: 0,
     }
   );
 }

@@ -46,7 +46,15 @@ export default async function HomePage() {
                       ? counts.booked_waiting
                       : tile.live === "cnPending" && counts
                         ? counts.cn_pending
-                        : null;
+                        : tile.live === "openingReview" && counts
+                          ? counts.opening_review
+                          : tile.live === "negativeStock" && counts
+                            ? counts.negative_or_zero
+                            : tile.live === "adjustmentsPending" && counts
+                              ? counts.adjustments_pending
+                              : tile.live === "syncFailed" && counts
+                                ? counts.sync_failed
+                                : null;
                 return (
                   <li key={tile.label}>
                     <Link href={tile.href}>{tile.label}</Link>

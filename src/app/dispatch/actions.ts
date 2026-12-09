@@ -165,7 +165,18 @@ export async function confirmHandover(formData: FormData): Promise<void> {
   if (pickupRaw.length > 0 && pickupAt === null) {
     redirectDispatch({ error: "Pickup time is not a real date." }, "loadsheets");
   }
-  const result = await handOverSheet({ loadsheetId, handedTo, pickupAt });
+  const negativeOverride = formData.get("negative_override") === "1";
+  const overrideReason = first(formData, "override_reason");
+  if (negativeOverride && overrideReason.length === 0) {
+    redirectDispatch({ error: "A negative-stock override needs a reason." }, "loadsheets");
+  }
+  const result = await handOverSheet({
+    loadsheetId,
+    handedTo,
+    pickupAt,
+    negativeOverride,
+    overrideReason: negativeOverride ? overrideReason : null,
+  });
   if (!result.ok) redirectDispatch({ error: result.error }, "loadsheets");
   redirectDispatch(
     { notice: "Loadsheet handed over. The orders are Dispatched." },
@@ -178,7 +189,16 @@ export async function confirmHandDelivery(formData: FormData): Promise<void> {
   if (!isOrderId(shipmentId)) {
     redirectDispatch({ error: "That parcel was not found." }, "hand");
   }
-  const result = await handOverByHand(shipmentId);
+  const negativeOverride = formData.get("negative_override") === "1";
+  const overrideReason = first(formData, "override_reason");
+  if (negativeOverride && overrideReason.length === 0) {
+    redirectDispatch({ error: "A negative-stock override needs a reason." }, "hand");
+  }
+  const result = await handOverByHand({
+    shipmentId,
+    negativeOverride,
+    overrideReason: negativeOverride ? overrideReason : null,
+  });
   if (!result.ok) redirectDispatch({ error: result.error }, "hand");
   redirectDispatch({ notice: "Hand delivery handed over. The order is Dispatched." }, "hand");
 }

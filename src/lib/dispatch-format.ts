@@ -1,4 +1,4 @@
-export const DISPATCH_ACTOR_EMAIL = "dispatch.placeholder@selection.pk";
+export { WAREHOUSE_ACTOR_EMAIL as DISPATCH_ACTOR_EMAIL } from "@/lib/actors";
 
 export function formatWaiting(seconds: number | string): string {
   const value = typeof seconds === "number" ? seconds : Number(seconds);

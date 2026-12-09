@@ -21,6 +21,7 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
 
   afterEach(async () => {
     await client.query("ROLLBACK TO SAVEPOINT clean");
+    await client.query("SET CONSTRAINTS ALL DEFERRED");
   });
 
   after(async () => {
@@ -75,10 +76,14 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
         "shipment_cn_review",
         "shipment_orders",
         "shipments",
+        "shopify_inventory_sync",
         "sku_aliases",
         "sku_cost_history",
         "sku_review_queue",
         "skus",
+        "stock_locations",
+        "stock_movements",
+        "stock_opening_review",
         "users",
       ],
     );
@@ -1124,5 +1129,634 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
     });
 
     await expectDbError(`DELETE FROM shipments WHERE id = $1`, [codShipment], /shipments rows are not deleted/);
+  });
+
+  async function userIdByEmail(email: string): Promise<string> {
+    const result = await client.query<{ id: string }>(
+      `SELECT id::text FROM users WHERE email = $1`,
+      [email],
+    );
+    const id = result.rows[0]?.id;
+    assert.ok(id, email);
+    return id;
+  }
+
+  async function locationId(code: string): Promise<string> {
+    const result = await client.query<{ id: string }>(
+      `SELECT id::text FROM stock_locations WHERE code = $1`,
+      [code],
+    );
+    const id = result.rows[0]?.id;
+    assert.ok(id, code);
+    return id;
+  }
+
+  async function insertSku(productCode: string): Promise<string> {
+    await client.query(`INSERT INTO products (product_code) VALUES ($1)`, [productCode]);
+    const sku = await client.query<{ id: string }>(
+      `INSERT INTO skus (product_id, sku_code)
+       SELECT id, $1 FROM products WHERE product_code = $1
+       RETURNING id::text`,
+      [productCode],
+    );
+    const id = sku.rows[0]?.id;
+    assert.ok(id);
+    return id;
+  }
+
+  async function onHand(skuId: string, code: string): Promise<number> {
+    const result = await client.query<{ qty: number }>(
+      `
+      SELECT coalesce(h.qty_on_hand, 0)::int AS qty
+      FROM stock_locations AS l
+      LEFT JOIN stock_on_hand_by_location AS h
+        ON h.location_id = l.id AND h.sku_id = $1::bigint
+      WHERE l.code = $2
+      `,
+      [skuId, code],
+    );
+    return result.rows[0]?.qty ?? 0;
+  }
+
+  async function addLine(orderId: string, skuId: string, qty = 1, lineNo = 1): Promise<string> {
+    const result = await client.query<{ id: string }>(
+      `
+      INSERT INTO order_lines (order_id, line_no, sku_id, qty, unit_price)
+      VALUES ($1::bigint, $2, $3::bigint, $4, 1000)
+      RETURNING id::text
+      `,
+      [orderId, lineNo, skuId, qty],
+    );
+    const id = result.rows[0]?.id;
+    assert.ok(id);
+    return id;
+  }
+
+  it("seeds locations and keeps only the warehouse sellable", async () => {
+    const rows = await client.query<{ code: string; location_type: string; is_sellable: boolean }>(`
+      SELECT code, location_type::text, is_sellable
+      FROM stock_locations
+      ORDER BY code
+    `);
+    assert.deepEqual(
+      rows.rows.map((row) => row.code),
+      ["AK-PRINT", "ATT-PRINT", "AW-PRINT", "CUT", "DHOBI", "DMG", "EMB", "WH"],
+    );
+    const sellable = rows.rows.filter((row) => row.is_sellable).map((row) => row.code);
+    assert.deepEqual(sellable, ["WH"]);
+    const byCode = new Map(rows.rows.map((row) => [row.code, row.location_type]));
+    assert.equal(byCode.get("AK-PRINT"), "printing_factory");
+    assert.equal(byCode.get("AW-PRINT"), "printing_factory");
+    assert.equal(byCode.get("DHOBI"), "dhobi");
+    assert.equal(byCode.get("DMG"), "damaged");
+    assert.equal(byCode.get("CUT"), "cutting");
+  });
+
+  it("posts stock only through movements and ignores a pending adjustment", async () => {
+    const skuId = await insertSku("SEL-9101A");
+    const wh = await locationId("WH");
+    const actor = await actorId();
+    await client.query(
+      `SELECT post_opening_balance($1::bigint, $2::bigint, 4, 'opening:test:9101', 'EXAMPLE: open', timestamptz '2026-11-01 09:00:00+05', $3::bigint)`,
+      [skuId, wh, actor],
+    );
+    const again = await client.query<{ id: string }>(
+      `SELECT post_opening_balance($1::bigint, $2::bigint, 4, 'opening:test:9101', 'EXAMPLE: open', timestamptz '2026-11-01 09:00:00+05', $3::bigint)::text AS id`,
+      [skuId, wh, actor],
+    );
+    const count = await client.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM stock_movements WHERE sku_id = $1::bigint AND movement_type = 'opening_balance'`,
+      [skuId],
+    );
+    assert.equal(count.rows[0]?.n, 1);
+    assert.ok(again.rows[0]?.id);
+
+    await expectDbError(
+      `SELECT post_opening_balance($1::bigint, $2::bigint, 0, 'opening:test:zero', 'EXAMPLE', now(), $3::bigint)`,
+      [skuId, wh, actor],
+      /positive count/,
+    );
+    await expectDbError(
+      `SELECT post_stock_movement($1::bigint, $2::bigint, 'purchase', -1, 'purchase_doc', 'purchase:bad', p_actor => $3::bigint)`,
+      [skuId, wh, actor],
+      /stock_movements_sign/,
+    );
+
+    const purchase = await client.query<{ id: string }>(
+      `SELECT post_stock_movement($1::bigint, $2::bigint, 'purchase', 2, 'purchase_doc', 'purchase:9101:1', p_actor => $3::bigint)::text AS id`,
+      [skuId, wh, actor],
+    );
+    const same = await client.query<{ id: string }>(
+      `SELECT post_stock_movement($1::bigint, $2::bigint, 'purchase', 2, 'purchase_doc', 'purchase:9101:1', p_actor => $3::bigint)::text AS id`,
+      [skuId, wh, actor],
+    );
+    assert.equal(same.rows[0]?.id, purchase.rows[0]?.id);
+    await expectDbError(
+      `SELECT post_stock_movement($1::bigint, $2::bigint, 'purchase', 3, 'purchase_doc', 'purchase:9101:1', p_actor => $3::bigint)`,
+      [skuId, wh, actor],
+      /already posted with a different quantity/,
+    );
+
+    const pending = await client.query<{ id: string }>(
+      `SELECT request_stock_adjustment($1::bigint, $2::bigint, -9, 'short count', $3::bigint)::text AS id`,
+      [skuId, wh, actor],
+    );
+    assert.equal(await onHand(skuId, "WH"), 6);
+    const current = await client.query<{ sellable: number; demand: number }>(
+      `SELECT qty_sellable::int AS sellable, qty_open_demand::int AS demand FROM stock_current WHERE sku_id = $1::bigint`,
+      [skuId],
+    );
+    assert.deepEqual(current.rows[0], { sellable: 6, demand: 0 });
+
+    await expectDbError(
+      `UPDATE stock_movements SET qty = 1 WHERE id = $1::bigint`,
+      [pending.rows[0]?.id],
+      /append-only/,
+    );
+    await expectDbError(
+      `DELETE FROM stock_movements WHERE id = $1::bigint`,
+      [purchase.rows[0]?.id],
+      /append-only/,
+    );
+
+    const reversal = await client.query<{ id: string }>(
+      `SELECT post_stock_reversal($1::bigint, $2::bigint, 'undo the purchase')::text AS id`,
+      [purchase.rows[0]?.id, actor],
+    );
+    const reversalAgain = await client.query<{ id: string }>(
+      `SELECT post_stock_reversal($1::bigint, $2::bigint, 'undo the purchase')::text AS id`,
+      [purchase.rows[0]?.id, actor],
+    );
+    assert.equal(reversalAgain.rows[0]?.id, reversal.rows[0]?.id);
+    assert.equal(await onHand(skuId, "WH"), 4);
+  });
+
+  it("blocks outgoing stock below zero unless a manager or the owner overrides", async () => {
+    const skuId = await insertSku("SEL-9102A");
+    const wh = await locationId("WH");
+    const dmg = await locationId("DMG");
+    const warehouse = await actorId();
+    const manager = await userIdByEmail("manager.placeholder@selection.pk");
+    const owner = await userIdByEmail("owner.placeholder@selection.pk");
+    await client.query(
+      `SELECT post_opening_balance($1::bigint, $2::bigint, 1, 'opening:test:9102', 'EXAMPLE', now(), $3::bigint)`,
+      [skuId, wh, warehouse],
+    );
+
+    await expectDbError(
+      `SELECT post_stock_transfer($1::bigint, $2::bigint, $3::bigint, 2, $4::bigint)`,
+      [skuId, wh, dmg, warehouse],
+      /stock would go below 0/,
+    );
+    assert.equal(await onHand(skuId, "WH"), 1);
+
+    await expectDbError(
+      `SELECT post_stock_transfer($1::bigint, $2::bigint, $3::bigint, 2, $4::bigint, p_negative_override => true, p_approved_by => $4::bigint, p_reason => 'warehouse tried')`,
+      [skuId, wh, dmg, warehouse],
+      /only a manager or the owner can override/,
+    );
+
+    const transfer = await client.query<{ id: string }>(
+      `
+      SELECT post_stock_transfer(
+        $1::bigint, $2::bigint, $3::bigint, 2, $4::bigint,
+        p_negative_override => true,
+        p_approved_by => $5::bigint,
+        p_reason => 'counted late'
+      )::text AS id
+      `,
+      [skuId, wh, dmg, warehouse, manager],
+    );
+    assert.ok(transfer.rows[0]?.id);
+    assert.equal(await onHand(skuId, "WH"), -1);
+    assert.equal(await onHand(skuId, "DMG"), 2);
+    const audit = await client.query<{ reason: string; action: string }>(
+      `
+      SELECT reason, action
+      FROM audit_log
+      WHERE table_name = 'stock_movements'
+        AND reason = 'counted late'
+        AND changed_by = $1::bigint
+      `,
+      [manager],
+    );
+    assert.equal(audit.rows.length, 1);
+    assert.equal(audit.rows[0]?.action, "insert");
+
+    const pair = await client.query<{ n: number; total: number; skus: number; locs: number }>(
+      `
+      SELECT
+        count(*)::int AS n,
+        coalesce(sum(qty), 0)::int AS total,
+        count(DISTINCT sku_id)::int AS skus,
+        count(DISTINCT location_id)::int AS locs
+      FROM stock_movements
+      WHERE transfer_id = $1::uuid
+      `,
+      [transfer.rows[0]?.id],
+    );
+    assert.deepEqual(pair.rows[0], { n: 2, total: 0, skus: 1, locs: 2 });
+
+    const own = await client.query<{ id: string }>(
+      `SELECT request_stock_adjustment($1::bigint, $2::bigint, 1, 'my own count', $3::bigint)::text AS id`,
+      [skuId, wh, manager],
+    );
+    await expectDbError(
+      `SELECT decide_stock_adjustment($1::bigint, 'approved', $2::bigint, false)`,
+      [own.rows[0]?.id, manager],
+      /different person/,
+    );
+    await client.query(`SELECT decide_stock_adjustment($1::bigint, 'approved', $2::bigint, false)`, [
+      own.rows[0]?.id,
+      owner,
+    ]);
+    const decided = await client.query<{ status: string }>(
+      `SELECT approval_status::text AS status FROM stock_movements WHERE id = $1::bigint`,
+      [own.rows[0]?.id],
+    );
+    assert.equal(decided.rows[0]?.status, "approved");
+  });
+
+  it("requires approval before an adjustment changes stock", async () => {
+    const skuId = await insertSku("SEL-9103A");
+    const wh = await locationId("WH");
+    const warehouse = await actorId();
+    const manager = await userIdByEmail("manager.placeholder@selection.pk");
+    await client.query(
+      `SELECT post_opening_balance($1::bigint, $2::bigint, 3, 'opening:test:9103', 'EXAMPLE', now(), $3::bigint)`,
+      [skuId, wh, warehouse],
+    );
+    const adjustment = await client.query<{ id: string }>(
+      `SELECT request_stock_adjustment($1::bigint, $2::bigint, -1, 'one short', $3::bigint)::text AS id`,
+      [skuId, wh, warehouse],
+    );
+    assert.equal(await onHand(skuId, "WH"), 3);
+    await expectDbError(
+      `SELECT decide_stock_adjustment($1::bigint, 'approved', $2::bigint, false)`,
+      [adjustment.rows[0]?.id, warehouse],
+      /only a manager or the owner can approve/,
+    );
+    assert.equal(await onHand(skuId, "WH"), 3);
+
+    await client.query(`SELECT decide_stock_adjustment($1::bigint, 'approved', $2::bigint, false)`, [
+      adjustment.rows[0]?.id,
+      manager,
+    ]);
+    assert.equal(await onHand(skuId, "WH"), 2);
+    const queued = await client.query(
+      `SELECT 1 FROM shopify_inventory_sync WHERE sku_id = $1::bigint`,
+      [skuId],
+    );
+    assert.equal(queued.rowCount, 0);
+
+    const rejected = await client.query<{ id: string }>(
+      `SELECT request_stock_adjustment($1::bigint, $2::bigint, 5, 'not this', $3::bigint)::text AS id`,
+      [skuId, wh, warehouse],
+    );
+    await client.query(`SELECT decide_stock_adjustment($1::bigint, 'rejected', $2::bigint, false)`, [
+      rejected.rows[0]?.id,
+      manager,
+    ]);
+    assert.equal(await onHand(skuId, "WH"), 2);
+
+    const tooFar = await client.query<{ id: string }>(
+      `SELECT request_stock_adjustment($1::bigint, $2::bigint, -9, 'below zero', $3::bigint)::text AS id`,
+      [skuId, wh, warehouse],
+    );
+    await expectDbError(
+      `SELECT decide_stock_adjustment($1::bigint, 'approved', $2::bigint, false)`,
+      [tooFar.rows[0]?.id, manager],
+      /stock would go below 0/,
+    );
+    await client.query(`SELECT decide_stock_adjustment($1::bigint, 'approved', $2::bigint, true)`, [
+      tooFar.rows[0]?.id,
+      manager,
+    ]);
+    assert.equal(await onHand(skuId, "WH"), -7);
+    const overrideAudit = await client.query(
+      `
+      SELECT 1 FROM audit_log
+      WHERE table_name = 'stock_movements'
+        AND row_id = $1::bigint
+        AND action = 'update'
+        AND changed_by = $2::bigint
+      `,
+      [tooFar.rows[0]?.id, manager],
+    );
+    assert.equal(overrideAudit.rowCount, 1);
+  });
+
+  it("posts sale_dispatch from handover once, and skips a line with no SKU", async () => {
+    const skuId = await insertSku("SEL-9104A");
+    const wh = await locationId("WH");
+    const actor = await actorId();
+    const manager = await userIdByEmail("manager.placeholder@selection.pk");
+    await client.query(
+      `SELECT post_opening_balance($1::bigint, $2::bigint, 1, 'opening:test:9104', 'EXAMPLE', now(), $3::bigint)`,
+      [skuId, wh, actor],
+    );
+
+    const customerId = await insertCustomer("03008880021");
+    const orderId = await insertOrder({
+      customerId,
+      orderNo: "T-STK-1",
+      status: "confirmed",
+      paymentMode: "bank_prepaid",
+    });
+    const lineId = await addLine(orderId, skuId, 2);
+    const shipmentId = await bookParcel({ orderId, courier: "tcs", pending: true });
+    const sheet = await client.query<{ id: string }>(
+      `SELECT create_loadsheet(id, NULL, $1::bigint)::text AS id FROM couriers WHERE code = 'tcs'`,
+      [actor],
+    );
+    const sheetId = sheet.rows[0]?.id;
+    assert.ok(sheetId);
+    await client.query(`SELECT add_shipments_to_loadsheet($1::bigint, ARRAY[$2::bigint], $3::bigint)`, [
+      sheetId,
+      shipmentId,
+      actor,
+    ]);
+    await expectDbError(
+      `SELECT hand_over_loadsheet($1::bigint, 'TCS rider', NULL, $2::bigint)`,
+      [sheetId, actor],
+      /stock would go below 0/,
+    );
+    const still = await client.query<{ status: string }>(
+      `SELECT status::text FROM orders WHERE id = $1::bigint`,
+      [orderId],
+    );
+    assert.equal(still.rows[0]?.status, "confirmed");
+    assert.equal(await onHand(skuId, "WH"), 1);
+    const sheetStatus = await client.query<{ status: string }>(
+      `SELECT status::text FROM loadsheets WHERE id = $1::bigint`,
+      [sheetId],
+    );
+    assert.equal(sheetStatus.rows[0]?.status, "open");
+
+    await client.query(
+      `SELECT hand_over_loadsheet($1::bigint, 'TCS rider', NULL, $2::bigint, true, 'late entry', $3::bigint)`,
+      [sheetId, actor, manager],
+    );
+    assert.equal(await onHand(skuId, "WH"), -1);
+    const movement = await client.query<{ n: number; key: string; qty: number }>(
+      `
+      SELECT count(*)::int AS n, min(source_key) AS key, min(qty) AS qty
+      FROM stock_movements
+      WHERE order_line_id = $1::bigint
+      `,
+      [lineId],
+    );
+    assert.equal(movement.rows[0]?.n, 1);
+    assert.equal(movement.rows[0]?.key, `order_line:${lineId}:dispatch`);
+    assert.equal(movement.rows[0]?.qty, -2);
+    await client.query(
+      `SELECT post_dispatch_stock(ARRAY[$1::bigint], now(), $2::bigint)`,
+      [shipmentId, actor],
+    );
+    const stillOne = await client.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM stock_movements WHERE order_line_id = $1::bigint`,
+      [lineId],
+    );
+    assert.equal(stillOne.rows[0]?.n, 1);
+
+    const unmatchedCustomer = await insertCustomer("03008880022");
+    const unmatched = await insertOrder({
+      customerId: unmatchedCustomer,
+      orderNo: "T-STK-UNMATCHED",
+      status: "confirmed",
+      paymentMode: "bank_prepaid",
+    });
+    await client.query(
+      `INSERT INTO order_lines (order_id, line_no, sku_text_raw, qty, unit_price)
+       VALUES ($1::bigint, 1, 'EXAMPLE: unknown sku', 1, 1000)`,
+      [unmatched],
+    );
+    const hand = await bookParcel({
+      orderId: unmatched,
+      method: "hand_delivered",
+      note: "given at the shop",
+    });
+    await client.query(`SELECT hand_over_hand_delivery($1::bigint, NULL, $2::bigint)`, [hand, actor]);
+    const unmatchedMoves = await client.query<{ n: number }>(
+      `
+      SELECT count(*)::int AS n
+      FROM stock_movements AS m
+      JOIN order_lines AS ol ON ol.id = m.order_line_id
+      WHERE ol.order_id = $1::bigint
+      `,
+      [unmatched],
+    );
+    assert.equal(unmatchedMoves.rows[0]?.n, 0);
+    const dispatched = await client.query<{ status: string }>(
+      `SELECT status::text FROM orders WHERE id = $1::bigint`,
+      [unmatched],
+    );
+    assert.equal(dispatched.rows[0]?.status, "dispatched");
+
+    await client.query(
+      `SELECT mark_courier_returned($1::bigint, now(), $2::bigint)`,
+      [shipmentId, actor],
+    );
+    const returns = await client.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM stock_movements WHERE sku_id = $1::bigint AND movement_type = 'return_receipt'`,
+      [skuId],
+    );
+    assert.equal(returns.rows[0]?.n, 0);
+    assert.equal(await onHand(skuId, "WH"), -1);
+  });
+
+  it("leaves return, purchase, and production types ready without calling Shopify", async () => {
+    const skuId = await insertSku("SEL-9105A");
+    const wh = await locationId("WH");
+    const dmg = await locationId("DMG");
+    const actor = await actorId();
+    await client.query(
+      `
+      SELECT post_stock_movement(
+        $1::bigint, $2::bigint, 'production_lot_receipt', 3, 'production_lot',
+        'lot:test:b1:' || $1::text, p_actor => $3::bigint
+      )
+      `,
+      [skuId, wh, actor],
+    );
+    await client.query(
+      `
+      SELECT post_stock_movement(
+        $1::bigint, $2::bigint, 'return_receipt', 1, 'return_receipt',
+        'return_line:1:sellable', p_source_ref => 'ready for step 5', p_actor => $3::bigint
+      )
+      `,
+      [skuId, wh, actor],
+    );
+    await client.query(
+      `
+      SELECT post_stock_movement(
+        $1::bigint, $2::bigint, 'return_receipt', 1, 'return_receipt',
+        'return_line:1:damaged', p_actor => $3::bigint
+      )
+      `,
+      [skuId, dmg, actor],
+    );
+    assert.equal(await onHand(skuId, "WH"), 4);
+    assert.equal(await onHand(skuId, "DMG"), 1);
+    await expectDbError(
+      `
+      SELECT post_stock_movement(
+        $1::bigint, $2::bigint, 'return_receipt', -1, 'return_receipt', 'return_line:bad',
+        p_actor => $3::bigint
+      )
+      `,
+      [skuId, wh, actor],
+      /stock_movements_sign/,
+    );
+
+    const none = await client.query(
+      `SELECT 1 FROM shopify_inventory_sync WHERE sku_id = $1::bigint`,
+      [skuId],
+    );
+    assert.equal(none.rowCount, 0);
+    const secrets = await client.query(
+      `
+      SELECT key FROM app_settings
+      WHERE key ~* 'token|secret|password|api_key|credential'
+      `,
+    );
+    assert.equal(secrets.rowCount, 0);
+
+    await client.query(
+      `UPDATE skus SET shopify_inventory_item_id = 9105001 WHERE id = $1::bigint`,
+      [skuId],
+    );
+    await client.query(
+      `UPDATE app_settings SET value = 'true' WHERE key = 'shopify_inventory_sync_enabled'`,
+    );
+    await client.query(
+      `
+      SELECT post_stock_movement(
+        $1::bigint, $2::bigint, 'purchase', 1, 'purchase_doc', 'purchase:9105:sync',
+        p_actor => $3::bigint
+      )
+      `,
+      [skuId, wh, actor],
+    );
+    await client.query(
+      `
+      SELECT post_stock_movement(
+        $1::bigint, $2::bigint, 'purchase', 1, 'purchase_doc', 'purchase:9105:sync-2',
+        p_actor => $3::bigint
+      )
+      `,
+      [skuId, wh, actor],
+    );
+    const queued = await client.query<{ n: number; status: string; qty: number | null }>(
+      `
+      SELECT count(*)::int AS n, min(status::text) AS status, min(qty_sent) AS qty
+      FROM shopify_inventory_sync
+      WHERE sku_id = $1::bigint AND status IN ('pending', 'sending')
+      `,
+      [skuId],
+    );
+    assert.equal(queued.rows[0]?.n, 1);
+    assert.equal(queued.rows[0]?.status, "pending");
+    assert.equal(queued.rows[0]?.qty, null);
+
+    await client.query(
+      `
+      SELECT post_stock_movement(
+        $1::bigint, $2::bigint, 'purchase', 1, 'purchase_doc', 'purchase:9105:dmg',
+        p_actor => $3::bigint
+      )
+      `,
+      [skuId, dmg, actor],
+    );
+    const stillOne = await client.query<{ n: number }>(
+      `
+      SELECT count(*)::int AS n
+      FROM shopify_inventory_sync
+      WHERE sku_id = $1::bigint AND status IN ('pending', 'sending')
+      `,
+      [skuId],
+    );
+    assert.equal(stillOne.rows[0]?.n, 1);
+    const sent = await client.query(
+      `SELECT 1 FROM shopify_inventory_sync WHERE sku_id = $1::bigint AND status = 'sent'`,
+      [skuId],
+    );
+    assert.equal(sent.rowCount, 0);
+  });
+
+  it("does not block a dispatch that stays at zero on hand when open demand already uses the stock", async () => {
+    const skuId = await insertSku("SEL-9106A");
+    const wh = await locationId("WH");
+    const actor = await actorId();
+    await client.query(
+      `SELECT post_opening_balance($1::bigint, $2::bigint, 2, 'opening:test:9106', 'EXAMPLE', now(), $3::bigint)`,
+      [skuId, wh, actor],
+    );
+    const customerId = await insertCustomer("03008880023");
+    const waiting = await insertOrder({
+      customerId,
+      orderNo: "T-STK-DEMAND",
+      status: "confirmed",
+    });
+    await addLine(waiting, skuId, 2);
+    const available = await client.query<{ sellable: number; demand: number; available: number }>(
+      `
+      SELECT qty_sellable::int AS sellable, qty_open_demand::int AS demand, qty_available::int AS available
+      FROM stock_current WHERE sku_id = $1::bigint
+      `,
+      [skuId],
+    );
+    assert.deepEqual(available.rows[0], { sellable: 2, demand: 2, available: 0 });
+
+    const leaving = await insertOrder({
+      customerId,
+      orderNo: "T-STK-LEAVE",
+      status: "confirmed",
+      paymentMode: "bank_prepaid",
+    });
+    await addLine(leaving, skuId, 2);
+    const shipmentId = await bookParcel({ orderId: leaving, courier: "tcs", pending: true });
+    const sheet = await client.query<{ id: string }>(
+      `SELECT create_loadsheet(id, NULL, $1::bigint)::text AS id FROM couriers WHERE code = 'tcs'`,
+      [actor],
+    );
+    await client.query(`SELECT add_shipments_to_loadsheet($1::bigint, ARRAY[$2::bigint], $3::bigint)`, [
+      sheet.rows[0]?.id,
+      shipmentId,
+      actor,
+    ]);
+    await client.query(`SELECT hand_over_loadsheet($1::bigint, 'TCS rider', NULL, $2::bigint)`, [
+      sheet.rows[0]?.id,
+      actor,
+    ]);
+    assert.equal(await onHand(skuId, "WH"), 0);
+  });
+
+  it("rejects a transfer that is not a balanced pair", async () => {
+    const skuId = await insertSku("SEL-9107A");
+    const wh = await locationId("WH");
+    const actor = await actorId();
+    await client.query(
+      `SELECT post_opening_balance($1::bigint, $2::bigint, 5, 'opening:test:9107', 'EXAMPLE', now(), $3::bigint)`,
+      [skuId, wh, actor],
+    );
+    await client.query(
+      `
+      INSERT INTO stock_movements (
+        sku_id, location_id, movement_type, qty, source_type, source_key, transfer_id, occurred_at
+      )
+      VALUES (
+        $1::bigint, $2::bigint, 'transfer', 1, 'transfer', 'transfer:lonely:in',
+        '00000000-0000-4000-8000-000000009107'::uuid, now()
+      )
+      `,
+      [skuId, wh],
+    );
+    await expectDbError(
+      `SET CONSTRAINTS stock_movements_transfer_balanced IMMEDIATE`,
+      [],
+      /transfer needs two rows/,
+    );
   });
 });
