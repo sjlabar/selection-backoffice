@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { homeCounts, listRoles } from "@/lib/catalog";
+import { homeCounts, listRoles, type HomeCounts } from "@/lib/catalog";
 import { safeDbError } from "@/lib/db";
 import { HOME_GROUPS } from "@/lib/nav";
 
@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export default async function HomePage() {
-  let counts: { products: number; skus: number; open_reviews: number } | null = null;
+  let counts: HomeCounts | null = null;
   let roles: { code: string; name: string; is_placeholder: boolean }[] = [];
   let error: string | null = null;
 
@@ -26,7 +26,7 @@ export default async function HomePage() {
         <h1>Queues</h1>
         <p className="lede">
           {counts
-            ? `${counts.products} products and ${counts.skus} SKUs in the database. Other queues are not built yet.`
+            ? `${counts.orders} orders, ${counts.products} products, and ${counts.skus} SKUs in the database. Other queues are not built yet.`
             : "The queue counts that need later tables stay blank."}
         </p>
       </header>

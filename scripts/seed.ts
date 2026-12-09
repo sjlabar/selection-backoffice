@@ -20,15 +20,23 @@ async function main(): Promise<void> {
       await client.query("ROLLBACK");
       throw error;
     }
-    const counts = await client.query<{ products: number; skus: number; reviews: number }>(`
+    const counts = await client.query<{
+      products: number;
+      skus: number;
+      reviews: number;
+      orders: number;
+      customers: number;
+    }>(`
       SELECT
         (SELECT count(*)::int FROM products WHERE notes LIKE 'EXAMPLE:%') AS products,
         (SELECT count(*)::int FROM skus WHERE notes LIKE 'EXAMPLE:%') AS skus,
-        (SELECT count(*)::int FROM sku_review_queue WHERE raw_text LIKE 'EXAMPLE:%') AS reviews
+        (SELECT count(*)::int FROM sku_review_queue WHERE raw_text LIKE 'EXAMPLE:%') AS reviews,
+        (SELECT count(*)::int FROM orders WHERE notes LIKE 'EXAMPLE:%') AS orders,
+        (SELECT count(*)::int FROM customers WHERE notes LIKE 'EXAMPLE:%') AS customers
     `);
     const row = counts.rows[0];
     console.log(
-      `example data ready: ${row?.products ?? 0} products, ${row?.skus ?? 0} SKUs, ${row?.reviews ?? 0} review rows`,
+      `example data ready: ${row?.products ?? 0} products, ${row?.skus ?? 0} SKUs, ${row?.reviews ?? 0} review rows, ${row?.orders ?? 0} orders, ${row?.customers ?? 0} customers`,
     );
   } finally {
     await client.end();

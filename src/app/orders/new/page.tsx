@@ -8,7 +8,7 @@ export default function NewOrderPage() {
     <NotBuilt
       title="New manual order"
       purpose="WhatsApp, Instagram, Facebook, or reseller orders. The SKU is picked (product, then colour), never typed. New SKU codes are created only in the product master, and only with the SEL- prefix."
-      phase="Phase 1 step 2"
+      phase="a later Phase 1 step"
     />
   );
 }
