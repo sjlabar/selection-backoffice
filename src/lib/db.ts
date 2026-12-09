@@ -1,5 +1,5 @@
 import "server-only";
-import { Pool, type QueryResultRow } from "pg";
+import { Pool, type PoolClient, type QueryResultRow } from "pg";
 
 declare global {
   var __selectionPool: Pool | undefined;
@@ -29,6 +29,26 @@ export async function query<T extends QueryResultRow>(
     await client.query("SET TIME ZONE 'Asia/Karachi'");
     const result = await client.query<T>(sql, params);
     return result.rows;
+  } finally {
+    client.release();
+  }
+}
+
+export async function withTransaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+  const client = await getPool().connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SET TIME ZONE 'Asia/Karachi'");
+    const result = await fn(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      // The original error is the one to report.
+    }
+    throw error;
   } finally {
     client.release();
   }

@@ -26,7 +26,7 @@ export default async function HomePage() {
         <h1>Queues</h1>
         <p className="lede">
           {counts
-            ? `${counts.orders} orders, ${counts.products} products, and ${counts.skus} SKUs in the database. Other queues are not built yet.`
+            ? `${counts.orders} orders, ${counts.products} products, and ${counts.skus} SKUs. ${counts.booked_waiting} booked ${counts.booked_waiting === 1 ? "parcel is" : "parcels are"} waiting for pickup. ${counts.cn_pending} prepaid ${counts.cn_pending === 1 ? "parcel still has" : "parcels still have"} no CN.`
             : "The queue counts that need later tables stay blank."}
         </p>
       </header>
@@ -39,7 +39,14 @@ export default async function HomePage() {
             <h2>{group.title}</h2>
             <ul className="tile-list">
               {group.tiles.map((tile) => {
-                const live = tile.live === "openReviews" && counts ? counts.open_reviews : null;
+                const live =
+                  tile.live === "openReviews" && counts
+                    ? counts.open_reviews
+                    : tile.live === "bookedWaiting" && counts
+                      ? counts.booked_waiting
+                      : tile.live === "cnPending" && counts
+                        ? counts.cn_pending
+                        : null;
                 return (
                   <li key={tile.label}>
                     <Link href={tile.href}>{tile.label}</Link>

@@ -18,6 +18,7 @@ export type OrderListRow = {
   customer_name: string | null;
   customer_phone: string | null;
   notes: string | null;
+  courier_cn: string | null;
 };
 
 export type OrderListResult = {
@@ -63,6 +64,22 @@ export type OrderLineRow = {
   removed_at: Date | null;
 };
 
+export type OrderShipmentRow = {
+  id: string;
+  delivery_method: string;
+  status: string;
+  courier_name: string | null;
+  cn: string | null;
+  cn_pending: boolean;
+  cn_added_at: Date | null;
+  booked_at: Date;
+  picked_up_at: Date | null;
+  returned_at: Date | null;
+  hand_delivered_note: string | null;
+  loadsheet_no: string | null;
+  cod_amount: string;
+};
+
 export type OrderHistoryRow = {
   id: string;
   from_status: string | null;
@@ -74,7 +91,6 @@ export type OrderHistoryRow = {
 
 const LIST_LIMIT = 200;
 
-// shipments.cn does not exist yet, so this does not search a consignment number.
 export async function listOrders(filters: OrderListFilters): Promise<OrderListResult> {
   const phoneDigits = filters.q ? searchPhoneDigits(filters.q) : null;
   const rows = await query<OrderListRow>(
@@ -91,9 +107,25 @@ export async function listOrders(filters: OrderListFilters): Promise<OrderListRe
       o.is_old_business,
       COALESCE(c.name, o.ship_name) AS customer_name,
       COALESCE(c.phone_norm, o.ship_phone) AS customer_phone,
-      o.notes
+      o.notes,
+      ship.courier_cn
     FROM orders AS o
     LEFT JOIN customers AS c ON c.id = o.customer_id
+    LEFT JOIN LATERAL (
+      SELECT
+        CASE
+          WHEN s.delivery_method = 'hand_delivered' THEN 'Hand delivery'
+          WHEN s.cn_pending THEN coalesce(cr.name, 'Courier') || ' · CN pending'
+          WHEN s.cn IS NOT NULL THEN coalesce(cr.name, 'Courier') || ' ' || s.cn
+          ELSE NULL
+        END AS courier_cn
+      FROM shipment_orders AS so
+      JOIN shipments AS s ON s.id = so.shipment_id
+      LEFT JOIN couriers AS cr ON cr.id = s.courier_id
+      WHERE so.order_id = o.id
+        AND so.is_active
+      LIMIT 1
+    ) AS ship ON true
     WHERE o.deleted_at IS NULL
       AND ($1::text IS NULL OR o.status::text = $1)
       AND ($2::text IS NULL OR o.channel::text = $2)
@@ -109,9 +141,21 @@ export async function listOrders(filters: OrderListFilters): Promise<OrderListRe
             OR regexp_replace(coalesce(o.ship_phone, ''), '[^0-9]', '', 'g') LIKE $6
           )
         )
+        OR EXISTS (
+          SELECT 1
+          FROM shipment_orders AS so
+          JOIN shipments AS s ON s.id = so.shipment_id
+          WHERE so.order_id = o.id
+            AND so.is_active
+            AND s.cn IS NOT NULL
+            AND (
+              s.cn ILIKE $5 ESCAPE '\\'
+              OR s.cn = normalize_cn($7)
+            )
+        )
       )
     ORDER BY o.order_date DESC, o.id DESC
-    LIMIT $7::int
+    LIMIT $8::int
     `,
     [
       filters.status,
@@ -120,6 +164,7 @@ export async function listOrders(filters: OrderListFilters): Promise<OrderListRe
       filters.to,
       filters.q ? containsPattern(filters.q) : null,
       phoneDigits ? `%${phoneDigits}%` : null,
+      filters.q,
       LIST_LIMIT + 1,
     ],
   );
@@ -131,6 +176,7 @@ export async function getOrderDetail(id: string): Promise<{
   order: OrderHeader;
   lines: OrderLineRow[];
   history: OrderHistoryRow[];
+  shipment: OrderShipmentRow | null;
 } | null> {
   const orders = await query<OrderHeader>(
     `
@@ -167,7 +213,7 @@ export async function getOrderDetail(id: string): Promise<{
   const order = orders[0];
   if (!order) return null;
 
-  const [lines, history] = await Promise.all([
+  const [lines, history, shipments] = await Promise.all([
     query<OrderLineRow>(
       `
       SELECT
@@ -203,7 +249,34 @@ export async function getOrderDetail(id: string): Promise<{
       `,
       [id],
     ),
+    query<OrderShipmentRow>(
+      `
+      SELECT
+        s.id::text,
+        s.delivery_method::text AS delivery_method,
+        s.status::text AS status,
+        c.name AS courier_name,
+        s.cn,
+        s.cn_pending,
+        s.cn_added_at,
+        s.booked_at,
+        s.picked_up_at,
+        s.returned_at,
+        s.hand_delivered_note,
+        l.loadsheet_no,
+        s.cod_amount::text
+      FROM shipment_orders AS so
+      JOIN shipments AS s ON s.id = so.shipment_id
+      LEFT JOIN couriers AS c ON c.id = s.courier_id
+      LEFT JOIN loadsheets AS l ON l.id = s.loadsheet_id
+      WHERE so.order_id = $1::bigint
+        AND so.is_active
+      ORDER BY so.linked_at DESC, so.id DESC
+      LIMIT 1
+      `,
+      [id],
+    ),
   ]);
 
-  return { order, lines, history };
+  return { order, lines, history, shipment: shipments[0] ?? null };
 }

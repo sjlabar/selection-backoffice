@@ -11,6 +11,7 @@ import {
   statusBadgeClass,
   statusLabel,
 } from "@/lib/order-format";
+import { shipmentStatusLabel } from "@/lib/dispatch-format";
 import { getOrderDetail } from "@/lib/orders";
 
 export const dynamic = "force-dynamic";
@@ -36,6 +37,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const order = detail?.order;
   const lines = detail?.lines ?? [];
   const history = detail?.history ?? [];
+  const shipment = detail?.shipment ?? null;
 
   return (
     <div className="stack">
@@ -213,10 +215,51 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           </section>
 
           <section className="panel">
-            <h2>Shipment, returns, payments</h2>
+            <h2>Shipment</h2>
+            {shipment ? (
+              <dl className="kv">
+                <dt>Method</dt>
+                <dd>{shipment.delivery_method === "hand_delivered" ? "Hand delivered" : "Courier"}</dd>
+                <dt>Courier</dt>
+                <dd>{shipment.courier_name ?? "—"}</dd>
+                <dt>CN</dt>
+                <dd>
+                  {shipment.cn_pending ? "CN pending" : (shipment.cn ?? "—")}
+                  {shipment.cn_added_at ? ` · added ${formatPktDateTime(shipment.cn_added_at)}` : ""}
+                </dd>
+                <dt>Shipment</dt>
+                <dd>{shipmentStatusLabel(shipment.status)}</dd>
+                <dt>Booked</dt>
+                <dd>{formatPktDateTime(shipment.booked_at)}</dd>
+                <dt>Picked up</dt>
+                <dd>{shipment.picked_up_at ? formatPktDateTime(shipment.picked_up_at) : "—"}</dd>
+                <dt>Loadsheet</dt>
+                <dd>
+                  {shipment.loadsheet_no ? (
+                    <code>{shipment.loadsheet_no}</code>
+                  ) : (
+                    "—"
+                  )}
+                </dd>
+                {shipment.hand_delivered_note ? (
+                  <>
+                    <dt>Note</dt>
+                    <dd>{shipment.hand_delivered_note}</dd>
+                  </>
+                ) : null}
+                {shipment.returned_at ? (
+                  <>
+                    <dt>Courier returned</dt>
+                    <dd>{formatPktDateTime(shipment.returned_at)}</dd>
+                  </>
+                ) : null}
+              </dl>
+            ) : (
+              <p className="muted">No shipment yet. Book it on Dispatch. Booking does not dispatch the order.</p>
+            )}
             <p className="muted">
-              Courier, CN, return receipts, and courier payments are later steps. Returned
-              (courier) stays a flag until the warehouse scan sets the status to Returned.
+              Returned (courier) stays a flag until the warehouse scan sets the status to Returned.
+              Return receipts and courier payments are later steps.
             </p>
           </section>
         </>

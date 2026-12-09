@@ -31,6 +31,8 @@ export type HomeCounts = {
   products: number;
   skus: number;
   open_reviews: number;
+  booked_waiting: number;
+  cn_pending: number;
 };
 
 export function listSkus(): Promise<SkuListRow[]> {
@@ -67,9 +69,20 @@ export async function homeCounts(): Promise<HomeCounts> {
       (SELECT count(*)::int FROM orders WHERE deleted_at IS NULL) AS orders,
       (SELECT count(*)::int FROM products) AS products,
       (SELECT count(*)::int FROM skus) AS skus,
-      (SELECT count(*)::int FROM sku_review_queue WHERE status = 'open') AS open_reviews
+      (SELECT count(*)::int FROM sku_review_queue WHERE status = 'open') AS open_reviews,
+      (SELECT count(*)::int FROM shipments_booked_not_picked_up) AS booked_waiting,
+      (SELECT count(*)::int FROM shipments_cn_pending) AS cn_pending
   `);
-  return rows[0] ?? { orders: 0, products: 0, skus: 0, open_reviews: 0 };
+  return (
+    rows[0] ?? {
+      orders: 0,
+      products: 0,
+      skus: 0,
+      open_reviews: 0,
+      booked_waiting: 0,
+      cn_pending: 0,
+    }
+  );
 }
 
 export function listRoles(): Promise<RoleRow[]> {

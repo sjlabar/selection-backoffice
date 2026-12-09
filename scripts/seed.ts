@@ -26,17 +26,27 @@ async function main(): Promise<void> {
       reviews: number;
       orders: number;
       customers: number;
+      shipments: number;
+      loadsheets: number;
     }>(`
       SELECT
         (SELECT count(*)::int FROM products WHERE notes LIKE 'EXAMPLE:%') AS products,
         (SELECT count(*)::int FROM skus WHERE notes LIKE 'EXAMPLE:%') AS skus,
         (SELECT count(*)::int FROM sku_review_queue WHERE raw_text LIKE 'EXAMPLE:%') AS reviews,
         (SELECT count(*)::int FROM orders WHERE notes LIKE 'EXAMPLE:%') AS orders,
-        (SELECT count(*)::int FROM customers WHERE notes LIKE 'EXAMPLE:%') AS customers
+        (SELECT count(*)::int FROM customers WHERE notes LIKE 'EXAMPLE:%') AS customers,
+        (
+          SELECT count(*)::int
+          FROM shipments AS s
+          JOIN shipment_orders AS so ON so.shipment_id = s.id
+          JOIN orders AS o ON o.id = so.order_id
+          WHERE o.notes LIKE 'EXAMPLE:%'
+        ) AS shipments,
+        (SELECT count(*)::int FROM loadsheets WHERE loadsheet_no LIKE 'LS-EX-%') AS loadsheets
     `);
     const row = counts.rows[0];
     console.log(
-      `example data ready: ${row?.products ?? 0} products, ${row?.skus ?? 0} SKUs, ${row?.reviews ?? 0} review rows, ${row?.orders ?? 0} orders, ${row?.customers ?? 0} customers`,
+      `example data ready: ${row?.products ?? 0} products, ${row?.skus ?? 0} SKUs, ${row?.reviews ?? 0} review rows, ${row?.orders ?? 0} orders, ${row?.customers ?? 0} customers, ${row?.shipments ?? 0} shipments, ${row?.loadsheets ?? 0} loadsheets`,
     );
   } finally {
     await client.end();

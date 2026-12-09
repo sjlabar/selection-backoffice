@@ -6,14 +6,14 @@ export type NavItem = {
 };
 
 // Top-level screens from the Phase 0 wireframes (11).
-// Products and Orders are working lists. The rest are placeholders.
+// Products, Orders, and Dispatch are working. The rest are placeholders.
 export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/", label: "Home", ready: true, screen: "Home / queues" },
   { href: "/orders", label: "Orders", ready: true, screen: "Order list and detail" },
   { href: "/orders/new", label: "New order", ready: false, screen: "Manual order entry" },
   { href: "/products", label: "Products", ready: true, screen: "Products and SKUs" },
   { href: "/stock", label: "Stock", ready: false, screen: "Stock and movements" },
-  { href: "/dispatch", label: "Dispatch", ready: false, screen: "Dispatch and booking" },
+  { href: "/dispatch", label: "Dispatch", ready: true, screen: "Dispatch and booking" },
   { href: "/returns", label: "Returns", ready: false, screen: "Returns scan" },
   { href: "/payments", label: "Payments", ready: false, screen: "Courier payments" },
   { href: "/expenses", label: "Expenses", ready: false, screen: "Expenses" },
@@ -25,7 +25,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
 export type HomeTile = {
   label: string;
   href: string;
-  live?: "openReviews";
+  live?: "openReviews" | "bookedWaiting" | "cnPending";
 };
 
 export type HomeGroup = {
@@ -38,8 +38,8 @@ export const HOME_GROUPS: readonly HomeGroup[] = [
   {
     title: "Orders and dispatch",
     tiles: [
-      { label: "Booked, not picked up", href: "/dispatch" },
-      { label: "CN pending (prepaid)", href: "/dispatch" },
+      { label: "Booked, not picked up", href: "/dispatch#booked", live: "bookedWaiting" },
+      { label: "CN pending (prepaid)", href: "/dispatch#cn-pending", live: "cnPending" },
       { label: "Fulfilled on Shopify, CN missing", href: "/orders" },
       { label: "Cancel pending", href: "/orders" },
     ],
