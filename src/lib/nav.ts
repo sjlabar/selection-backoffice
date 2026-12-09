@@ -1,0 +1,112 @@
+export type NavItem = {
+  href: string;
+  label: string;
+  ready: boolean;
+  screen: string;
+};
+
+// Top-level screens from the Phase 0 wireframes (11).
+// Products is the only working list in this step. The rest are placeholders.
+export const NAV_ITEMS: readonly NavItem[] = [
+  { href: "/", label: "Home", ready: true, screen: "Home / queues" },
+  { href: "/orders", label: "Orders", ready: false, screen: "Order list and detail" },
+  { href: "/orders/new", label: "New order", ready: false, screen: "Manual order entry" },
+  { href: "/products", label: "Products", ready: true, screen: "Products and SKUs" },
+  { href: "/stock", label: "Stock", ready: false, screen: "Stock and movements" },
+  { href: "/dispatch", label: "Dispatch", ready: false, screen: "Dispatch and booking" },
+  { href: "/returns", label: "Returns", ready: false, screen: "Returns scan" },
+  { href: "/payments", label: "Payments", ready: false, screen: "Courier payments" },
+  { href: "/expenses", label: "Expenses", ready: false, screen: "Expenses" },
+  { href: "/parties", label: "Parties", ready: false, screen: "Party bills and ledger" },
+  { href: "/production", label: "Production", ready: false, screen: "Production lots" },
+  { href: "/import", label: "Import", ready: false, screen: "Import runs" },
+];
+
+export type HomeTile = {
+  label: string;
+  href: string;
+  live?: "openReviews";
+};
+
+export type HomeGroup = {
+  title: string;
+  tiles: readonly HomeTile[];
+};
+
+// Queue names from wireframe 1. Only the SKU review queue has a table in this step.
+export const HOME_GROUPS: readonly HomeGroup[] = [
+  {
+    title: "Orders and dispatch",
+    tiles: [
+      { label: "Booked, not picked up", href: "/dispatch" },
+      { label: "CN pending (prepaid)", href: "/dispatch" },
+      { label: "Fulfilled on Shopify, CN missing", href: "/orders" },
+      { label: "Cancel pending", href: "/orders" },
+    ],
+  },
+  {
+    title: "Returns",
+    tiles: [
+      { label: "Returned (courier), not received", href: "/returns" },
+      { label: "Not-found scans open", href: "/returns" },
+    ],
+  },
+  {
+    title: "Stock",
+    tiles: [
+      { label: "Opening stock review", href: "/stock" },
+      { label: "Negative / zero sellable", href: "/stock" },
+      { label: "Adjustments pending", href: "/stock" },
+    ],
+  },
+  {
+    title: "Courier payments",
+    tiles: [
+      { label: "Unmatched settlement lines", href: "/payments" },
+      { label: "Delivered, not paid", href: "/payments" },
+      { label: "Paid, not delivered", href: "/payments" },
+      { label: "COD mismatch", href: "/payments" },
+      { label: "Bank difference flagged", href: "/payments" },
+      { label: "Remitted, bank not matched", href: "/payments" },
+    ],
+  },
+  {
+    title: "Expenses",
+    tiles: [
+      { label: "Pending approval", href: "/expenses" },
+      { label: "Drafts pending", href: "/expenses" },
+      { label: "Production extra, no lot", href: "/expenses" },
+      { label: "Possible duplicates", href: "/expenses" },
+    ],
+  },
+  {
+    title: "Parties",
+    tiles: [
+      { label: "Overdue (15 d)", href: "/parties" },
+      { label: "Import duplicate review", href: "/parties" },
+      { label: "Bill total mismatch", href: "/parties" },
+    ],
+  },
+  {
+    title: "SKU / products",
+    tiles: [
+      { label: "SKU review queue", href: "/products", live: "openReviews" },
+      { label: "Shopify sync failed", href: "/stock" },
+    ],
+  },
+  {
+    title: "Production",
+    tiles: [
+      { label: "Lots late at a stage", href: "/production" },
+      { label: "Typed SKU cost awaiting approval", href: "/production" },
+      { label: "Wastage HIGH", href: "/production" },
+    ],
+  },
+  {
+    title: "Import",
+    tiles: [
+      { label: "Open review items", href: "/import" },
+      { label: "Last import run", href: "/import" },
+    ],
+  },
+];

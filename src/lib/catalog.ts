@@ -1,0 +1,80 @@
+import { query } from "@/lib/db";
+
+export type SkuListRow = {
+  product_code: string;
+  product_type: string;
+  product_name: string | null;
+  product_status: string;
+  sku_code: string;
+  colour_no: number | null;
+  sku_status: string;
+  is_legacy_code: boolean;
+  notes: string | null;
+};
+
+export type ReviewListRow = {
+  raw_text: string;
+  source: string;
+  reason: string;
+  status: string;
+  created_at: Date;
+};
+
+export type RoleRow = {
+  code: string;
+  name: string;
+  is_placeholder: boolean;
+};
+
+export type HomeCounts = {
+  products: number;
+  skus: number;
+  open_reviews: number;
+};
+
+export function listSkus(): Promise<SkuListRow[]> {
+  return query<SkuListRow>(`
+    SELECT
+      p.product_code,
+      p.product_type,
+      p.name AS product_name,
+      p.status::text AS product_status,
+      s.sku_code,
+      s.colour_no,
+      s.status::text AS sku_status,
+      s.is_legacy_code,
+      s.notes
+    FROM products AS p
+    JOIN skus AS s ON s.product_id = p.id
+    ORDER BY p.product_code, s.colour_no NULLS FIRST, s.sku_code
+  `);
+}
+
+export function listOpenReviews(): Promise<ReviewListRow[]> {
+  return query<ReviewListRow>(`
+    SELECT raw_text, source::text AS source, reason::text AS reason, status::text AS status, created_at
+    FROM sku_review_queue
+    WHERE status = 'open'
+    ORDER BY created_at, id
+    LIMIT 50
+  `);
+}
+
+export async function homeCounts(): Promise<HomeCounts> {
+  const rows = await query<HomeCounts>(`
+    SELECT
+      (SELECT count(*)::int FROM products) AS products,
+      (SELECT count(*)::int FROM skus) AS skus,
+      (SELECT count(*)::int FROM sku_review_queue WHERE status = 'open') AS open_reviews
+  `);
+  return rows[0] ?? { products: 0, skus: 0, open_reviews: 0 };
+}
+
+export function listRoles(): Promise<RoleRow[]> {
+  return query<RoleRow>(`
+    SELECT code, name, is_placeholder
+    FROM roles
+    WHERE is_active
+    ORDER BY sort_order
+  `);
+}

@@ -1,0 +1,65 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { HOME_GROUPS, NAV_ITEMS } from "../src/lib/nav";
+
+describe("navigation", () => {
+  it("lists every wireframe screen", () => {
+    assert.deepEqual(
+      NAV_ITEMS.map((item) => item.href),
+      [
+        "/",
+        "/orders",
+        "/orders/new",
+        "/products",
+        "/stock",
+        "/dispatch",
+        "/returns",
+        "/payments",
+        "/expenses",
+        "/parties",
+        "/production",
+        "/import",
+      ],
+    );
+  });
+
+  it("marks only Home and Products as built", () => {
+    const ready = NAV_ITEMS.filter((item) => item.ready).map((item) => item.href);
+    assert.deepEqual(ready, ["/", "/products"]);
+  });
+
+  it("includes the home queue tiles from the wireframe", () => {
+    const labels = HOME_GROUPS.flatMap((group) => group.tiles.map((tile) => tile.label));
+    assert.deepEqual(labels, [
+      "Booked, not picked up",
+      "CN pending (prepaid)",
+      "Fulfilled on Shopify, CN missing",
+      "Cancel pending",
+      "Returned (courier), not received",
+      "Not-found scans open",
+      "Opening stock review",
+      "Negative / zero sellable",
+      "Adjustments pending",
+      "Unmatched settlement lines",
+      "Delivered, not paid",
+      "Paid, not delivered",
+      "COD mismatch",
+      "Bank difference flagged",
+      "Remitted, bank not matched",
+      "Pending approval",
+      "Drafts pending",
+      "Production extra, no lot",
+      "Possible duplicates",
+      "Overdue (15 d)",
+      "Import duplicate review",
+      "Bill total mismatch",
+      "SKU review queue",
+      "Shopify sync failed",
+      "Lots late at a stage",
+      "Typed SKU cost awaiting approval",
+      "Wastage HIGH",
+      "Open review items",
+      "Last import run",
+    ]);
+  });
+});
