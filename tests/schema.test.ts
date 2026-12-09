@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { after, afterEach, before, describe, it } from "node:test";
 import { Client } from "pg";
 import { loadLocalEnv } from "../scripts/load-env";
+import { normalizeCn } from "../src/lib/cn";
 import { normalizePkPhone } from "../src/lib/phone";
 import { normalizeSkuText } from "../src/lib/sku";
 
@@ -59,7 +60,10 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
       [
         "app_settings",
         "audit_log",
+        "courier_accounts",
+        "couriers",
         "customers",
+        "loadsheets",
         "order_lines",
         "order_status_history",
         "orders",
@@ -68,6 +72,9 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
         "role_permissions",
         "roles",
         "schema_migrations",
+        "shipment_cn_review",
+        "shipment_orders",
+        "shipments",
         "sku_aliases",
         "sku_cost_history",
         "sku_review_queue",
@@ -678,5 +685,444 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
       links.rows.map((row) => row.order_line_id),
       [liveId],
     );
+  });
+
+  async function actorId(): Promise<string> {
+    const result = await client.query<{ id: string }>(
+      `SELECT id::text FROM users WHERE email = 'dispatch.placeholder@selection.pk'`,
+    );
+    const id = result.rows[0]?.id;
+    assert.ok(id);
+    return id;
+  }
+
+  async function courierId(code: string): Promise<string> {
+    const result = await client.query<{ id: string }>(
+      `SELECT id::text FROM couriers WHERE code = $1`,
+      [code],
+    );
+    const id = result.rows[0]?.id;
+    assert.ok(id);
+    return id;
+  }
+
+  async function bookParcel(args: {
+    orderId: string;
+    method?: "courier" | "hand_delivered";
+    courier?: string | null;
+    cn?: string | null;
+    pending?: boolean;
+    note?: string | null;
+  }): Promise<string> {
+    const actor = await actorId();
+    const courier = args.courier ? await courierId(args.courier) : null;
+    const result = await client.query<{ id: string }>(
+      `
+      SELECT book_shipment(
+        ARRAY[$1::bigint],
+        $2::delivery_method,
+        $3::bigint,
+        NULL,
+        $4,
+        $5,
+        $6,
+        $7::bigint
+      )::text AS id
+      `,
+      [
+        args.orderId,
+        args.method ?? "courier",
+        courier,
+        args.cn ?? null,
+        args.pending ?? false,
+        args.note ?? null,
+        actor,
+      ],
+    );
+    const id = result.rows[0]?.id;
+    assert.ok(id);
+    return id;
+  }
+
+  it("seeds the six active couriers and keeps duplicate CNs on a review list", async () => {
+    const couriers = await client.query<{ code: string; is_active: boolean }>(
+      `SELECT code, is_active FROM couriers ORDER BY code`,
+    );
+    assert.deepEqual(couriers.rows, [
+      { code: "leopards", is_active: true },
+      { code: "mnp", is_active: true },
+      { code: "postex", is_active: true },
+      { code: "sonic", is_active: true },
+      { code: "tcs", is_active: true },
+      { code: "trax", is_active: true },
+    ]);
+    const other = await client.query(
+      `SELECT 1 FROM couriers WHERE code = 'other' OR lower(name) = 'other'`,
+    );
+    assert.equal(other.rowCount, 0);
+
+    const actor = await client.query(
+      `SELECT 1 FROM users WHERE email = 'dispatch.placeholder@selection.pk'`,
+    );
+    assert.equal(actor.rowCount, 1);
+
+    const accounts = await client.query<{ account_no: string }>(`
+      SELECT a.account_no
+      FROM courier_accounts AS a
+      JOIN couriers AS c ON c.id = a.courier_id
+      WHERE c.code = 'leopards'
+      ORDER BY a.account_no
+    `);
+    assert.deepEqual(
+      accounts.rows.map((row) => row.account_no),
+      ["203628", "MX01"],
+    );
+
+    const samples = ["  mx7590000099 ", "'564152699000001", "  ", ""];
+    for (const sample of samples) {
+      const result = await client.query<{ cn: string | null }>(
+        `SELECT normalize_cn($1) AS cn`,
+        [sample],
+      );
+      assert.equal(result.rows[0]?.cn ?? null, normalizeCn(sample), sample);
+    }
+  });
+
+  it("requires a CN for COD, and lets a prepaid order stay pending without dispatching", async () => {
+    const customerId = await insertCustomer("03008880011");
+    const cod = await insertOrder({ customerId, orderNo: "T-COD-CN", status: "confirmed" });
+    await expectDbError(
+      `SELECT book_shipment(ARRAY[$1::bigint], 'courier', id, NULL, NULL, true, NULL, $2::bigint)
+       FROM couriers WHERE code = 'mnp'`,
+      [cod, await actorId()],
+      /CN baad mein is only for prepaid orders/,
+    );
+    await expectDbError(
+      `SELECT book_shipment(ARRAY[$1::bigint], 'courier', id, NULL, NULL, false, NULL, $2::bigint)
+       FROM couriers WHERE code = 'mnp'`,
+      [cod, await actorId()],
+      /a COD order needs a CN/,
+    );
+
+    const codCn = "564152699000011";
+    const shipmentId = await bookParcel({ orderId: cod, courier: "mnp", cn: codCn });
+    const stillConfirmed = await client.query<{ status: string }>(
+      `SELECT status::text FROM orders WHERE id = $1`,
+      [cod],
+    );
+    assert.equal(stillConfirmed.rows[0]?.status, "confirmed");
+
+    const oddCn = await bookParcel({
+      orderId: await insertOrder({
+        customerId,
+        orderNo: "T-ODD-CN",
+        status: "confirmed",
+      }),
+      courier: "mnp",
+      cn: "12345",
+    });
+    assert.ok(oddCn);
+
+    const prepaid = await insertOrder({
+      customerId,
+      orderNo: "T-PRE-CN",
+      status: "confirmed",
+      paymentMode: "bank_prepaid",
+    });
+    const pendingId = await bookParcel({
+      orderId: prepaid,
+      courier: "tcs",
+      pending: true,
+    });
+    const pending = await client.query<{ status: string; cn_pending: boolean; cn: string | null }>(
+      `
+      SELECT o.status::text, s.cn_pending, s.cn
+      FROM orders AS o
+      JOIN shipment_orders AS so ON so.order_id = o.id AND so.is_active
+      JOIN shipments AS s ON s.id = so.shipment_id
+      WHERE s.id = $1
+      `,
+      [pendingId],
+    );
+    assert.deepEqual(pending.rows[0], { status: "confirmed", cn_pending: true, cn: null });
+
+    await expectDbError(
+      `UPDATE orders SET payment_mode = 'cod' WHERE id = $1`,
+      [prepaid],
+      /CN baad mein is only for prepaid orders/,
+    );
+
+    const listed = await client.query<{ shipment_id: string }>(
+      `SELECT shipment_id::text FROM shipments_cn_pending WHERE shipment_id = $1`,
+      [pendingId],
+    );
+    assert.equal(listed.rows[0]?.shipment_id, pendingId);
+    const waiting = await client.query(
+      `SELECT 1 FROM shipments_booked_not_picked_up WHERE shipment_id = $1`,
+      [shipmentId],
+    );
+    assert.equal(waiting.rowCount, 1);
+
+    await client.query(`UPDATE couriers SET is_active = false WHERE code = 'sonic'`);
+    await expectDbError(
+      `SELECT book_shipment(ARRAY[$1::bigint], 'courier', id, NULL, 'SONIC1', false, NULL, $2::bigint)
+       FROM couriers WHERE code = 'sonic'`,
+      [
+        await insertOrder({ customerId, orderNo: "T-SONIC", status: "confirmed", paymentMode: "bank_prepaid" }),
+        await actorId(),
+      ],
+      /this courier cannot be picked/,
+    );
+  });
+
+  it("rejects a duplicate CN per courier and lets import flag it instead", async () => {
+    const customerId = await insertCustomer("03008880012");
+    const first = await insertOrder({ customerId, orderNo: "T-DUP-1", status: "confirmed" });
+    const second = await insertOrder({ customerId, orderNo: "T-DUP-2", status: "confirmed" });
+    const cn = "564152699000022";
+    await bookParcel({ orderId: first, courier: "mnp", cn });
+    await expectDbError(
+      `SELECT book_shipment(ARRAY[$1::bigint], 'courier', id, NULL, $2, false, NULL, $3::bigint)
+       FROM couriers WHERE code = 'mnp'`,
+      [second, cn, await actorId()],
+      /shipments_courier_cn_key/,
+    );
+
+    const otherCourier = await insertOrder({
+      customerId,
+      orderNo: "T-DUP-3",
+      status: "confirmed",
+    });
+    const reused = await bookParcel({ orderId: otherCourier, courier: "leopards", cn });
+    assert.ok(reused);
+
+    const reviewA = await client.query<{ id: string }>(
+      `SELECT flag_cn_for_review('mnp', $1, 'T-DUP-2', 'duplicate_cn', 'EXAMPLE: sheet row')::text AS id`,
+      [cn],
+    );
+    const reviewB = await client.query(
+      `SELECT flag_cn_for_review('mnp', $1, 'T-DUP-2b', 'duplicate_cn', 'EXAMPLE: sheet row again')`,
+      [cn],
+    );
+    assert.ok(reviewA.rows[0]?.id);
+    assert.equal(reviewB.rowCount, 1);
+    const stored = await client.query<{ shipments: number; reviews: number }>(
+      `
+      SELECT
+        (SELECT count(*)::int FROM shipments WHERE cn = normalize_cn($1) AND courier_id = (SELECT id FROM couriers WHERE code = 'mnp')) AS shipments,
+        (SELECT count(*)::int FROM shipment_cn_review WHERE cn = normalize_cn($1) AND reason = 'duplicate_cn') AS reviews
+      `,
+      [cn],
+    );
+    assert.deepEqual(stored.rows[0], { shipments: 1, reviews: 2 });
+
+    const flagged = await client.query<{ id: string }>(
+      `SELECT flag_cn_for_review('other', '564152699000077', '#9948', 'duplicate_cn', NULL)::text AS id`,
+    );
+    const unknown = await client.query<{ reason: string; courier_id: string | null }>(
+      `SELECT reason, courier_id::text FROM shipment_cn_review WHERE id = $1::bigint`,
+      [flagged.rows[0]?.id],
+    );
+    assert.deepEqual(unknown.rows[0], { reason: "unknown_courier", courier_id: null });
+  });
+
+  it("requires a hand-delivery note and dispatches only when that parcel is handed over", async () => {
+    const customerId = await insertCustomer("03008880013");
+    const orderId = await insertOrder({
+      customerId,
+      orderNo: "T-HAND",
+      status: "confirmed",
+      paymentMode: "bank_prepaid",
+    });
+    await expectDbError(
+      `SELECT book_shipment(ARRAY[$1::bigint], 'hand_delivered', NULL, NULL, NULL, false, '  ', $2::bigint)`,
+      [orderId, await actorId()],
+      /hand delivery needs a note/,
+    );
+    const shipmentId = await bookParcel({
+      orderId,
+      method: "hand_delivered",
+      note: "Hassan from the shop",
+    });
+    const booked = await client.query<{ status: string }>(
+      `SELECT status::text FROM orders WHERE id = $1`,
+      [orderId],
+    );
+    assert.equal(booked.rows[0]?.status, "confirmed");
+
+    await expectDbError(
+      `INSERT INTO order_status_history (order_id, from_status, to_status, change_source)
+       VALUES ($1, 'confirmed', 'dispatched', 'user')`,
+      [orderId],
+      /an order becomes Dispatched only at handover/,
+    );
+    await expectDbError(
+      `UPDATE shipments SET status = 'picked_up' WHERE id = $1`,
+      [shipmentId],
+      /shipments.status changes only through handover/,
+    );
+
+    const sheet = await client.query<{ id: string }>(
+      `SELECT create_loadsheet(id, NULL, $1::bigint)::text AS id FROM couriers WHERE code = 'mnp'`,
+      [await actorId()],
+    );
+    await expectDbError(
+      `SELECT add_shipments_to_loadsheet($1::bigint, ARRAY[$2::bigint], $3::bigint)`,
+      [sheet.rows[0]?.id, shipmentId, await actorId()],
+      /a hand delivery is not put on a courier loadsheet/,
+    );
+
+    await client.query(`SELECT hand_over_hand_delivery($1::bigint, NULL, $2::bigint)`, [
+      shipmentId,
+      await actorId(),
+    ]);
+    const dispatched = await client.query<{ status: string; source: string }>(
+      `
+      SELECT o.status::text, h.change_source AS source
+      FROM orders AS o
+      JOIN order_status_history AS h ON h.order_id = o.id AND h.to_status = 'dispatched'
+      WHERE o.id = $1
+      `,
+      [orderId],
+    );
+    assert.deepEqual(dispatched.rows[0], { status: "dispatched", source: "courier" });
+  });
+
+  it("dispatches a loadsheet at handover and keeps courier returned as a flag", async () => {
+    const customerId = await insertCustomer("03008880014");
+    const cod = await insertOrder({ customerId, orderNo: "T-HO-COD", status: "confirmed" });
+    const prepaid = await insertOrder({
+      customerId,
+      orderNo: "T-HO-PRE",
+      status: "confirmed",
+      paymentMode: "bank_prepaid",
+    });
+    const codShipment = await bookParcel({
+      orderId: cod,
+      courier: "mnp",
+      cn: "564152699000033",
+    });
+    const pendingShipment = await bookParcel({
+      orderId: prepaid,
+      courier: "tcs",
+      pending: true,
+    });
+    const actor = await actorId();
+    const mnp = await courierId("mnp");
+    const tcs = await courierId("tcs");
+
+    const codSheet = await client.query<{ id: string }>(
+      `SELECT create_loadsheet($1::bigint, NULL, $2::bigint)::text AS id`,
+      [mnp, actor],
+    );
+    const codSheetId = codSheet.rows[0]?.id;
+    assert.ok(codSheetId);
+    await client.query(`SELECT add_shipments_to_loadsheet($1::bigint, ARRAY[$2::bigint], $3::bigint)`, [
+      codSheetId,
+      codShipment,
+      actor,
+    ]);
+    await expectDbError(
+      `UPDATE loadsheets SET status = 'handed_over', pickup_at = now(), handed_over_to = 'rider' WHERE id = $1`,
+      [codSheetId],
+      /handed over only through hand_over_loadsheet/,
+    );
+    await client.query(
+      `SELECT hand_over_loadsheet($1::bigint, 'M&P rider', timestamptz '2026-12-01 15:00:00+05', $2::bigint)`,
+      [codSheetId, actor],
+    );
+    const codStatus = await client.query<{ status: string; detail: string }>(
+      `
+      SELECT o.status::text, h.source_detail AS detail
+      FROM orders AS o
+      JOIN order_status_history AS h ON h.order_id = o.id AND h.to_status = 'dispatched'
+      WHERE o.id = $1
+      `,
+      [cod],
+    );
+    assert.equal(codStatus.rows[0]?.status, "dispatched");
+    assert.match(codStatus.rows[0]?.detail ?? "", /handed over/);
+
+    const before = await client.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM order_status_history WHERE order_id = $1`,
+      [cod],
+    );
+    await client.query(
+      `SELECT mark_courier_returned($1::bigint, timestamptz '2026-12-05 11:00:00+05', $2::bigint)`,
+      [codShipment, actor],
+    );
+    const returned = await client.query<{
+      status: string;
+      flagged: boolean;
+      shipment: string;
+      n: number;
+    }>(
+      `
+      SELECT
+        o.status::text,
+        o.courier_returned_at IS NOT NULL AS flagged,
+        s.status::text AS shipment,
+        (SELECT count(*)::int FROM order_status_history WHERE order_id = o.id) AS n
+      FROM orders AS o
+      JOIN shipment_orders AS so ON so.order_id = o.id AND so.is_active
+      JOIN shipments AS s ON s.id = so.shipment_id
+      WHERE o.id = $1
+      `,
+      [cod],
+    );
+    assert.equal(returned.rows[0]?.status, "dispatched");
+    assert.equal(returned.rows[0]?.flagged, true);
+    assert.equal(returned.rows[0]?.shipment, "returned");
+    assert.equal(returned.rows[0]?.n, before.rows[0]?.n);
+
+    const tcsSheet = await client.query<{ id: string }>(
+      `SELECT create_loadsheet($1::bigint, NULL, $2::bigint)::text AS id`,
+      [tcs, actor],
+    );
+    const tcsSheetId = tcsSheet.rows[0]?.id;
+    assert.ok(tcsSheetId);
+    await client.query(`SELECT add_shipments_to_loadsheet($1::bigint, ARRAY[$2::bigint], $3::bigint)`, [
+      tcsSheetId,
+      pendingShipment,
+      actor,
+    ]);
+    await client.query(`SELECT hand_over_loadsheet($1::bigint, 'TCS rider', NULL, $2::bigint)`, [
+      tcsSheetId,
+      actor,
+    ]);
+    const prepaidRow = await client.query<{ status: string; cn_pending: boolean; cn: string | null }>(
+      `
+      SELECT o.status::text, s.cn_pending, s.cn
+      FROM orders AS o
+      JOIN shipment_orders AS so ON so.order_id = o.id AND so.is_active
+      JOIN shipments AS s ON s.id = so.shipment_id
+      WHERE o.id = $1
+      `,
+      [prepaid],
+    );
+    assert.deepEqual(prepaidRow.rows[0], { status: "dispatched", cn_pending: true, cn: null });
+
+    await client.query(`SELECT add_shipment_cn($1::bigint, '  123456789012 ', $2::bigint)`, [
+      pendingShipment,
+      actor,
+    ]);
+    const added = await client.query<{ cn: string; cn_pending: boolean; added: boolean; status: string }>(
+      `
+      SELECT s.cn, s.cn_pending, s.cn_added_at IS NOT NULL AS added, o.status::text AS status
+      FROM shipments AS s
+      JOIN shipment_orders AS so ON so.shipment_id = s.id AND so.is_active
+      JOIN orders AS o ON o.id = so.order_id
+      WHERE s.id = $1
+      `,
+      [pendingShipment],
+    );
+    assert.deepEqual(added.rows[0], {
+      cn: "123456789012",
+      cn_pending: false,
+      added: true,
+      status: "dispatched",
+    });
+
+    await expectDbError(`DELETE FROM shipments WHERE id = $1`, [codShipment], /shipments rows are not deleted/);
   });
 });

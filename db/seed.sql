@@ -1,4 +1,4 @@
--- Example products, SKUs, and orders only. Not the stock sheet, not Shopify.
+-- Example products, SKUs, orders, and shipments only. Not the stock sheet, not Shopify.
 -- Every example row is marked with a note or raw_text starting "EXAMPLE:".
 -- Codes use the 9000 range so they do not collide with real Selection.pk codes.
 -- Re-running inserts nothing new (ON CONFLICT DO NOTHING, or NOT EXISTS). It does not overwrite.
@@ -88,7 +88,10 @@ ON CONFLICT (raw_norm, source) DO NOTHING;
 
 -- Example orders. Phones are 03009001xxx. Order numbers are #9001, #9002, and M-9001 onward.
 -- Status is inserted at the opening stage. History rows then walk the allowed steps.
--- #9002 stays Dispatched with courier_returned_at set: the courier flag is not a status.
+-- Dispatch examples are booked at the bottom, after the orders are Confirmed:
+--   #9001 prepaid, CN pending, handed over (Dispatched, CN still blank)
+--   #9002 COD with a CN, handed over, then the courier marked it returned
+--   M-9001 COD with a CN, booked and not on a loadsheet yet
 
 INSERT INTO customers (phone_norm, name, city, address, notes) VALUES
   (
@@ -304,27 +307,118 @@ WHERE NOT EXISTS (
     AND h.to_status = v.to_status::order_status
 );
 
-INSERT INTO order_status_history (
-  order_id, from_status, to_status, change_source, source_detail, changed_at
-)
-SELECT
-  o.id,
-  'confirmed'::order_status,
-  'dispatched'::order_status,
-  'user',
-  'EXAMPLE: dispatched; courier later marked it returned',
-  timestamptz '2026-11-08 18:00:00+05'
-FROM orders AS o
-WHERE o.order_no = '#9002'
-  AND NOT EXISTS (
-    SELECT 1
-    FROM order_status_history AS h
-    WHERE h.order_id = o.id
-      AND h.from_status = 'confirmed'
-      AND h.to_status = 'dispatched'
-  );
+-- Example parcels. Re-running skips an order that already has an active shipment.
+-- Handover writes the Dispatched history row. Booking does not.
+DO $$
+DECLARE
+  v_actor bigint;
+  v_mnp bigint;
+  v_mnp_account bigint;
+  v_leopards bigint;
+  v_leopards_account bigint;
+  v_tcs bigint;
+  v_order bigint;
+  v_shipment bigint;
+  v_loadsheet bigint;
+BEGIN
+  SELECT id INTO v_actor
+  FROM users
+  WHERE email = 'dispatch.placeholder@selection.pk';
 
-UPDATE orders
-SET courier_returned_at = timestamptz '2026-11-18 16:40:00+05'
-WHERE order_no = '#9002'
-  AND courier_returned_at IS NULL;
+  SELECT id INTO v_mnp FROM couriers WHERE code = 'mnp';
+  SELECT id INTO v_mnp_account
+  FROM courier_accounts
+  WHERE courier_id = v_mnp AND account_no = '18A675';
+
+  SELECT id INTO v_leopards FROM couriers WHERE code = 'leopards';
+  SELECT id INTO v_leopards_account
+  FROM courier_accounts
+  WHERE courier_id = v_leopards AND account_no = '203628';
+
+  SELECT id INTO v_tcs FROM couriers WHERE code = 'tcs';
+
+  SELECT id INTO v_order FROM orders WHERE order_no = 'M-9001';
+  IF v_order IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM shipment_orders WHERE order_id = v_order AND is_active
+  ) THEN
+    PERFORM book_shipment(
+      p_order_ids => ARRAY[v_order],
+      p_delivery_method => 'courier',
+      p_courier_id => v_leopards,
+      p_courier_account_id => v_leopards_account,
+      p_cn_raw => 'MX7590000001',
+      p_cn_pending => false,
+      p_hand_note => NULL::text,
+      p_actor => v_actor,
+      p_weight_grams => 500,
+      p_booked_at => timestamptz '2026-11-12 10:00:00+05'
+    );
+  END IF;
+
+  SELECT id INTO v_order FROM orders WHERE order_no = '#9002';
+  IF v_order IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM shipment_orders WHERE order_id = v_order AND is_active
+  ) THEN
+    v_shipment := book_shipment(
+      p_order_ids => ARRAY[v_order],
+      p_delivery_method => 'courier',
+      p_courier_id => v_mnp,
+      p_courier_account_id => v_mnp_account,
+      p_cn_raw => '564152690000002',
+      p_cn_pending => false,
+      p_hand_note => NULL::text,
+      p_actor => v_actor,
+      p_weight_grams => 500,
+      p_booked_at => timestamptz '2026-11-08 16:30:00+05'
+    );
+    v_loadsheet := create_loadsheet(
+      p_courier_id => v_mnp,
+      p_courier_account_id => v_mnp_account,
+      p_actor => v_actor,
+      p_loadsheet_no => 'LS-EX-9002'
+    );
+    PERFORM add_shipments_to_loadsheet(v_loadsheet, ARRAY[v_shipment], v_actor);
+    PERFORM hand_over_loadsheet(
+      v_loadsheet,
+      'M&P / example rider',
+      timestamptz '2026-11-08 18:00:00+05',
+      v_actor
+    );
+    PERFORM mark_courier_returned(
+      v_shipment,
+      timestamptz '2026-11-18 16:40:00+05',
+      v_actor
+    );
+  END IF;
+
+  SELECT id INTO v_order FROM orders WHERE order_no = '#9001';
+  IF v_order IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM shipment_orders WHERE order_id = v_order AND is_active
+  ) THEN
+    v_shipment := book_shipment(
+      p_order_ids => ARRAY[v_order],
+      p_delivery_method => 'courier',
+      p_courier_id => v_tcs,
+      p_courier_account_id => NULL::bigint,
+      p_cn_raw => NULL::text,
+      p_cn_pending => true,
+      p_hand_note => NULL::text,
+      p_actor => v_actor,
+      p_weight_grams => 500,
+      p_booked_at => timestamptz '2026-11-02 12:00:00+05'
+    );
+    v_loadsheet := create_loadsheet(
+      p_courier_id => v_tcs,
+      p_courier_account_id => NULL::bigint,
+      p_actor => v_actor,
+      p_loadsheet_no => 'LS-EX-9001'
+    );
+    PERFORM add_shipments_to_loadsheet(v_loadsheet, ARRAY[v_shipment], v_actor);
+    PERFORM hand_over_loadsheet(
+      v_loadsheet,
+      'TCS / example rider',
+      timestamptz '2026-11-03 10:00:00+05',
+      v_actor
+    );
+  END IF;
+END $$;

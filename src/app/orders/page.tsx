@@ -81,7 +81,7 @@ export default async function OrdersPage({
               type="search"
               name="q"
               defaultValue={filters.q ?? ""}
-              placeholder="Order # or phone"
+              placeholder="Order #, phone, or CN"
               autoComplete="off"
             />
           </label>
@@ -186,9 +186,7 @@ export default async function OrdersPage({
                       ) : null}
                     </span>
                   </td>
-                  <td className="muted" title="Courier and CN are stored with shipments, which are not built yet">
-                    —
-                  </td>
+                  <td>{row.courier_cn ?? "—"}</td>
                 </tr>
               ))
             )}
@@ -198,8 +196,7 @@ export default async function OrdersPage({
 
       <p className="muted">
         Flags: RC is returned by the courier, and the order stays Dispatched until a warehouse scan.
-        CP is cancel pending. Courier and CN are not on the order, so search here is the order
-        number and the phone.
+        CP is cancel pending. Search matches the order number, the phone, and the CN.
       </p>
     </div>
   );
