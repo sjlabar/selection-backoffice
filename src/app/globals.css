@@ -601,6 +601,61 @@ tr.removed td {
   }
 }
 
+.form-grid input.scan-input {
+  font-size: 1.25rem;
+  padding: 0.75rem 0.8rem;
+  max-width: 36rem;
+}
+
+.form-grid button.button-secondary,
+.inline-form button.button-secondary {
+  background: transparent;
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+
+.result-ok,
+.result-warn,
+.result-bad {
+  margin: 0.75rem 0 0;
+  padding: 0.75rem 0.9rem;
+  border-radius: 8px;
+}
+
+.result-ok {
+  background: #e5f4ec;
+  color: var(--ok);
+}
+
+.result-warn {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+}
+
+.result-bad {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.qty-table input {
+  width: 4.5rem;
+  max-width: 4.5rem;
+  margin: 0;
+  padding: 0.4rem 0.45rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+}
+
+table caption {
+  caption-side: top;
+  padding: 0.65rem 0.75rem 0;
+  text-align: left;
+  font-weight: 650;
+}
+
 @media print {
   .nav,
   .topbar,

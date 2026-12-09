@@ -13,6 +13,8 @@ import {
 } from "@/lib/order-format";
 import { shipmentStatusLabel } from "@/lib/dispatch-format";
 import { getOrderDetail } from "@/lib/orders";
+import { listOrderReturnLines, type OrderReturnLine } from "@/lib/returns";
+import { returnKindLabel, returnReasonLabel } from "@/lib/returns-format";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -24,10 +26,12 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   if (!isOrderId(id)) notFound();
 
   let detail: Awaited<ReturnType<typeof getOrderDetail>> = null;
+  let returnLines: OrderReturnLine[] = [];
   let error: string | null = null;
 
   try {
     detail = await getOrderDetail(id);
+    if (detail) returnLines = await listOrderReturnLines(id);
   } catch (err) {
     error = safeDbError(err);
   }
@@ -249,7 +253,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 ) : null}
                 {shipment.returned_at ? (
                   <>
-                    <dt>Courier returned</dt>
+                    <dt>Returned at</dt>
                     <dd>{formatPktDateTime(shipment.returned_at)}</dd>
                   </>
                 ) : null}
@@ -259,11 +263,84 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             )}
             <p className="muted">
               Returned (courier) stays a flag until the warehouse scan sets the status to Returned.
-              Return receipts and courier payments are later steps.
             </p>
+          </section>
+
+          <section>
+            <h2>Returns</h2>
+            {returnLines.length === 0 ? (
+              <p className="muted">
+                No warehouse receipt yet.
+                {order.courier_returned_at && order.status === "dispatched" ? (
+                  <>
+                    {" "}
+                    <Link href={`/returns?order=${order.id}`}>Receive this parcel</Link>
+                  </>
+                ) : null}
+              </p>
+            ) : (
+              <OrderReturns lines={returnLines} />
+            )}
           </section>
         </>
       ) : null}
+    </div>
+  );
+}
+
+function OrderReturns({ lines }: { lines: OrderReturnLine[] }) {
+  const receipts = new Map<string, OrderReturnLine[]>();
+  for (const line of lines) {
+    const group = receipts.get(line.receipt_id) ?? [];
+    group.push(line);
+    receipts.set(line.receipt_id, group);
+  }
+
+  return (
+    <div className="stack">
+      {[...receipts.entries()].map(([receiptId, group]) => {
+        const header = group[0];
+        if (!header) return null;
+        return (
+          <div key={receiptId} className="table-wrap">
+            <table>
+              <caption>
+                <code>{header.receipt_no}</code>
+                {" · "}
+                {returnKindLabel(header.return_kind)}
+                {" · "}
+                {returnReasonLabel(header.return_reason)}
+                {" · "}
+                {formatPktDateTime(header.received_at)}
+                {header.status_conflict ? (
+                  <span className="badge warn">
+                    {" "}
+                    {header.status_conflict_note ?? "Needs review"}
+                  </span>
+                ) : null}
+              </caption>
+              <thead>
+                <tr>
+                  <th>SKU</th>
+                  <th>Sellable</th>
+                  <th>Damaged</th>
+                  <th>Missing</th>
+                </tr>
+              </thead>
+              <tbody>
+                {group.map((line, index) => (
+                  <tr key={`${receiptId}-${index}`}>
+                    <td>{line.sku_label ? <code>{line.sku_label}</code> : "—"}</td>
+                    <td>{line.qty_sellable}</td>
+                    <td>{line.qty_damaged}</td>
+                    <td>{line.qty_missing}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+      })}
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import { Client } from "pg";
 import { requireDatabaseUrl } from "./load-env";
 
-// Example cost rows, order history, shipments, and loadsheets cannot be
+// Example cost rows, order history, shipments, loadsheets, and return scans cannot be
 // hard-deleted. Those triggers are disabled inside this transaction and
 // re-enabled before commit. A rollback puts the triggers back.
 // Shipment links go first: they point at the example orders.
@@ -18,12 +18,63 @@ async function main(): Promise<void> {
         DELETE FROM shopify_inventory_sync
         WHERE sku_id IN (SELECT id FROM skus WHERE notes LIKE 'EXAMPLE:%')
       `);
+
+      await client.query("ALTER TABLE return_scans DISABLE TRIGGER return_scans_append_only");
+      await client.query("ALTER TABLE return_batches DISABLE TRIGGER return_batches_reject_delete");
+      await client.query("ALTER TABLE return_receipts DISABLE TRIGGER return_receipts_reject_delete");
+      await client.query("ALTER TABLE return_receipt_lines DISABLE TRIGGER return_receipt_lines_reject_delete");
+      await client.query(
+        "ALTER TABLE return_not_found_queue DISABLE TRIGGER return_not_found_queue_reject_delete",
+      );
+      await client.query(`
+        CREATE TEMP TABLE example_return_batch_ids ON COMMIT DROP AS
+        SELECT id
+        FROM return_batches
+        WHERE batch_no LIKE 'R-EX-%'
+           OR coalesce(notes, '') LIKE 'EXAMPLE:%'
+      `);
+      await client.query(`
+        CREATE TEMP TABLE example_return_receipt_ids ON COMMIT DROP AS
+        SELECT r.id
+        FROM return_receipts AS r
+        WHERE r.receipt_no LIKE 'RR-EX-%'
+           OR coalesce(r.reason_note, '') LIKE 'EXAMPLE:%'
+           OR coalesce(r.status_conflict_note, '') LIKE 'EXAMPLE:%'
+           OR r.order_id IN (SELECT id FROM orders WHERE notes LIKE 'EXAMPLE:%')
+           OR r.replacement_order_id IN (SELECT id FROM orders WHERE notes LIKE 'EXAMPLE:%')
+           OR r.batch_id IN (SELECT id FROM example_return_batch_ids)
+           OR r.shipment_id IN (
+             SELECT so.shipment_id
+             FROM shipment_orders AS so
+             JOIN orders AS o ON o.id = so.order_id
+             WHERE o.notes LIKE 'EXAMPLE:%'
+           )
+      `);
+      await client.query(`
+        CREATE TEMP TABLE example_return_scan_ids ON COMMIT DROP AS
+        SELECT id
+        FROM return_scans
+        WHERE batch_id IN (SELECT id FROM example_return_batch_ids)
+           OR receipt_id IN (SELECT id FROM example_return_receipt_ids)
+      `);
+      const notFound = await client.query(`
+        DELETE FROM return_not_found_queue
+        WHERE scan_id IN (SELECT id FROM example_return_scan_ids)
+           OR linked_receipt_id IN (SELECT id FROM example_return_receipt_ids)
+           OR coalesce(resolution_note, '') LIKE 'EXAMPLE:%'
+      `);
+      const returnLines = await client.query(`
+        DELETE FROM return_receipt_lines
+        WHERE receipt_id IN (SELECT id FROM example_return_receipt_ids)
+      `);
+
       await client.query("ALTER TABLE stock_movements DISABLE TRIGGER stock_movements_before_write");
       const movements = await client.query(`
         DELETE FROM stock_movements
         WHERE sku_id IN (SELECT id FROM skus WHERE notes LIKE 'EXAMPLE:%')
            OR source_ref LIKE 'EXAMPLE:%'
            OR reason LIKE 'EXAMPLE:%'
+           OR return_receipt_id IN (SELECT id FROM example_return_receipt_ids)
            OR order_line_id IN (
              SELECT ol.id
              FROM order_lines AS ol
@@ -32,6 +83,29 @@ async function main(): Promise<void> {
            )
       `);
       await client.query("ALTER TABLE stock_movements ENABLE TRIGGER stock_movements_before_write");
+
+      const returnScans = await client.query(`
+        DELETE FROM return_scans
+        WHERE id IN (SELECT id FROM example_return_scan_ids)
+      `);
+      const returnReceipts = await client.query(`
+        DELETE FROM return_receipts
+        WHERE id IN (SELECT id FROM example_return_receipt_ids)
+      `);
+      const returnBatches = await client.query(`
+        DELETE FROM return_batches
+        WHERE id IN (SELECT id FROM example_return_batch_ids)
+          AND NOT EXISTS (
+            SELECT 1 FROM return_scans AS s WHERE s.batch_id = return_batches.id
+          )
+      `);
+      await client.query("ALTER TABLE return_scans ENABLE TRIGGER return_scans_append_only");
+      await client.query("ALTER TABLE return_batches ENABLE TRIGGER return_batches_reject_delete");
+      await client.query("ALTER TABLE return_receipts ENABLE TRIGGER return_receipts_reject_delete");
+      await client.query("ALTER TABLE return_receipt_lines ENABLE TRIGGER return_receipt_lines_reject_delete");
+      await client.query(
+        "ALTER TABLE return_not_found_queue ENABLE TRIGGER return_not_found_queue_reject_delete",
+      );
       const openingReview = await client.query(
         `DELETE FROM stock_opening_review WHERE sheet_sku_text LIKE 'EXAMPLE:%'`,
       );
@@ -122,7 +196,7 @@ async function main(): Promise<void> {
       const products = await client.query(`DELETE FROM products WHERE notes LIKE 'EXAMPLE:%'`);
       await client.query("COMMIT");
       console.log(
-        `removed example rows: ${orders.rowCount ?? 0} orders, ${lines.rowCount ?? 0} lines, ${history.rowCount ?? 0} status rows, ${customers.rowCount ?? 0} customers, ${shipments.rowCount ?? 0} shipments, ${shipmentOrders.rowCount ?? 0} shipment links, ${loadsheets.rowCount ?? 0} loadsheets, ${cnReview.rowCount ?? 0} CN review rows, ${movements.rowCount ?? 0} stock movements, ${openingReview.rowCount ?? 0} opening-review rows, ${products.rowCount ?? 0} products, ${skus.rowCount ?? 0} SKUs, ${costs.rowCount ?? 0} cost rows, ${aliases.rowCount ?? 0} aliases, ${reviews.rowCount ?? 0} review rows`,
+        `removed example rows: ${orders.rowCount ?? 0} orders, ${lines.rowCount ?? 0} lines, ${history.rowCount ?? 0} status rows, ${customers.rowCount ?? 0} customers, ${shipments.rowCount ?? 0} shipments, ${shipmentOrders.rowCount ?? 0} shipment links, ${loadsheets.rowCount ?? 0} loadsheets, ${cnReview.rowCount ?? 0} CN review rows, ${returnReceipts.rowCount ?? 0} return receipts, ${returnLines.rowCount ?? 0} return lines, ${returnScans.rowCount ?? 0} return scans, ${notFound.rowCount ?? 0} not-found rows, ${returnBatches.rowCount ?? 0} return batches, ${movements.rowCount ?? 0} stock movements, ${openingReview.rowCount ?? 0} opening-review rows, ${products.rowCount ?? 0} products, ${skus.rowCount ?? 0} SKUs, ${costs.rowCount ?? 0} cost rows, ${aliases.rowCount ?? 0} aliases, ${reviews.rowCount ?? 0} review rows`,
       );
     } catch (error) {
       await client.query("ROLLBACK");

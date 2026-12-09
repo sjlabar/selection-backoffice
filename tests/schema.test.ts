@@ -70,6 +70,11 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
         "orders",
         "permissions",
         "products",
+        "return_batches",
+        "return_not_found_queue",
+        "return_receipt_lines",
+        "return_receipts",
+        "return_scans",
         "role_permissions",
         "roles",
         "schema_migrations",
@@ -1758,5 +1763,539 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
       [],
       /transfer needs two rows/,
     );
+  });
+
+  async function dispatchReturnParcel(args: {
+    phone: string;
+    orderNo: string;
+    skuCode?: string;
+    cn: string;
+    qty?: number;
+    opening?: number;
+    courier?: string;
+    skuText?: string;
+  }): Promise<{ orderId: string; shipmentId: string; lineId: string; skuId: string | null }> {
+    const qty = args.qty ?? 1;
+    const actor = await actorId();
+    let skuId: string | null = null;
+    if (args.skuCode) {
+      skuId = await insertSku(args.skuCode);
+      await client.query(
+        `SELECT post_opening_balance($1::bigint, $2::bigint, $3, $4, 'EXAMPLE', now(), $5::bigint)`,
+        [skuId, await locationId("WH"), args.opening ?? qty, `opening:test:${args.skuCode}`, actor],
+      );
+    }
+    const customerId = await insertCustomer(args.phone);
+    const orderId = await insertOrder({ customerId, orderNo: args.orderNo, status: "confirmed" });
+    let lineId: string;
+    if (skuId) {
+      lineId = await addLine(orderId, skuId, qty);
+    } else {
+      const line = await client.query<{ id: string }>(
+        `INSERT INTO order_lines (order_id, line_no, sku_text_raw, qty, unit_price)
+         VALUES ($1::bigint, 1, $2, $3, 1000) RETURNING id::text`,
+        [orderId, args.skuText ?? "EXAMPLE: unknown sku", qty],
+      );
+      lineId = line.rows[0]?.id ?? "";
+      assert.ok(lineId);
+    }
+    const shipmentId = await bookParcel({
+      orderId,
+      courier: args.courier ?? "mnp",
+      cn: args.cn,
+    });
+    const sheet = await client.query<{ id: string }>(
+      `SELECT create_loadsheet(id, NULL, $1::bigint)::text AS id FROM couriers WHERE code = $2`,
+      [actor, args.courier ?? "mnp"],
+    );
+    const sheetId = sheet.rows[0]?.id;
+    assert.ok(sheetId);
+    await client.query(`SELECT add_shipments_to_loadsheet($1::bigint, ARRAY[$2::bigint], $3::bigint)`, [
+      sheetId,
+      shipmentId,
+      actor,
+    ]);
+    await client.query(`SELECT hand_over_loadsheet($1::bigint, 'example rider', NULL, $2::bigint)`, [
+      sheetId,
+      actor,
+    ]);
+    return { orderId, shipmentId, lineId, skuId };
+  }
+
+  async function openReturnBatch(): Promise<string> {
+    const batch = await client.query<{ id: string }>(
+      `SELECT open_return_batch($1::bigint)::text AS id`,
+      [await actorId()],
+    );
+    const id = batch.rows[0]?.id;
+    assert.ok(id);
+    return id;
+  }
+
+  it("lists the seeded courier return that the warehouse has not received", async () => {
+    const pending = await client.query<{ cn: string }>(
+      `SELECT cn FROM returns_courier_returned_not_received WHERE cn = '564152690000002'`,
+    );
+    assert.equal(pending.rows[0]?.cn, "564152690000002");
+    const queued = await client.query<{ cn: string }>(
+      `SELECT cn_norm AS cn FROM returns_not_found_open WHERE cn_norm = 'MX7590000999'`,
+    );
+    assert.equal(queued.rows[0]?.cn, "MX7590000999");
+    const stock = await client.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM stock_movements WHERE movement_type = 'return_receipt'`,
+    );
+    assert.equal(stock.rows[0]?.n, 0);
+  });
+
+  it("normalises a return CN, queues an unknown CN once, and still finds a short booked CN", async () => {
+    const norm = await client.query<{ cn: string }>(
+      `SELECT normalize_return_cn('  mx7591000001.0 ') AS cn`,
+    );
+    assert.equal(norm.rows[0]?.cn, "MX7591000001");
+
+    const actor = await actorId();
+    const batchId = await openReturnBatch();
+    const invalid = await client.query<{ result: string; queue_id: string | null }>(
+      `SELECT result::text, queue_id::text FROM record_return_scan($1::bigint, '646', $2::bigint, NULL)`,
+      [batchId, actor],
+    );
+    assert.equal(invalid.rows[0]?.result, "invalid_format");
+    assert.equal(invalid.rows[0]?.queue_id, null);
+
+    const missing = "MX7591000099";
+    await client.query(`SELECT record_return_scan($1::bigint, $2, $3::bigint, NULL)`, [
+      batchId,
+      missing,
+      actor,
+    ]);
+    await client.query(`SELECT record_return_scan($1::bigint, $2, $3::bigint, NULL)`, [
+      batchId,
+      ` ${missing.toLowerCase()}.0 `,
+      actor,
+    ]);
+    const openRows = await client.query<{ n: number; scans: number }>(
+      `
+      SELECT
+        (SELECT count(*)::int FROM return_not_found_queue WHERE cn_norm = $1 AND status = 'open') AS n,
+        (SELECT count(*)::int FROM return_scans WHERE cn_norm = $1 AND result = 'not_found') AS scans
+      `,
+      [missing],
+    );
+    assert.equal(openRows.rows[0]?.n, 1);
+    assert.equal(openRows.rows[0]?.scans, 2);
+
+    const customerId = await insertCustomer("03008880041");
+    const shared = "564152691000077";
+    await bookParcel({
+      orderId: await insertOrder({ customerId, orderNo: "T-RET-PICK-A", status: "confirmed" }),
+      courier: "mnp",
+      cn: shared,
+    });
+    await bookParcel({
+      orderId: await insertOrder({
+        customerId,
+        orderNo: "T-RET-PICK-B",
+        status: "confirmed",
+        paymentMode: "bank_prepaid",
+      }),
+      courier: "tcs",
+      cn: shared,
+    });
+    const choose = await client.query<{ scan_id: string | null; match_count: number }>(
+      `SELECT scan_id::text, match_count FROM record_return_scan($1::bigint, $2, $3::bigint, NULL)`,
+      [batchId, shared, actor],
+    );
+    assert.equal(choose.rows[0]?.scan_id, null);
+    assert.equal(choose.rows[0]?.match_count, 2);
+    const picked = await client.query<{ result: string }>(
+      `SELECT result::text FROM record_return_scan($1::bigint, $2, $3::bigint, $4::bigint)`,
+      [batchId, shared, actor, await courierId("mnp")],
+    );
+    assert.equal(picked.rows[0]?.result, "matched");
+
+    const shortShip = await bookParcel({
+      orderId: await insertOrder({ customerId, orderNo: "T-RET-SHORT", status: "confirmed" }),
+      courier: "mnp",
+      cn: "1234567",
+    });
+    const shortScan = await client.query<{ result: string; shipment_id: string }>(
+      `SELECT result::text, shipment_id::text FROM record_return_scan($1::bigint, '1234567', $2::bigint, NULL)`,
+      [batchId, actor],
+    );
+    assert.equal(shortScan.rows[0]?.result, "matched");
+    assert.equal(shortScan.rows[0]?.shipment_id, shortShip);
+
+    const scanId = await client.query<{ id: string }>(
+      `SELECT id::text FROM return_scans WHERE cn_norm = '646' AND result = 'invalid_format'`,
+    );
+    await expectDbError(
+      `DELETE FROM return_scans WHERE id = $1::bigint`,
+      [scanId.rows[0]?.id],
+      /append-only/,
+    );
+    await expectDbError(
+      `UPDATE return_scans SET raw_scan = 'no' WHERE cn_norm = '646'`,
+      [],
+      /append-only/,
+    );
+  });
+
+  it("posts sellable and damaged stock once and sets Returned only through history", async () => {
+    const actor = await actorId();
+    const parcel = await dispatchReturnParcel({
+      phone: "03008880051",
+      orderNo: "T-RET-1",
+      skuCode: "SEL-9108A",
+      cn: "564152691000051",
+      qty: 2,
+      opening: 4,
+    });
+    assert.equal(await onHand(parcel.skuId ?? "", "WH"), 2);
+
+    await client.query(`SELECT mark_courier_returned($1::bigint, timestamptz '2026-12-05 11:00:00+05', $2::bigint)`, [
+      parcel.shipmentId,
+      actor,
+    ]);
+    const before = await client.query<{ status: string; flagged: boolean }>(
+      `SELECT status::text, courier_returned_at IS NOT NULL AS flagged FROM orders WHERE id = $1::bigint`,
+      [parcel.orderId],
+    );
+    assert.deepEqual(before.rows[0], { status: "dispatched", flagged: true });
+    const flaggedStock = await client.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM stock_movements WHERE sku_id = $1::bigint AND movement_type = 'return_receipt'`,
+      [parcel.skuId],
+    );
+    assert.equal(flaggedStock.rows[0]?.n, 0);
+    const listed = await client.query(
+      `SELECT 1 FROM returns_courier_returned_not_received WHERE shipment_id = $1::bigint`,
+      [parcel.shipmentId],
+    );
+    assert.equal(listed.rowCount, 1);
+
+    const batchId = await openReturnBatch();
+    const lines = JSON.stringify([
+      { order_line_id: Number(parcel.lineId), qty_sellable: 1, qty_damaged: 1, qty_missing: 0 },
+    ]);
+    const saved = await client.query<{ id: string }>(
+      `
+      SELECT receive_return_receipt(
+        $1::bigint, NULL::bigint, $2::bigint, '564152691000051.0',
+        'courier_rto'::return_kind, 'refused'::return_reason,
+        NULL, NULL::bigint, $3::jsonb, $4::bigint
+      )::text AS id
+      `,
+      [parcel.shipmentId, batchId, lines, actor],
+    );
+    const receiptId = saved.rows[0]?.id;
+    assert.ok(receiptId);
+    assert.equal(await onHand(parcel.skuId ?? "", "WH"), 3);
+    assert.equal(await onHand(parcel.skuId ?? "", "DMG"), 1);
+
+    const after = await client.query<{ status: string; flagged: boolean }>(
+      `SELECT status::text, courier_returned_at IS NOT NULL AS flagged FROM orders WHERE id = $1::bigint`,
+      [parcel.orderId],
+    );
+    assert.deepEqual(after.rows[0], { status: "returned", flagged: true });
+    const history = await client.query<{ from_status: string; to_status: string; change_source: string }>(
+      `
+      SELECT from_status::text, to_status::text, change_source
+      FROM order_status_history
+      WHERE order_id = $1::bigint
+      ORDER BY id DESC
+      LIMIT 1
+      `,
+      [parcel.orderId],
+    );
+    assert.deepEqual(history.rows[0], {
+      from_status: "dispatched",
+      to_status: "returned",
+      change_source: "returns_scan",
+    });
+    const gone = await client.query(
+      `SELECT 1 FROM returns_courier_returned_not_received WHERE shipment_id = $1::bigint`,
+      [parcel.shipmentId],
+    );
+    assert.equal(gone.rowCount, 0);
+
+    const line = await client.query<{ id: string }>(
+      `SELECT id::text FROM return_receipt_lines WHERE receipt_id = $1::bigint`,
+      [receiptId],
+    );
+    const lineId = line.rows[0]?.id;
+    assert.ok(lineId);
+    const movements = await client.query<{ code: string; qty: number; source_key: string }>(
+      `
+      SELECT l.code, m.qty, m.source_key
+      FROM stock_movements AS m
+      JOIN stock_locations AS l ON l.id = m.location_id
+      WHERE m.return_receipt_id = $1::bigint
+      ORDER BY m.source_key
+      `,
+      [receiptId],
+    );
+    assert.deepEqual(movements.rows, [
+      { code: "DMG", qty: 1, source_key: `return_line:${lineId}:damaged` },
+      { code: "WH", qty: 1, source_key: `return_line:${lineId}:sellable` },
+    ]);
+    const sync = await client.query(
+      `SELECT 1 FROM shopify_inventory_sync WHERE sku_id = $1::bigint`,
+      [parcel.skuId],
+    );
+    assert.equal(sync.rowCount, 0);
+
+    const again = await client.query<{ result: string }>(
+      `SELECT result::text FROM record_return_scan($1::bigint, '564152691000051', $2::bigint, NULL)`,
+      [batchId, actor],
+    );
+    assert.equal(again.rows[0]?.result, "duplicate");
+    assert.equal(await onHand(parcel.skuId ?? "", "WH"), 3);
+    assert.equal(await onHand(parcel.skuId ?? "", "DMG"), 1);
+    await expectDbError(
+      `
+      SELECT receive_return_receipt(
+        $1::bigint, NULL::bigint, $2::bigint, '564152691000051',
+        'courier_rto'::return_kind, 'unknown'::return_reason,
+        NULL, NULL::bigint, $3::jsonb, $4::bigint
+      )
+      `,
+      [parcel.shipmentId, batchId, lines, actor],
+      /already received/,
+    );
+    await expectDbError(
+      `INSERT INTO return_receipts (receipt_no, shipment_id) VALUES ('RR-TEST-DUP', $1::bigint)`,
+      [parcel.shipmentId],
+      /return_receipts_one_live_per_shipment/,
+    );
+    await expectDbError(
+      `
+      INSERT INTO return_receipt_lines (
+        receipt_id, order_line_id, sku_id, qty_expected, qty_sellable, qty_damaged, qty_missing
+      ) VALUES ($1::bigint, $2::bigint, $3::bigint, 1, 1, 1, 0)
+      `,
+      [receiptId, parcel.lineId, parcel.skuId],
+      /return_receipt_lines_balance/,
+    );
+    await expectDbError(
+      `INSERT INTO stock_movements (
+         sku_id, location_id, movement_type, qty, source_type, source_key, occurred_at
+       ) VALUES (
+         $1::bigint, $2::bigint, 'return_receipt', 1, 'return_receipt', $3, now()
+       )`,
+      [parcel.skuId, await locationId("WH"), `return_line:${lineId}:sellable`],
+      /stock_movements_source_key/,
+    );
+    await expectDbError(
+      `UPDATE orders SET status = 'dispatched' WHERE id = $1::bigint`,
+      [parcel.orderId],
+      /order_status_history/,
+    );
+    await expectDbError(
+      `DELETE FROM return_receipts WHERE id = $1::bigint`,
+      [receiptId],
+      /not deleted/,
+    );
+  });
+
+  it("keeps a delivered order unless the customer sent every piece back, and skips an unknown SKU", async () => {
+    const actor = await actorId();
+    const partial = await dispatchReturnParcel({
+      phone: "03008880052",
+      orderNo: "T-RET-PART",
+      skuCode: "SEL-9109A",
+      cn: "564152691000052",
+      qty: 2,
+      opening: 4,
+    });
+    await addStatus(partial.orderId, "dispatched", "delivered");
+    const batchId = await openReturnBatch();
+    await client.query(
+      `
+      SELECT receive_return_receipt(
+        $1::bigint, NULL::bigint, $2::bigint, '564152691000052',
+        'customer_return'::return_kind, 'wrong_item'::return_reason,
+        NULL, NULL::bigint,
+        $3::jsonb,
+        $4::bigint
+      )
+      `,
+      [
+        partial.shipmentId,
+        batchId,
+        JSON.stringify([
+          { order_line_id: Number(partial.lineId), qty_sellable: 1, qty_damaged: 0, qty_missing: 0 },
+        ]),
+        actor,
+      ],
+    );
+    const partialOrder = await client.query<{ status: string; conflict: boolean }>(
+      `
+      SELECT o.status::text, r.status_conflict AS conflict
+      FROM orders AS o
+      JOIN return_receipts AS r ON r.shipment_id = $2::bigint
+      WHERE o.id = $1::bigint
+      `,
+      [partial.orderId, partial.shipmentId],
+    );
+    assert.deepEqual(partialOrder.rows[0], { status: "delivered", conflict: true });
+    assert.equal(await onHand(partial.skuId ?? "", "WH"), 3);
+
+    const full = await dispatchReturnParcel({
+      phone: "03008880053",
+      orderNo: "T-RET-FULL",
+      skuCode: "SEL-9110A",
+      cn: "564152691000053",
+      qty: 1,
+      opening: 2,
+    });
+    await addStatus(full.orderId, "dispatched", "delivered");
+    await client.query(
+      `
+      SELECT receive_return_receipt(
+        $1::bigint, NULL::bigint, $2::bigint, '564152691000053',
+        'customer_return'::return_kind, 'wrong_item'::return_reason,
+        NULL, NULL::bigint, $3::jsonb, $4::bigint
+      )
+      `,
+      [
+        full.shipmentId,
+        batchId,
+        JSON.stringify([
+          { order_line_id: Number(full.lineId), qty_sellable: 1, qty_damaged: 0, qty_missing: 0 },
+        ]),
+        actor,
+      ],
+    );
+    const fullOrder = await client.query<{ status: string; source: string }>(
+      `
+      SELECT o.status::text, h.change_source AS source
+      FROM orders AS o
+      JOIN order_status_history AS h ON h.order_id = o.id AND h.to_status = 'returned'
+      WHERE o.id = $1::bigint
+      `,
+      [full.orderId],
+    );
+    assert.deepEqual(fullOrder.rows[0], { status: "returned", source: "returns_scan" });
+
+    const unknown = await dispatchReturnParcel({
+      phone: "03008880054",
+      orderNo: "T-RET-NOSKU",
+      cn: "564152691000054",
+      skuText: "EXAMPLE: SKU missing",
+    });
+    await client.query(
+      `
+      SELECT receive_return_receipt(
+        $1::bigint, NULL::bigint, $2::bigint, '564152691000054',
+        'courier_rto'::return_kind, 'unknown'::return_reason,
+        NULL, NULL::bigint, $3::jsonb, $4::bigint
+      )
+      `,
+      [
+        unknown.shipmentId,
+        batchId,
+        JSON.stringify([
+          { order_line_id: Number(unknown.lineId), qty_sellable: 1, qty_damaged: 0, qty_missing: 0 },
+        ]),
+        actor,
+      ],
+    );
+    const unknownStock = await client.query<{ n: number; status: string }>(
+      `
+      SELECT
+        (SELECT count(*)::int FROM stock_movements WHERE order_line_id = $1::bigint AND movement_type = 'return_receipt') AS n,
+        (SELECT status::text FROM orders WHERE id = $2::bigint) AS status
+      `,
+      [unknown.lineId, unknown.orderId],
+    );
+    assert.equal(unknownStock.rows[0]?.n, 0);
+    assert.equal(unknownStock.rows[0]?.status, "returned");
+  });
+
+  it("links a not-found CN after the shipment is booked and can close one without stock", async () => {
+    const actor = await actorId();
+    const batchId = await openReturnBatch();
+    const cn = "MX7591000088";
+    const scanned = await client.query<{ queue_id: string }>(
+      `SELECT queue_id::text FROM record_return_scan($1::bigint, $2, $3::bigint, NULL)`,
+      [batchId, cn, actor],
+    );
+    const queueId = scanned.rows[0]?.queue_id;
+    assert.ok(queueId);
+    const before = await client.query<{ exists_now: boolean }>(
+      `SELECT shipment_exists_now AS exists_now FROM returns_not_found_open WHERE id = $1::bigint`,
+      [queueId],
+    );
+    assert.equal(before.rows[0]?.exists_now, false);
+
+    const parcel = await dispatchReturnParcel({
+      phone: "03008880055",
+      orderNo: "T-RET-LINK",
+      skuCode: "SEL-9111A",
+      cn,
+      courier: "leopards",
+      qty: 1,
+      opening: 2,
+    });
+    const ready = await client.query<{ exists_now: boolean }>(
+      `SELECT shipment_exists_now AS exists_now FROM returns_not_found_open WHERE id = $1::bigint`,
+      [queueId],
+    );
+    assert.equal(ready.rows[0]?.exists_now, true);
+    const whBefore = await onHand(parcel.skuId ?? "", "WH");
+
+    await client.query(
+      `
+      SELECT link_return_not_found(
+        $1::bigint, $2::bigint, $3::bigint, $4,
+        'courier_rto'::return_kind, 'unknown'::return_reason,
+        NULL, NULL::bigint, $5::jsonb, $6::bigint, 'linked in test'
+      )
+      `,
+      [
+        queueId,
+        parcel.shipmentId,
+        batchId,
+        cn,
+        JSON.stringify([
+          { order_line_id: Number(parcel.lineId), qty_sellable: 1, qty_damaged: 0, qty_missing: 0 },
+        ]),
+        actor,
+      ],
+    );
+    const linked = await client.query<{ status: string; order_status: string }>(
+      `
+      SELECT q.status::text, o.status::text AS order_status
+      FROM return_not_found_queue AS q
+      JOIN orders AS o ON o.id = $2::bigint
+      WHERE q.id = $1::bigint
+      `,
+      [queueId, parcel.orderId],
+    );
+    assert.deepEqual(linked.rows[0], { status: "linked", order_status: "returned" });
+    assert.equal(await onHand(parcel.skuId ?? "", "WH"), whBefore + 1);
+    const stillOpen = await client.query(
+      `SELECT 1 FROM returns_not_found_open WHERE cn_norm = $1`,
+      [cn],
+    );
+    assert.equal(stillOpen.rowCount, 0);
+
+    const other = await client.query<{ queue_id: string }>(
+      `SELECT queue_id::text FROM record_return_scan($1::bigint, 'MX7591000077', $2::bigint, NULL)`,
+      [batchId, actor],
+    );
+    await client.query(
+      `SELECT resolve_return_not_found($1::bigint, 'scan_error', 'incomplete label', $2::bigint)`,
+      [other.rows[0]?.queue_id, actor],
+    );
+    const closed = await client.query<{ status: string }>(
+      `SELECT status::text FROM return_not_found_queue WHERE id = $1::bigint`,
+      [other.rows[0]?.queue_id],
+    );
+    assert.equal(closed.rows[0]?.status, "scan_error");
+    const hidden = await client.query(
+      `SELECT 1 FROM returns_not_found_open WHERE id = $1::bigint`,
+      [other.rows[0]?.queue_id],
+    );
+    assert.equal(hidden.rowCount, 0);
   });
 });

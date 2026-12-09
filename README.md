@@ -1,6 +1,6 @@
 # Selection.pk back office
 
-Internal app for Selection.pk, a fabric and suits shop. Money is PKR. Dates are shown in Asia/Karachi. This repository is Phase 1 step 4: the app shell, users and roles, products and SKUs, orders, dispatch, and stock movements. CN entry is manual. The Shopify stock push is an outbox and stays off. It does not talk to Shopify, courier APIs, or Google Sheets.
+Internal app for Selection.pk, a fabric and suits shop. Money is PKR. Dates are shown in Asia/Karachi. This repository is Phase 1 step 5: the app shell, users and roles, products and SKUs, orders, dispatch, stock movements, and the warehouse returns scan. CN entry is manual. The Shopify stock push is an outbox and stays off. It does not talk to Shopify, courier APIs, or Google Sheets.
 
 Hosting later is a normal Node server (`next start`) plus Postgres 17. The database uses only core Postgres, so it can move between hosts with a dump and restore.
 
@@ -18,9 +18,9 @@ pnpm db:seed
 pnpm dev
 ```
 
-Open http://localhost:3000. Products and Orders are read-only lists. Dispatch books a CN, builds a loadsheet, and hands it over. The other nav items are placeholders.
+Open http://localhost:3000. Products and Orders are read-only lists. Dispatch books a CN, builds a loadsheet, and hands it over. Returns scans a CN, records sellable and damaged pieces, and sets the order to Returned. The other nav items are placeholders.
 
-`pnpm db:seed` inserts a few SKUs in the `SEL-900x` / `S10-9001` range, a few orders numbered `#9001`, `#9002`, and `M-9001` onward, and example shipments on loadsheets `LS-EX-9001` and `LS-EX-9002`. Every example row is marked `EXAMPLE:` or uses an `LS-EX-` loadsheet number. They are not the stock sheet or the order sheet. Remove them before a real import:
+`pnpm db:seed` inserts a few SKUs in the `SEL-900x` / `S10-9001` range, a few orders numbered `#9001`, `#9002`, and `M-9001` onward, example shipments on loadsheets `LS-EX-9001` and `LS-EX-9002`, and one example not-found scan in batch `R-EX-9001`. `#9002` is marked returned by the courier and is not received in the warehouse. Every example row is marked `EXAMPLE:` or uses an `LS-EX-` / `R-EX-` number. They are not the stock sheet or the order sheet. Remove them before a real import:
 
 ```bash
 pnpm db:purge-example
@@ -70,7 +70,9 @@ Step 3 tables: `couriers`, `courier_accounts`, `shipments`, `shipment_orders`, `
 
 Step 4 tables: `stock_locations`, `stock_movements`, `stock_opening_review`, `shopify_inventory_sync`.
 
-Views: `sku_current_cost`, `sku_mixed_colour_numbering`, `sku_review_order_lines`, `shipments_booked_not_picked_up`, `shipments_cn_pending`, `stock_on_hand_by_location`, `stock_current`, `stock_negative_or_zero`.
+Step 5 tables: `return_batches`, `return_scans`, `return_receipts`, `return_receipt_lines`, `return_not_found_queue`.
+
+Views: `sku_current_cost`, `sku_mixed_colour_numbering`, `sku_review_order_lines`, `shipments_booked_not_picked_up`, `shipments_cn_pending`, `stock_on_hand_by_location`, `stock_current`, `stock_negative_or_zero`, `returns_courier_returned_not_received`, `returns_not_found_open`.
 
 Roles are rows, not an enum. The five placeholders are Owner, Manager, Accountant, Warehouse, and Order team. Cost and profit is a permission on Owner only. Approve is a permission on Owner and Manager. There is no password column; sign-in waits until roles are decided.
 
@@ -92,7 +94,7 @@ Couriers are M&P, Leopards, TCS, PostEx, Trax, and Sonic. All six are active. Th
 
 A CN is typed by hand. Booking leaves the order Confirmed. The order becomes Dispatched only when `hand_over_loadsheet` or `hand_over_hand_delivery` runs, in the same transaction as the `order_status_history` row (`change_source = courier`). Prepaid orders may be handed over with the CN still blank (`cn_pending`). COD orders need a CN before that handover. Hand delivery has no courier and no CN, and the note is required. A CN is unique per courier. The pattern on `couriers.cn_pattern` is a warning on the screen, not a database block.
 
-A courier Returned is `mark_courier_returned`: it sets `orders.courier_returned_at` and `shipments.status = returned`, and does not change the order status. The warehouse scan is a later step. That flag does not put stock back.
+A courier Returned is `mark_courier_returned`: it sets `orders.courier_returned_at` and `shipments.status = returned`, and does not change the order status. That flag does not put stock back. Stock comes back only when the warehouse saves a return receipt.
 
 Duplicate CNs from the old sheet are not inserted into `shipments`. `flag_cn_for_review` parks them on `shipment_cn_review` so an import can list them instead of failing the load.
 
@@ -112,11 +114,23 @@ Movement types are opening balance, purchase, production receipt, sale dispatch,
 
 An adjustment is pending until a manager or the owner approves it. Pending and rejected rows do not change stock. The approver has to be a different person, unless they are the owner. Approving an outgoing adjustment that would go below zero needs the same override as a dispatch.
 
-`return_receipt` is in the type list and can be posted, but the returns scan that would create those rows is step 5. `mark_courier_returned` does not post one.
+`return_receipt` is posted by the warehouse scan. Sellable pieces use source key `return_line:<id>:sellable` into Warehouse. Damaged pieces use `return_line:<id>:damaged` into Damaged. `mark_courier_returned` does not post one.
 
 `shopify_inventory_sync` is an outbox. A trigger queues a SKU after a sellable movement or an open-demand change, and only when `app_settings.shopify_inventory_sync_enabled` is `true`. The seeded value is `false`, so example data queues nothing. This step does not call Shopify and does not store a token.
 
 The stock screen lists on hand, open demand, and available, with search. A SKU page lists its movements. Adjustments are requested and approved on their own screen. Sign-in is not built: a request is the warehouse placeholder, and the decision is the manager or owner placeholder.
+
+## Returns
+
+One receipt is one parcel. Its lines are the order lines, with a piece count for sellable, damaged, and missing. Sellable plus damaged plus missing has to equal the pieces being accounted for. A courier return has to account for every piece on the line. A second live receipt for the same shipment is rejected by a unique index, and scanning that CN again does not add stock.
+
+The order becomes Returned only by an `order_status_history` row with `change_source = returns_scan`. A direct update of `orders.status` still fails. A full customer return of a Delivered order also becomes Returned. A partial customer return, an exchange, or a courier parcel received while the order is already Delivered is saved with `status_conflict` and does not change that Delivered status. An order line with no SKU is saved and posts no stock.
+
+A CN that matches no shipment is one open row in `return_not_found_queue`. Scanning it again does not add a second open row. A short CN such as `646` is logged as invalid and is not queued. If that short text is already a booked CN, the scan still finds the shipment. When the same CN is on two couriers, the screen asks which courier. Linking a not-found row to a shipment later creates the receipt and marks the row linked. Scan error and Ignore close it with a note and add no stock. `shipment_exists_now` on the open list means the CN was booked after the scan.
+
+The returns screen is the scan, the receive form, the not-found queue, and the list of parcels the courier says are returned but the warehouse has not received. Sign-in is not built. Writes use `dispatch.placeholder@selection.pk`.
+
+Voiding a receipt is not built. Returned has no transition back, and a history edge cannot be inserted twice. Closing a batch, an unexpected SKU found in the parcel, and the return-charge link are not built. `settlement_line_id` has no foreign key until courier payments exist. Adding a CN does not pop a prompt inside booking; the open queue shows that the shipment exists now.
 
 Opening sheet rows that are negative, blank, unmatched, or mixed sit in `stock_opening_review`. The example seed includes two of those. It does not import the real stock sheet.
 
@@ -128,7 +142,7 @@ Phase 1, in the order agreed in the Phase 0 summary:
 2. Orders: customers, orders, lines, status history, and a read-only list and detail. Shopify sync and manual order entry are not built yet.
 3. Dispatch and CN: booking, loadsheet, handover, which sets Dispatched.
 4. Stock: movements, opening balance, adjustments, and the Shopify stock outbox. The push stays off until opening stock is clean. This step.
-5. Returns scan and the not-found queue. `return_receipt` movements are posted there, into Warehouse or Damaged.
-6. Import runs for the one-time history load, then cutover (freeze the sheet, final import, reconcile, switch).
+5. Returns scan and the not-found queue. This step.
+6. Import runs for the one-time history load, then cutover (freeze the sheet, final import, reconcile, switch). The returns import would load historical scan batches, receipts, and the not-found rows from a master-sheet export, without turning old courier-returned rows into receipts automatically.
 
 Courier payments, expenses, parties, and production are later phases. They are in the nav so the map of the app is visible. Their settings defaults are already seeded.
