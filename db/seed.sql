@@ -1,7 +1,7 @@
--- Example products and SKUs only. Not the stock sheet, not Shopify.
+-- Example products, SKUs, and orders only. Not the stock sheet, not Shopify.
 -- Every example row is marked with a note or raw_text starting "EXAMPLE:".
 -- Codes use the 9000 range so they do not collide with real Selection.pk codes.
--- Re-running inserts nothing new (ON CONFLICT DO NOTHING). It does not overwrite.
+-- Re-running inserts nothing new (ON CONFLICT DO NOTHING, or NOT EXISTS). It does not overwrite.
 -- Remove them with: pnpm db:purge-example
 
 INSERT INTO products (
@@ -85,3 +85,246 @@ FROM (
     ('EXAMPLE: sel9001', 'orders_sheet', 'bad_format')
 ) AS v(raw_text, source, reason)
 ON CONFLICT (raw_norm, source) DO NOTHING;
+
+-- Example orders. Phones are 03009001xxx. Order numbers are #9001, #9002, and M-9001 onward.
+-- Status is inserted at the opening stage. History rows then walk the allowed steps.
+-- #9002 stays Dispatched with courier_returned_at set: the courier flag is not a status.
+
+INSERT INTO customers (phone_norm, name, city, address, notes) VALUES
+  (
+    '03009001001', 'Ayesha Example', 'Lahore',
+    'EXAMPLE: House 12, Gulberg', 'EXAMPLE: not real Selection.pk data'
+  ),
+  (
+    '03009001002', 'Hassan Example', 'Karachi',
+    'EXAMPLE: Flat 4, Clifton', 'EXAMPLE: not real Selection.pk data'
+  ),
+  (
+    '03009001003', 'Sana Example', 'Rawalpindi',
+    'EXAMPLE: Street 7, Satellite Town', 'EXAMPLE: not real Selection.pk data'
+  ),
+  (
+    '03009001004', 'Reseller Example', 'Multan',
+    'EXAMPLE: Shop 2, Hussain Agahi', 'EXAMPLE: not real Selection.pk data'
+  ),
+  (
+    '03009001005', 'Old Business Example', 'Faisalabad',
+    'EXAMPLE: pre-19 Aug archive address', 'EXAMPLE: not real Selection.pk data'
+  ),
+  (
+    '03009001006', 'Hina Example', 'Hyderabad',
+    'EXAMPLE: Lane 3, Latifabad', 'EXAMPLE: not real Selection.pk data'
+  )
+ON CONFLICT (phone_norm) DO NOTHING;
+
+INSERT INTO orders (
+  order_no, channel, shopify_order_id, external_ref, customer_id,
+  ship_name, ship_phone, ship_city, ship_address,
+  order_date, status, cancel_pending, sale_amount, discount_amount, advance_received,
+  payment_mode, payment_status, shopify_status_raw, notes, is_old_business
+)
+SELECT
+  v.order_no,
+  v.channel::order_channel,
+  v.shopify_order_id,
+  v.external_ref,
+  c.id,
+  v.ship_name,
+  v.ship_phone,
+  v.ship_city,
+  v.ship_address,
+  v.order_date,
+  v.status::order_status,
+  v.cancel_pending,
+  v.sale_amount,
+  v.discount_amount,
+  v.advance_received,
+  v.payment_mode::payment_mode,
+  v.payment_status::payment_status,
+  v.shopify_status_raw,
+  v.notes,
+  v.is_old_business
+FROM (
+  VALUES
+    (
+      '#9001', 'shopify', 9001001::bigint, NULL::text, '03009001001',
+      'Ayesha Example', '0300-9001001', 'Lahore', 'EXAMPLE: House 12, Gulberg',
+      DATE '2026-11-02', 'placed', false, 4500.00, 200.00, 4500.00,
+      'bank_prepaid', 'paid', 'Unfulfilled',
+      'EXAMPLE: not a real Selection.pk order', false
+    ),
+    (
+      '#9002', 'shopify', 9001002::bigint, NULL::text, '03009001002',
+      'Hassan Example', '03009001002', 'Karachi', 'EXAMPLE: Flat 4, Clifton',
+      DATE '2026-11-08', 'placed', false, 6400.00, 0.00, 0.00,
+      'cod', 'pending', 'Fulfilled',
+      'EXAMPLE: not a real Selection.pk order', false
+    ),
+    (
+      'M-9001', 'whatsapp', NULL::bigint, '3EB0EXAMPLE9001', '03009001003',
+      'Sana Example', '03009001003', 'Rawalpindi', 'EXAMPLE: Street 7, Satellite Town',
+      DATE '2026-11-12', 'confirmed', false, 2800.00, 0.00, 0.00,
+      'cod', 'pending', NULL::text,
+      'EXAMPLE: not a real Selection.pk order', false
+    ),
+    (
+      'M-9002', 'reseller', NULL::bigint, NULL::text, '03009001004',
+      'Reseller Example', '03009001004', 'Multan', 'EXAMPLE: Shop 2, Hussain Agahi',
+      DATE '2026-11-20', 'placed', true, 4500.00, 0.00, 0.00,
+      'cod', 'pending', NULL::text,
+      'EXAMPLE: not a real Selection.pk order', false
+    ),
+    (
+      'M-9003', 'manual', NULL::bigint, NULL::text, '03009001005',
+      'Old Business Example', '03009001005', 'Faisalabad', 'EXAMPLE: pre-19 Aug archive address',
+      DATE '2026-08-01', 'delivered', false, 3100.00, 0.00, 0.00,
+      'cod', 'remitted', NULL::text,
+      'EXAMPLE: pre-19 Aug old business, excluded from P&L', true
+    ),
+    (
+      'M-9004', 'facebook', NULL::bigint, NULL::text, '03009001006',
+      'Hina Example', '03009001006', 'Hyderabad', 'EXAMPLE: Lane 3, Latifabad',
+      DATE '2026-11-25', 'placed', false, 1500.00, 0.00, 0.00,
+      'cod', 'pending', NULL::text,
+      'EXAMPLE: not a real Selection.pk order', false
+    )
+) AS v(
+  order_no, channel, shopify_order_id, external_ref, phone_norm,
+  ship_name, ship_phone, ship_city, ship_address,
+  order_date, status, cancel_pending, sale_amount, discount_amount, advance_received,
+  payment_mode, payment_status, shopify_status_raw, notes, is_old_business
+)
+JOIN customers AS c ON c.phone_norm = v.phone_norm
+ON CONFLICT (order_no) DO NOTHING;
+
+INSERT INTO order_lines (
+  order_id, line_no, sku_id, sku_text_raw, product_title,
+  qty, unit_price, line_discount, unit_cost_snapshot, shopify_line_item_id
+)
+SELECT
+  o.id,
+  v.line_no,
+  s.id,
+  v.sku_text_raw,
+  v.product_title,
+  v.qty,
+  v.unit_price,
+  v.line_discount,
+  v.unit_cost_snapshot,
+  v.shopify_line_item_id
+FROM (
+  VALUES
+    (
+      '#9001', 1::smallint, 'SEL-9001A'::text, NULL::text,
+      'EXAMPLE: single-colour suit', 1, 4700.00, 200.00, 1650.00, 90010011::bigint
+    ),
+    (
+      '#9002', 1::smallint, 'SEL-9002B-1', NULL::text,
+      'EXAMPLE: two-colour suit, colour 1', 1, 3200.00, 0.00, 1750.00, 90010021::bigint
+    ),
+    (
+      '#9002', 2::smallint, 'SEL-9002B-2', NULL::text,
+      'EXAMPLE: two-colour suit, colour 2', 1, 3200.00, 0.00, 1800.00, 90010022::bigint
+    ),
+    (
+      'M-9001', 1::smallint, NULL::text, 'EXAMPLE: S52-2502C-7',
+      'EXAMPLE: unmatched SKU', 1, 2800.00, 0.00, NULL::numeric, NULL::bigint
+    ),
+    (
+      'M-9002', 1::smallint, 'SEL-9001A', NULL::text,
+      'EXAMPLE: single-colour suit', 1, 4500.00, 0.00, 1650.00, NULL::bigint
+    ),
+    (
+      'M-9003', 1::smallint, 'S10-9001C-1', NULL::text,
+      'EXAMPLE: legacy design', 1, 3100.00, 0.00, 1550.00, NULL::bigint
+    ),
+    (
+      'M-9004', 1::smallint, 'SEL-9003D', NULL::text,
+      'EXAMPLE: discontinued suit', 1, 1500.00, 0.00, 2100.00, NULL::bigint
+    )
+) AS v(
+  order_no, line_no, sku_code, sku_text_raw, product_title,
+  qty, unit_price, line_discount, unit_cost_snapshot, shopify_line_item_id
+)
+JOIN orders AS o ON o.order_no = v.order_no
+LEFT JOIN skus AS s ON s.sku_code = v.sku_code
+ON CONFLICT (order_id, line_no) DO NOTHING;
+
+INSERT INTO order_status_history (
+  order_id, from_status, to_status, change_source, source_detail, changed_at
+)
+SELECT
+  o.id,
+  NULL,
+  v.to_status::order_status,
+  v.change_source,
+  v.source_detail,
+  v.changed_at
+FROM (
+  VALUES
+    ('#9001', 'placed', 'shopify', 'EXAMPLE: Shopify order created', timestamptz '2026-11-02 11:00:00+05'),
+    ('#9002', 'placed', 'shopify', 'EXAMPLE: Shopify order created', timestamptz '2026-11-08 14:00:00+05'),
+    ('M-9001', 'confirmed', 'import', 'EXAMPLE: Manual Orders status Booked, mapped to confirmed', timestamptz '2026-11-12 09:30:00+05'),
+    ('M-9002', 'placed', 'user', 'EXAMPLE: reseller order entered', timestamptz '2026-11-20 12:00:00+05'),
+    ('M-9003', 'delivered', 'import', 'EXAMPLE: Pre-19 Aug (Old Business) imported as delivered; Remitted is a payment status', timestamptz '2026-08-01 10:00:00+05'),
+    ('M-9004', 'placed', 'user', 'EXAMPLE: Facebook order entered', timestamptz '2026-11-25 15:00:00+05')
+) AS v(order_no, to_status, change_source, source_detail, changed_at)
+JOIN orders AS o ON o.order_no = v.order_no
+WHERE NOT EXISTS (
+  SELECT 1
+  FROM order_status_history AS h
+  WHERE h.order_id = o.id
+    AND h.from_status IS NULL
+    AND h.to_status = v.to_status::order_status
+);
+
+INSERT INTO order_status_history (
+  order_id, from_status, to_status, change_source, source_detail, changed_at
+)
+SELECT
+  o.id,
+  v.from_status::order_status,
+  v.to_status::order_status,
+  v.change_source,
+  v.source_detail,
+  v.changed_at
+FROM (
+  VALUES
+    ('#9001', 'placed', 'confirmed', 'user', 'EXAMPLE: confirmed in the back office', timestamptz '2026-11-02 11:20:00+05'),
+    ('#9002', 'placed', 'confirmed', 'user', 'EXAMPLE: confirmed in the back office', timestamptz '2026-11-08 14:10:00+05'),
+    ('M-9002', 'placed', 'confirmed', 'user', 'EXAMPLE: still confirmed; cancel pending is a flag', timestamptz '2026-11-20 12:05:00+05'),
+    ('M-9004', 'placed', 'cancelled', 'user', 'EXAMPLE: cancelled before dispatch', timestamptz '2026-11-25 15:30:00+05')
+) AS v(order_no, from_status, to_status, change_source, source_detail, changed_at)
+JOIN orders AS o ON o.order_no = v.order_no
+WHERE NOT EXISTS (
+  SELECT 1
+  FROM order_status_history AS h
+  WHERE h.order_id = o.id
+    AND h.from_status = v.from_status::order_status
+    AND h.to_status = v.to_status::order_status
+);
+
+INSERT INTO order_status_history (
+  order_id, from_status, to_status, change_source, source_detail, changed_at
+)
+SELECT
+  o.id,
+  'confirmed'::order_status,
+  'dispatched'::order_status,
+  'user',
+  'EXAMPLE: dispatched; courier later marked it returned',
+  timestamptz '2026-11-08 18:00:00+05'
+FROM orders AS o
+WHERE o.order_no = '#9002'
+  AND NOT EXISTS (
+    SELECT 1
+    FROM order_status_history AS h
+    WHERE h.order_id = o.id
+      AND h.from_status = 'confirmed'
+      AND h.to_status = 'dispatched'
+  );
+
+UPDATE orders
+SET courier_returned_at = timestamptz '2026-11-18 16:40:00+05'
+WHERE order_no = '#9002'
+  AND courier_returned_at IS NULL;

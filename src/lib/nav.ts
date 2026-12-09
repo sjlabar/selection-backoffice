@@ -6,10 +6,10 @@ export type NavItem = {
 };
 
 // Top-level screens from the Phase 0 wireframes (11).
-// Products is the only working list in this step. The rest are placeholders.
+// Products and Orders are working lists. The rest are placeholders.
 export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/", label: "Home", ready: true, screen: "Home / queues" },
-  { href: "/orders", label: "Orders", ready: false, screen: "Order list and detail" },
+  { href: "/orders", label: "Orders", ready: true, screen: "Order list and detail" },
   { href: "/orders/new", label: "New order", ready: false, screen: "Manual order entry" },
   { href: "/products", label: "Products", ready: true, screen: "Products and SKUs" },
   { href: "/stock", label: "Stock", ready: false, screen: "Stock and movements" },

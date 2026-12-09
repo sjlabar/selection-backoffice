@@ -1,0 +1,209 @@
+import {
+  containsPattern,
+  searchPhoneDigits,
+  type OrderListFilters,
+} from "@/lib/order-format";
+import { query } from "@/lib/db";
+
+export type OrderListRow = {
+  id: string;
+  order_no: string;
+  order_date: string;
+  channel: string;
+  status: string;
+  payment_status: string;
+  cancel_pending: boolean;
+  courier_returned: boolean;
+  is_old_business: boolean;
+  customer_name: string | null;
+  customer_phone: string | null;
+  notes: string | null;
+};
+
+export type OrderListResult = {
+  rows: OrderListRow[];
+  truncated: boolean;
+};
+
+export type OrderHeader = {
+  id: string;
+  order_no: string;
+  channel: string;
+  status: string;
+  payment_status: string;
+  payment_mode: string;
+  order_date: string;
+  cancel_pending: boolean;
+  courier_returned_at: Date | null;
+  is_old_business: boolean;
+  sale_amount: string;
+  discount_amount: string;
+  advance_received: string;
+  cod_amount: string;
+  shopify_order_id: string | null;
+  shopify_status_raw: string | null;
+  external_ref: string | null;
+  notes: string | null;
+  customer_name: string | null;
+  customer_phone: string | null;
+  customer_city: string | null;
+  customer_address: string | null;
+};
+
+export type OrderLineRow = {
+  id: string;
+  line_no: number;
+  qty: number;
+  unit_price: string;
+  line_discount: string;
+  product_title: string | null;
+  sku_code: string | null;
+  sku_text_raw: string | null;
+  needs_review: boolean;
+  removed_at: Date | null;
+};
+
+export type OrderHistoryRow = {
+  id: string;
+  from_status: string | null;
+  to_status: string;
+  change_source: string;
+  source_detail: string | null;
+  changed_at: Date;
+};
+
+const LIST_LIMIT = 200;
+
+// shipments.cn does not exist yet, so this does not search a consignment number.
+export async function listOrders(filters: OrderListFilters): Promise<OrderListResult> {
+  const phoneDigits = filters.q ? searchPhoneDigits(filters.q) : null;
+  const rows = await query<OrderListRow>(
+    `
+    SELECT
+      o.id::text,
+      o.order_no,
+      o.order_date::text,
+      o.channel::text AS channel,
+      o.status::text AS status,
+      o.payment_status::text AS payment_status,
+      o.cancel_pending,
+      o.courier_returned_at IS NOT NULL AS courier_returned,
+      o.is_old_business,
+      COALESCE(c.name, o.ship_name) AS customer_name,
+      COALESCE(c.phone_norm, o.ship_phone) AS customer_phone,
+      o.notes
+    FROM orders AS o
+    LEFT JOIN customers AS c ON c.id = o.customer_id
+    WHERE o.deleted_at IS NULL
+      AND ($1::text IS NULL OR o.status::text = $1)
+      AND ($2::text IS NULL OR o.channel::text = $2)
+      AND ($3::date IS NULL OR o.order_date >= $3::date)
+      AND ($4::date IS NULL OR o.order_date <= $4::date)
+      AND (
+        $5::text IS NULL
+        OR o.order_no ILIKE $5 ESCAPE '\\'
+        OR (
+          $6::text IS NOT NULL
+          AND (
+            c.phone_norm LIKE $6
+            OR regexp_replace(coalesce(o.ship_phone, ''), '[^0-9]', '', 'g') LIKE $6
+          )
+        )
+      )
+    ORDER BY o.order_date DESC, o.id DESC
+    LIMIT $7::int
+    `,
+    [
+      filters.status,
+      filters.channel,
+      filters.from,
+      filters.to,
+      filters.q ? containsPattern(filters.q) : null,
+      phoneDigits ? `%${phoneDigits}%` : null,
+      LIST_LIMIT + 1,
+    ],
+  );
+  const truncated = rows.length > LIST_LIMIT;
+  return { rows: truncated ? rows.slice(0, LIST_LIMIT) : rows, truncated };
+}
+
+export async function getOrderDetail(id: string): Promise<{
+  order: OrderHeader;
+  lines: OrderLineRow[];
+  history: OrderHistoryRow[];
+} | null> {
+  const orders = await query<OrderHeader>(
+    `
+    SELECT
+      o.id::text,
+      o.order_no,
+      o.channel::text AS channel,
+      o.status::text AS status,
+      o.payment_status::text AS payment_status,
+      o.payment_mode::text AS payment_mode,
+      o.order_date::text,
+      o.cancel_pending,
+      o.courier_returned_at,
+      o.is_old_business,
+      o.sale_amount::text,
+      o.discount_amount::text,
+      o.advance_received::text,
+      o.cod_amount::text,
+      o.shopify_order_id::text,
+      o.shopify_status_raw,
+      o.external_ref,
+      o.notes,
+      COALESCE(o.ship_name, c.name) AS customer_name,
+      COALESCE(o.ship_phone, c.phone_norm) AS customer_phone,
+      COALESCE(o.ship_city, c.city) AS customer_city,
+      COALESCE(o.ship_address, c.address) AS customer_address
+    FROM orders AS o
+    LEFT JOIN customers AS c ON c.id = o.customer_id
+    WHERE o.id = $1::bigint
+      AND o.deleted_at IS NULL
+    `,
+    [id],
+  );
+  const order = orders[0];
+  if (!order) return null;
+
+  const [lines, history] = await Promise.all([
+    query<OrderLineRow>(
+      `
+      SELECT
+        ol.id::text,
+        ol.line_no,
+        ol.qty,
+        ol.unit_price::text,
+        ol.line_discount::text,
+        ol.product_title,
+        s.sku_code,
+        ol.sku_text_raw,
+        ol.sku_id IS NULL AS needs_review,
+        ol.removed_at
+      FROM order_lines AS ol
+      LEFT JOIN skus AS s ON s.id = ol.sku_id
+      WHERE ol.order_id = $1::bigint
+      ORDER BY ol.line_no
+      `,
+      [id],
+    ),
+    query<OrderHistoryRow>(
+      `
+      SELECT
+        id::text,
+        from_status::text,
+        to_status::text,
+        change_source,
+        source_detail,
+        changed_at
+      FROM order_status_history
+      WHERE order_id = $1::bigint
+      ORDER BY changed_at, id
+      `,
+      [id],
+    ),
+  ]);
+
+  return { order, lines, history };
+}
