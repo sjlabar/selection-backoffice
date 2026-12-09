@@ -1,4 +1,4 @@
--- Example products, SKUs, orders, and shipments only. Not the stock sheet, not Shopify.
+-- Example products, SKUs, orders, shipments, and stock movements. Not the stock sheet, not Shopify.
 -- Every example row is marked with a note or raw_text starting "EXAMPLE:".
 -- Codes use the 9000 range so they do not collide with real Selection.pk codes.
 -- Re-running inserts nothing new (ON CONFLICT DO NOTHING, or NOT EXISTS). It does not overwrite.
@@ -307,8 +307,108 @@ WHERE NOT EXISTS (
     AND h.to_status = v.to_status::order_status
 );
 
+-- Example stock. Openings are posted before any example handover so sale_dispatch
+-- does not go below zero. Re-running uses the same source keys and inserts nothing new.
+DO $$
+DECLARE
+  v_actor bigint;
+  v_wh bigint;
+  v_dmg bigint;
+  v_ak bigint;
+  v_sku bigint;
+  rec record;
+BEGIN
+  SELECT id INTO v_actor FROM users WHERE email = 'dispatch.placeholder@selection.pk';
+  SELECT id INTO v_wh FROM stock_locations WHERE code = 'WH';
+  SELECT id INTO v_dmg FROM stock_locations WHERE code = 'DMG';
+  SELECT id INTO v_ak FROM stock_locations WHERE code = 'AK-PRINT';
+
+  IF v_actor IS NULL OR v_wh IS NULL THEN
+    RAISE EXCEPTION 'stock seed needs the warehouse location and the dispatch placeholder user';
+  END IF;
+
+  FOR rec IN
+    SELECT s.id AS sku_id, s.sku_code, v.qty
+    FROM (
+      VALUES
+        ('SEL-9001A', 8),
+        ('SEL-9002B-1', 5),
+        ('SEL-9002B-2', 3),
+        ('S10-9001C-1', 4),
+        ('SEL-9003D', 2)
+    ) AS v(sku_code, qty)
+    JOIN skus AS s ON s.sku_code = v.sku_code
+  LOOP
+    PERFORM post_opening_balance(
+      p_sku_id => rec.sku_id,
+      p_location_id => v_wh,
+      p_qty => rec.qty,
+      p_source_key => 'opening:example:' || rec.sku_code,
+      p_source_ref => 'EXAMPLE: seed opening balance',
+      p_occurred_at => timestamptz '2026-11-01 09:00:00+05',
+      p_actor => v_actor
+    );
+  END LOOP;
+
+  SELECT id INTO v_sku FROM skus WHERE sku_code = 'SEL-9002B-2';
+  PERFORM post_stock_transfer(
+    p_sku_id => v_sku,
+    p_from_location_id => v_wh,
+    p_to_location_id => v_dmg,
+    p_qty => 1,
+    p_actor => v_actor,
+    p_occurred_at => timestamptz '2026-11-01 12:00:00+05',
+    p_transfer_id => '00000000-0000-4000-8000-000000009002'::uuid,
+    p_source_ref => 'EXAMPLE: seed transfer to damaged'
+  );
+
+  SELECT id INTO v_sku FROM skus WHERE sku_code = 'SEL-9003D';
+  PERFORM post_stock_transfer(
+    p_sku_id => v_sku,
+    p_from_location_id => v_wh,
+    p_to_location_id => v_ak,
+    p_qty => 1,
+    p_actor => v_actor,
+    p_occurred_at => timestamptz '2026-11-01 12:30:00+05',
+    p_transfer_id => '00000000-0000-4000-8000-000000009003'::uuid,
+    p_source_ref => 'EXAMPLE: seed transfer to AK Printing'
+  );
+
+  SELECT id INTO v_sku FROM skus WHERE sku_code = 'SEL-9001A';
+  PERFORM request_stock_adjustment(
+    p_sku_id => v_sku,
+    p_location_id => v_wh,
+    p_qty => -1,
+    p_reason => 'EXAMPLE: counted one less than the book',
+    p_actor => v_actor,
+    p_occurred_at => timestamptz '2026-11-04 10:00:00+05',
+    p_source_key => 'manual:example:SEL-9001A:short'
+  );
+END $$;
+
+INSERT INTO stock_opening_review (
+  sheet_sku_text, sheet_qty_text, issue, status, note, snapshot_taken_at
+) VALUES
+  (
+    'EXAMPLE: SEL-1030B',
+    '-34',
+    'negative_qty',
+    'open',
+    'EXAMPLE: negative sheet qty is not imported as stock',
+    timestamptz '2026-12-05 18:00:00+05'
+  ),
+  (
+    'EXAMPLE: SEL-1020D-1',
+    '',
+    'blank_qty',
+    'open',
+    'EXAMPLE: blank sheet qty is not treated as zero',
+    timestamptz '2026-12-05 18:00:00+05'
+  )
+ON CONFLICT (sheet_sku_text, snapshot_taken_at) DO NOTHING;
+
 -- Example parcels. Re-running skips an order that already has an active shipment.
--- Handover writes the Dispatched history row. Booking does not.
+-- Handover writes the Dispatched history row and the sale_dispatch movements. Booking does not.
 DO $$
 DECLARE
   v_actor bigint;
@@ -421,4 +521,27 @@ BEGIN
       v_actor
     );
   END IF;
+
+  -- Idempotent if handover above already posted, and a backfill if this database
+  -- was seeded before sale_dispatch existed.
+  FOR v_order IN
+    SELECT DISTINCT s.id
+    FROM shipments AS s
+    JOIN shipment_orders AS so ON so.shipment_id = s.id AND so.is_active
+    JOIN orders AS o ON o.id = so.order_id
+    WHERE o.notes LIKE 'EXAMPLE:%'
+      AND s.status IN ('picked_up', 'in_transit', 'out_for_delivery', 'delivered', 'returned')
+  LOOP
+    PERFORM post_dispatch_stock(
+      p_shipment_ids => ARRAY[v_order],
+      p_occurred_at => coalesce(
+        (SELECT picked_up_at FROM shipments WHERE id = v_order),
+        now()
+      ),
+      p_actor => v_actor,
+      p_negative_override => false,
+      p_override_reason => NULL,
+      p_override_by => NULL
+    );
+  END LOOP;
 END $$;

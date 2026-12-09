@@ -6,13 +6,13 @@ export type NavItem = {
 };
 
 // Top-level screens from the Phase 0 wireframes (11).
-// Products, Orders, and Dispatch are working. The rest are placeholders.
+// Products, Orders, Dispatch, and Stock are working. The rest are placeholders.
 export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/", label: "Home", ready: true, screen: "Home / queues" },
   { href: "/orders", label: "Orders", ready: true, screen: "Order list and detail" },
   { href: "/orders/new", label: "New order", ready: false, screen: "Manual order entry" },
   { href: "/products", label: "Products", ready: true, screen: "Products and SKUs" },
-  { href: "/stock", label: "Stock", ready: false, screen: "Stock and movements" },
+  { href: "/stock", label: "Stock", ready: true, screen: "Stock and movements" },
   { href: "/dispatch", label: "Dispatch", ready: true, screen: "Dispatch and booking" },
   { href: "/returns", label: "Returns", ready: false, screen: "Returns scan" },
   { href: "/payments", label: "Payments", ready: false, screen: "Courier payments" },
@@ -25,7 +25,14 @@ export const NAV_ITEMS: readonly NavItem[] = [
 export type HomeTile = {
   label: string;
   href: string;
-  live?: "openReviews" | "bookedWaiting" | "cnPending";
+  live?:
+    | "openReviews"
+    | "bookedWaiting"
+    | "cnPending"
+    | "openingReview"
+    | "negativeStock"
+    | "adjustmentsPending"
+    | "syncFailed";
 };
 
 export type HomeGroup = {
@@ -54,9 +61,9 @@ export const HOME_GROUPS: readonly HomeGroup[] = [
   {
     title: "Stock",
     tiles: [
-      { label: "Opening stock review", href: "/stock" },
-      { label: "Negative / zero sellable", href: "/stock" },
-      { label: "Adjustments pending", href: "/stock" },
+      { label: "Opening stock review", href: "/stock#opening", live: "openingReview" },
+      { label: "Negative / zero sellable", href: "/stock?low=1", live: "negativeStock" },
+      { label: "Adjustments pending", href: "/stock/adjustments", live: "adjustmentsPending" },
     ],
   },
   {
@@ -91,7 +98,7 @@ export const HOME_GROUPS: readonly HomeGroup[] = [
     title: "SKU / products",
     tiles: [
       { label: "SKU review queue", href: "/products", live: "openReviews" },
-      { label: "Shopify sync failed", href: "/stock" },
+      { label: "Shopify sync failed", href: "/stock#shopify", live: "syncFailed" },
     ],
   },
   {

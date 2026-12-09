@@ -300,6 +300,11 @@ code {
   color: var(--ok);
 }
 
+.qty-out {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
 .stack {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -344,7 +349,7 @@ code {
   flex: 1 1 14rem;
 }
 
-.filters input,
+.filters input:not([type="checkbox"]),
 .filters select {
   width: 100%;
   min-width: 9rem;
@@ -386,6 +391,10 @@ code {
   margin-top: 0.9rem;
 }
 
+.form-grid p {
+  margin: 0;
+}
+
 .form-grid label,
 .form-grid legend {
   display: grid;
@@ -397,7 +406,7 @@ code {
   text-transform: uppercase;
 }
 
-.form-grid input,
+.form-grid input:not([type="checkbox"]):not([type="radio"]),
 .form-grid select {
   width: 100%;
   max-width: 28rem;
@@ -420,6 +429,8 @@ code {
 }
 
 .form-grid label.choice,
+.filters label.choice,
+.inline-form label.choice,
 .choice-list label {
   display: flex;
   gap: 0.5rem;
@@ -581,9 +592,9 @@ tr.removed td {
     grid-template-columns: 1fr;
   }
 
-  .filters input,
+  .filters input:not([type="checkbox"]),
   .filters select,
-  .form-grid input,
+  .form-grid input:not([type="checkbox"]):not([type="radio"]),
   .form-grid select {
     min-width: 0;
     max-width: none;

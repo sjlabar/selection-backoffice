@@ -54,7 +54,8 @@ export default async function DispatchPage({
           <p className="lede">
             Enter the CN by hand. Booking does not dispatch the order. The order becomes Dispatched
             when the loadsheet is handed to the courier, or when a hand delivery is handed over.
-            Prepaid orders may go with CN baad mein. COD needs a CN first.
+            That handover posts a sale dispatch and blocks stock below zero unless a manager
+            overrides it with a reason. Prepaid orders may go with CN baad mein. COD needs a CN first.
           </p>
         </div>
       </header>
@@ -332,6 +333,16 @@ export default async function DispatchPage({
                   <p>
                     {parcel.order_nos.join(", ")} · {parcel.hand_delivered_note}
                   </p>
+                  <label className="choice">
+                    <input type="checkbox" name="negative_override" value="1" />
+                    Allow stock below 0
+                  </label>
+                  <input
+                    name="override_reason"
+                    autoComplete="off"
+                    placeholder="Override reason, if stock would go below 0"
+                    aria-label="Override reason"
+                  />
                   <button type="submit">Hand over. Order becomes Dispatched</button>
                 </form>
               ))}
@@ -364,6 +375,18 @@ export default async function DispatchPage({
                   <label>
                     Pickup time
                     <input name="pickup_at" type="datetime-local" />
+                  </label>
+                  <label className="choice">
+                    <input type="checkbox" name="negative_override" value="1" />
+                    Allow stock below 0 (manager override)
+                  </label>
+                  <label>
+                    Override reason
+                    <input
+                      name="override_reason"
+                      autoComplete="off"
+                      placeholder="Required only if stock would go below 0"
+                    />
                   </label>
                   <div className="form-actions">
                     <button type="submit">Confirm handover. Orders become Dispatched</button>
@@ -463,8 +486,9 @@ export default async function DispatchPage({
       </section>
 
       <p className="muted">
-        Sign-in is not built, so writes are stored as the dispatch placeholder user. Courier parcels
-        use a loadsheet. Stock is not deducted in this step.
+        Sign-in is not built, so handover is stored as the dispatch placeholder user. A
+        negative-stock override is stored as the manager placeholder and written to the audit log.
+        Courier parcels use a loadsheet. A returned-by-courier flag does not put stock back.
       </p>
     </div>
   );
