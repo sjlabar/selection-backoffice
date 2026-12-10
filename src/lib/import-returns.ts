@@ -5,6 +5,7 @@ import { headerKey } from "@/lib/import-skus";
 import {
   RETURN_STOCK_NOTE,
   emptyReturnChecks,
+  outcomeLanded,
   type ImportMode,
   type ReturnImportChecks,
   type ReturnImportReport,
@@ -378,13 +379,32 @@ export function buildReturnReport(rows: PlannedReturnRow[]): ReturnImportReport 
   let receipts = 0;
   let queue = 0;
   let marked = 0;
+  let expectedScans = 0;
+  let expectedReceipts = 0;
+  let notFound = 0;
+  let expectedNotFound = 0;
+  const scanGap: string[] = [];
+  const receiptGap: string[] = [];
+  const notFoundGap: string[] = [];
 
   for (const row of rows) {
     outcomes[row.outcome] += 1;
     for (const code of row.issueCodes) {
       if (code in checks) checks[code as keyof ReturnImportChecks] += 1;
     }
-    if (row.createsReceipt) receipts += 1;
+    const landed = outcomeLanded(row.outcome);
+    if (landed) expectedScans += 1;
+    else scanGap.push(row.sourceKey);
+    if (row.createsReceipt) {
+      receipts += 1;
+      if (landed) expectedReceipts += 1;
+      else receiptGap.push(row.sourceKey);
+    }
+    if (row.opensQueue && row.queueReason === "no_shipment_for_cn") {
+      notFound += 1;
+      if (landed) expectedNotFound += 1;
+      else notFoundGap.push(row.sourceKey);
+    }
     if (row.opensQueue) queue += 1;
     if (row.marksReturned) marked += 1;
     if (row.outcome === "imported_with_flag" || row.outcome === "changed" || row.outcome === "review") {
@@ -414,6 +434,19 @@ export function buildReturnReport(rows: PlannedReturnRow[]): ReturnImportReport 
     },
     checks,
     reviewRows,
+    source_summary: {
+      rows_read: rows.length,
+      scans: rows.length,
+      expected_scans: expectedScans,
+      receipts,
+      expected_receipts: expectedReceipts,
+      not_found: notFound,
+      expected_not_found: expectedNotFound,
+      orders_marked_returned: marked,
+      scan_gap_keys: scanGap,
+      receipt_gap_keys: receiptGap,
+      not_found_gap_keys: notFoundGap,
+    },
   };
 }
 

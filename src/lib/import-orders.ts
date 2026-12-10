@@ -4,14 +4,19 @@ import { normalizeCn } from "@/lib/cn";
 import {
   COURIER_NOTE,
   emptyOrderChecks,
+  emptyOrderStatusCounts,
   isOrderImportReport,
+  orderStatusKey,
+  outcomeLanded,
   type ImportMode,
   type OrderImportChecks,
   type OrderImportKind,
   type OrderImportReport,
   type OrderParcel,
   type OrderReviewRow,
+  type OrderStatusKey,
   type RowOutcome,
+  type SourceGap,
 } from "@/lib/import-report";
 import { headerKey, parseMoney } from "@/lib/import-skus";
 import {
@@ -784,10 +789,17 @@ export function buildOrderReport(rows: PlannedOrderRow[], kind: OrderImportKind,
   let importSale = 0;
   let sourceCod = 0;
   let importCod = 0;
+  let expectedSale = 0;
+  let expectedCod = 0;
   let piecesSource = 0;
   let piecesImport = 0;
   const reviewRows: OrderReviewRow[] = [];
   const parcels: OrderParcel[] = [];
+  const ordersByStatus = emptyOrderStatusCounts();
+  const expectedByStatus = emptyOrderStatusCounts();
+  const gapKeysByStatus = emptyStatusGaps();
+  const saleGap: SourceGap[] = [];
+  const codGap: SourceGap[] = [];
 
   for (const row of rows) {
     outcomes[row.outcome] += 1;
@@ -803,9 +815,27 @@ export function buildOrderReport(rows: PlannedOrderRow[], kind: OrderImportKind,
     ) {
       checks.old_business += 1;
     }
-    if (row.saleAmount) sourceSale += toPaisa(row.saleAmount);
+    const landed = outcomeLanded(row.outcome);
+    const statusKey = orderStatusKey(row.status);
+    ordersByStatus[statusKey] += 1;
+    if (landed) expectedByStatus[statusKey] += 1;
+    else gapKeysByStatus[statusKey].push(row.sourceKey);
+    if (row.saleAmount) {
+      sourceSale += toPaisa(row.saleAmount);
+      if (landed) expectedSale += toPaisa(row.saleAmount);
+      else saleGap.push({ source_key: row.sourceKey, amount_pkr: row.saleAmount });
+    }
     const codCell = sheetCodAmount(row);
-    if (codCell) sourceCod += toPaisa(codCell);
+    const sheetCodPaisa = codCell ? toPaisa(codCell) : null;
+    if (sheetCodPaisa !== null) sourceCod += sheetCodPaisa;
+    if (landed) {
+      const computed = row.computedCod ? toPaisa(row.computedCod) : 0;
+      expectedCod += computed;
+      const delta = (sheetCodPaisa ?? 0) - computed;
+      if (delta !== 0) codGap.push({ source_key: row.sourceKey, amount_pkr: fromPaisa(delta) });
+    } else if (sheetCodPaisa !== null && sheetCodPaisa !== 0) {
+      codGap.push({ source_key: row.sourceKey, amount_pkr: fromPaisa(sheetCodPaisa) });
+    }
     if (row.sourcePieces !== null) piecesSource += row.sourcePieces;
     if (row.outcome === "imported" || row.outcome === "imported_with_flag") {
       if (row.saleAmount) importSale += toPaisa(row.saleAmount);
@@ -856,6 +886,30 @@ export function buildOrderReport(rows: PlannedOrderRow[], kind: OrderImportKind,
     checks,
     reviewRows,
     parcels,
+    source_summary: {
+      rows_read: rows.length,
+      orders_by_status: ordersByStatus,
+      expected_by_status: expectedByStatus,
+      gap_keys_by_status: gapKeysByStatus,
+      sale_pkr: fromPaisa(sourceSale),
+      expected_sale_pkr: fromPaisa(expectedSale),
+      cod_pkr: fromPaisa(sourceCod),
+      expected_cod_pkr: fromPaisa(expectedCod),
+      sale_gap: saleGap,
+      cod_gap: codGap,
+    },
+  };
+}
+
+function emptyStatusGaps(): Record<OrderStatusKey, string[]> {
+  return {
+    placed: [],
+    confirmed: [],
+    dispatched: [],
+    delivered: [],
+    returned: [],
+    cancelled: [],
+    unmapped: [],
   };
 }
 

@@ -41,7 +41,9 @@ export default async function ImportPage() {
             stock is posted only when a count is approved.
           </p>
         </div>
-        <p className="muted">{runs.length} runs</p>
+        <p className="muted">
+          {runs.length} runs · <Link href="/import/reconcile">Cutover reconcile</Link>
+        </p>
       </header>
 
       {error ? <p className="error">{error}</p> : null}

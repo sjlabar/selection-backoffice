@@ -4,6 +4,108 @@ export type ImportMode = "dry_run" | "apply";
 
 export type RowOutcome = "imported" | "imported_with_flag" | "unchanged" | "changed" | "review";
 
+// A row that is in the software already, or that this run writes.
+export function outcomeLanded(outcome: RowOutcome | "no_parcel"): boolean {
+  return (
+    outcome === "imported" ||
+    outcome === "imported_with_flag" ||
+    outcome === "unchanged" ||
+    outcome === "changed"
+  );
+}
+
+export const ORDER_STATUS_KEYS = [
+  "placed",
+  "confirmed",
+  "dispatched",
+  "delivered",
+  "returned",
+  "cancelled",
+  "unmapped",
+] as const;
+
+export type OrderStatusKey = (typeof ORDER_STATUS_KEYS)[number];
+
+export type OrderStatusCounts = Record<OrderStatusKey, number>;
+
+export function emptyOrderStatusCounts(): OrderStatusCounts {
+  return {
+    placed: 0,
+    confirmed: 0,
+    dispatched: 0,
+    delivered: 0,
+    returned: 0,
+    cancelled: 0,
+    unmapped: 0,
+  };
+}
+
+export function orderStatusKey(status: string | null): OrderStatusKey {
+  if (status && (ORDER_STATUS_KEYS as readonly string[]).includes(status)) return status as OrderStatusKey;
+  return "unmapped";
+}
+
+export type SourceGap = {
+  source_key: string;
+  amount_pkr: string;
+};
+
+// File totals, plus the part this run does not leave in the software.
+// The cutover screen compares these with live queries.
+export type OrderSourceSummary = {
+  rows_read: number;
+  orders_by_status: OrderStatusCounts;
+  expected_by_status: OrderStatusCounts;
+  gap_keys_by_status: Record<OrderStatusKey, string[]>;
+  sale_pkr: string;
+  expected_sale_pkr: string;
+  cod_pkr: string;
+  expected_cod_pkr: string;
+  sale_gap: SourceGap[];
+  cod_gap: SourceGap[];
+};
+
+export type ShipmentCourierSummary = {
+  courier: string;
+  count: number;
+  expected: number;
+  gap_keys: { source_key: string; order_no: string | null }[];
+};
+
+export type ShipmentSourceSummary = {
+  rows_read: number;
+  by_courier: ShipmentCourierSummary[];
+};
+
+export type ReturnSourceSummary = {
+  rows_read: number;
+  scans: number;
+  expected_scans: number;
+  receipts: number;
+  expected_receipts: number;
+  not_found: number;
+  expected_not_found: number;
+  orders_marked_returned: number;
+  scan_gap_keys: string[];
+  receipt_gap_keys: string[];
+  not_found_gap_keys: string[];
+};
+
+export type OpeningSourceLine = {
+  sku: string;
+  sku_code: string | null;
+  location: string;
+  quantity: number | null;
+  disposition: "opening" | "review" | "adjustment" | "matched";
+  source_key: string;
+  issue_codes: string[];
+};
+
+export type OpeningSourceSummary = {
+  rows_read: number;
+  lines: OpeningSourceLine[];
+};
+
 export type ImportReviewRow = {
   sheetRow: number;
   sourceKey: string;
@@ -145,6 +247,7 @@ export type OrderImportReport = {
   checks: OrderImportChecks;
   reviewRows: OrderReviewRow[];
   parcels: OrderParcel[];
+  source_summary?: OrderSourceSummary;
 };
 
 export const COURIER_NOTE =
@@ -231,6 +334,7 @@ export type ShipmentImportReport = {
   };
   checks: ShipmentImportChecks;
   reviewRows: ShipmentReviewRow[];
+  source_summary?: ShipmentSourceSummary;
 };
 
 export const SHIPMENT_STOCK_NOTE =
@@ -306,6 +410,7 @@ export type ReturnImportReport = {
   };
   checks: ReturnImportChecks;
   reviewRows: ReturnReviewRow[];
+  source_summary?: ReturnSourceSummary;
 };
 
 export const RETURN_STOCK_NOTE =
@@ -360,6 +465,7 @@ export type OpeningStockLine = {
   issueCodes: string[];
   detail: string | null;
   sku: string;
+  skuCode: string | null;
   location: string;
   quantity: string;
   onHand: number | null;
@@ -384,6 +490,7 @@ export type OpeningStockReport = {
   };
   checks: OpeningStockChecks;
   lines: OpeningStockLine[];
+  source_summary?: OpeningSourceSummary;
 };
 
 export const OPENING_STOCK_NOTE =

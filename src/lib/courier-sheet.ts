@@ -31,6 +31,34 @@ const COURIER_CODES: Record<string, string> = {
   sonic: "sonic",
 };
 
+const COURIER_NAMES: Record<string, string> = {
+  mnp: "M&P",
+  leopards: "Leopards",
+  postex: "PostEx",
+  tcs: "TCS",
+  trax: "Trax",
+  sonic: "Sonic",
+};
+
+export function courierCodeLabel(code: string): string {
+  return COURIER_NAMES[code] ?? code;
+}
+
+// The name the cutover screen compares with couriers.name, plus hand delivery.
+export function shipmentSourceCourier(input: {
+  courier: string;
+  courierCode: string | null;
+  deliveryMethod: "courier" | "hand_delivered";
+}): string {
+  if (input.deliveryMethod === "hand_delivered") return "Hand delivery";
+  const mapped = mapCourierText(input.courier);
+  if (mapped.kind === "hand") return "Hand delivery";
+  if (input.courierCode) return courierCodeLabel(input.courierCode);
+  if (mapped.kind === "courier") return courierCodeLabel(mapped.code);
+  const raw = input.courier.trim();
+  return raw === "" ? "No courier" : raw;
+}
+
 export function mapCourierText(raw: string): CourierText {
   const text = raw.trim().toLowerCase().replace(/\s+/g, " ");
   if (text === "") return { kind: "blank" };

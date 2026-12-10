@@ -7,15 +7,18 @@ import {
   historyShipmentStatus,
   mapCourierText,
   pickCourierAccount,
+  shipmentSourceCourier,
   type ShipmentStatusName,
 } from "@/lib/courier-sheet";
 import { headerKey, parseMoney } from "@/lib/import-skus";
 import {
   SHIPMENT_STOCK_NOTE,
   emptyShipmentChecks,
+  outcomeLanded,
   type ImportMode,
   type OrderImportKind,
   type RowOutcome,
+  type ShipmentCourierSummary,
   type ShipmentImportChecks,
   type ShipmentImportReport,
   type ShipmentReviewRow,
@@ -414,6 +417,7 @@ export function buildShipmentReport(rows: PlannedShipmentRow[], kind: OrderImpor
   let sourceCod = 0;
   let importCod = 0;
   const reviewRows: ShipmentReviewRow[] = [];
+  const byCourier = new Map<string, ShipmentCourierSummary>();
 
   for (const row of rows) {
     outcomes[row.outcome] += 1;
@@ -424,6 +428,14 @@ export function buildShipmentReport(rows: PlannedShipmentRow[], kind: OrderImpor
     if (row.sheetCod) sourceCod += toPaisa(row.sheetCod);
     if ((row.outcome === "imported" || row.outcome === "imported_with_flag") && row.importCod) {
       importCod += toPaisa(row.importCod);
+    }
+    if (row.outcome !== "no_parcel") {
+      const courier = shipmentSourceCourier(row);
+      const bucket = byCourier.get(courier) ?? { courier, count: 0, expected: 0, gap_keys: [] };
+      bucket.count += 1;
+      if (outcomeLanded(row.outcome)) bucket.expected += 1;
+      else bucket.gap_keys.push({ source_key: row.sourceKey, order_no: row.orderNo });
+      byCourier.set(courier, bucket);
     }
     if (row.outcome === "imported_with_flag" || row.outcome === "changed" || row.outcome === "review") {
       reviewRows.push({
@@ -452,6 +464,10 @@ export function buildShipmentReport(rows: PlannedShipmentRow[], kind: OrderImpor
     },
     checks,
     reviewRows,
+    source_summary: {
+      rows_read: rows.length,
+      by_courier: [...byCourier.values()].sort((a, b) => a.courier.localeCompare(b.courier)),
+    },
   };
 }
 

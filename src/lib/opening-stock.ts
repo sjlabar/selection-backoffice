@@ -79,6 +79,7 @@ export type PlannedOpeningLine = {
   detail: string;
   skuText: string;
   skuId: string | null;
+  skuCode: string | null;
   locationText: string;
   locationId: string | null;
   qtyText: string;
@@ -282,6 +283,7 @@ export function planOpeningCount(rows: OpeningCountInput[], catalog: OpeningPlan
               detail,
               skuText: sku.skuCode,
               skuId: sku.id,
+              skuCode: sku.skuCode,
               locationText: locationCode,
               locationId,
               qtyText: "",
@@ -376,6 +378,7 @@ function finishLine(
       detail,
       skuText: row.storedSku,
       skuId: row.skuId,
+      skuCode: row.skuCode,
       locationText: row.locationCode,
       locationId: row.locationId,
       qtyText: row.input.qtyText.trim(),
@@ -436,6 +439,7 @@ export function buildOpeningReport(rows: PlannedOpeningLine[]): OpeningStockRepo
       issueCodes: row.issueCodes,
       detail: row.detail,
       sku: row.skuText,
+      skuCode: row.skuCode,
       location: row.locationText,
       quantity: row.qtyText,
       onHand: row.onHandQty,
@@ -454,7 +458,25 @@ export function buildOpeningReport(rows: PlannedOpeningLine[]): OpeningStockRepo
     },
     checks,
     lines,
+    source_summary: {
+      rows_read: lines.length,
+      lines: lines.map((line) => ({
+        sku: line.sku,
+        sku_code: line.skuCode,
+        location: line.location,
+        quantity: line.disposition === "review" ? null : countQuantity(line.quantity),
+        disposition: line.disposition,
+        source_key: line.sourceKey,
+        issue_codes: line.issueCodes,
+      })),
+    },
   };
+}
+
+function countQuantity(text: string): number | null {
+  if (!/^\d+$/.test(text.trim())) return null;
+  const qty = Number(text);
+  return Number.isSafeInteger(qty) ? qty : null;
 }
 
 export type OpeningStockResult = {
