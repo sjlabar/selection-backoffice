@@ -26,6 +26,18 @@ function liveCount(tile: HomeTile, counts: HomeCounts | null): number | null {
       return counts.not_found_open;
     case "openImportReviews":
       return counts.open_import_reviews;
+    case "unmatchedSettlements":
+      return counts.unmatched_settlements;
+    case "deliveredNotPaid":
+      return counts.delivered_not_paid;
+    case "paidNotDelivered":
+      return counts.paid_not_delivered;
+    case "codMismatch":
+      return counts.cod_mismatch;
+    case "bankDifference":
+      return counts.bank_difference;
+    case "remittedBankOpen":
+      return counts.remitted_bank_open;
     default:
       return null;
   }

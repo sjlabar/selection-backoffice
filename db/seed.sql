@@ -687,3 +687,224 @@ BEGIN
     'EXAMPLE: quantity is zero. An opening balance cannot be zero.'
   );
 END $$;
+
+-- Example courier statements. Synthetic CNs in the 9000 range. Not a portal export.
+-- #9006 is delivered and COD-paid on a received, bank-matched M&P statement.
+-- #9007 is delivered and still unpaid, so it shows on the ageing list.
+-- #9008 is a Leopards COD difference and stays pending.
+-- #9009 is dispatched, COD-paid, and not delivered.
+-- 564152690000099 is on the M&P statement and matches no shipment.
+DO $$
+DECLARE
+  v_dispatch bigint;
+  v_accountant bigint;
+  v_mnp bigint;
+  v_mnp_account bigint;
+  v_leopards bigint;
+  v_leopards_account bigint;
+  v_postex bigint;
+  v_postex_account bigint;
+  v_sku bigint;
+  v_order bigint;
+  v_statement bigint;
+  v_line bigint;
+  v_receipt bigint;
+  v_at timestamptz;
+  v_row record;
+BEGIN
+  IF EXISTS (SELECT 1 FROM courier_settlements WHERE statement_ref = 'EX-MP-9001') THEN
+    RETURN;
+  END IF;
+
+  SELECT id INTO v_dispatch FROM users WHERE email = 'dispatch.placeholder@selection.pk';
+  SELECT id INTO v_accountant FROM users WHERE email = 'accountant.placeholder@selection.pk';
+  SELECT id INTO v_mnp FROM couriers WHERE code = 'mnp';
+  SELECT id INTO v_mnp_account FROM courier_accounts WHERE courier_id = v_mnp AND account_no = '18A675';
+  SELECT id INTO v_leopards FROM couriers WHERE code = 'leopards';
+  SELECT id INTO v_leopards_account FROM courier_accounts WHERE courier_id = v_leopards AND account_no = '203628';
+  SELECT id INTO v_postex FROM couriers WHERE code = 'postex';
+  SELECT id INTO v_postex_account FROM courier_accounts WHERE courier_id = v_postex AND account_no = 'ASAHUB';
+  SELECT id INTO v_sku FROM skus WHERE sku_code = 'SEL-9001A';
+
+  IF v_dispatch IS NULL OR v_accountant IS NULL OR v_mnp_account IS NULL
+     OR v_leopards_account IS NULL OR v_postex_account IS NULL OR v_sku IS NULL THEN
+    RAISE EXCEPTION 'courier payment seed is missing a courier account or the accountant user';
+  END IF;
+
+  INSERT INTO customers (phone_norm, name, city, address, notes)
+  VALUES
+    ('03009001007', 'Farah Example', 'Lahore', 'EXAMPLE: House 7', 'EXAMPLE: not real Selection.pk data'),
+    ('03009001008', 'Imran Example', 'Karachi', 'EXAMPLE: Flat 8', 'EXAMPLE: not real Selection.pk data'),
+    ('03009001009', 'Nadia Example', 'Multan', 'EXAMPLE: Lane 9', 'EXAMPLE: not real Selection.pk data'),
+    ('03009001010', 'Omar Example', 'Peshawar', 'EXAMPLE: Street 10', 'EXAMPLE: not real Selection.pk data')
+  ON CONFLICT (phone_norm) DO NOTHING;
+
+  FOR v_row IN
+    SELECT *
+    FROM (
+      VALUES
+        ('#9006', '03009001007', 'Farah Example', 'Lahore', 9001006::bigint, 12, 4500.00, 'delivered', 'delivered', 'mnp', '564152690000061'),
+        ('#9007', '03009001008', 'Imran Example', 'Karachi', 9001007::bigint, 18, 3200.00, 'delivered', 'delivered', 'mnp', '564152690000062'),
+        ('#9008', '03009001009', 'Nadia Example', 'Multan', 9001008::bigint, 4, 4900.00, 'delivered', 'delivered', 'leopards', 'MX7590000002'),
+        ('#9009', '03009001010', 'Omar Example', 'Peshawar', 9001009::bigint, 6, 2100.00, 'dispatched', 'in_transit', 'postex', '17304590000009')
+    ) AS v(order_no, phone, ship_name, city, shopify_id, age_days, sale, order_status, shipment_status, courier_code, cn)
+  LOOP
+    v_at := now() - make_interval(days => v_row.age_days::integer);
+    INSERT INTO orders (
+      order_no, channel, shopify_order_id, customer_id,
+      ship_name, ship_phone, ship_city, ship_address,
+      order_date, status, sale_amount, payment_mode, payment_status, notes
+    )
+    SELECT
+      v_row.order_no, 'shopify', v_row.shopify_id, c.id,
+      v_row.ship_name, v_row.phone, v_row.city, 'EXAMPLE: courier payment sample',
+      (v_at AT TIME ZONE 'Asia/Karachi')::date, v_row.order_status::order_status, v_row.sale, 'cod', 'pending',
+      'EXAMPLE: not a real Selection.pk order'
+    FROM customers AS c
+    WHERE c.phone_norm = v_row.phone
+    RETURNING id INTO v_order;
+
+    INSERT INTO order_lines (
+      order_id, line_no, sku_id, product_title, qty, unit_price, line_discount, unit_cost_snapshot
+    ) VALUES (
+      v_order, 1, v_sku, 'EXAMPLE: single-colour suit', 1, v_row.sale, 0, 1650
+    );
+
+    -- Opening history matches the status the order was inserted with. A later
+    -- step to Dispatched is only allowed at handover, which this sample is not.
+    INSERT INTO order_status_history (order_id, from_status, to_status, change_source, source_detail, changed_at)
+    VALUES (
+      v_order, NULL, v_row.order_status::order_status, 'import', 'EXAMPLE: courier payment sample', v_at
+    );
+
+    PERFORM import_history_shipment(
+      p_order_id => v_order,
+      p_delivery_method => 'courier',
+      p_courier_id => CASE v_row.courier_code
+        WHEN 'mnp' THEN v_mnp
+        WHEN 'leopards' THEN v_leopards
+        ELSE v_postex
+      END,
+      p_courier_account_id => CASE v_row.courier_code
+        WHEN 'mnp' THEN v_mnp_account
+        WHEN 'leopards' THEN v_leopards_account
+        ELSE v_postex_account
+      END,
+      p_cn_raw => v_row.cn,
+      p_courier_status_raw => CASE WHEN v_row.shipment_status = 'delivered' THEN 'DELIVERED' ELSE 'IN TRANSIT' END,
+      p_status => v_row.shipment_status::shipment_status,
+      p_cn_pending => false,
+      p_hand_note => NULL,
+      p_actor => v_dispatch,
+      p_booked_at => v_at,
+      p_destination_city => v_row.city
+    );
+  END LOOP;
+
+  INSERT INTO courier_settlements (
+    courier_id, courier_account_id, statement_ref, statement_date, courier_status_raw,
+    gross_cod_collected, total_charges, total_taxes, total_adjustments, net_payable,
+    status, received_confirmed_at, received_confirmed_by, bank_matched_at, bank_matched_by,
+    notes, created_by
+  ) VALUES (
+    v_mnp, v_mnp_account, 'EX-MP-9001', (now() AT TIME ZONE 'Asia/Karachi')::date, 'paid',
+    6000, 300, 0, -100, 5700,
+    'bank_matched', now(), v_accountant, now(), v_accountant,
+    'EXAMPLE: not a real courier statement', v_accountant
+  )
+  RETURNING id INTO v_statement;
+
+  INSERT INTO settlement_adjustments (settlement_id, component, amount, note)
+  VALUES (v_statement, 'ibft_fee', -100, 'EXAMPLE: M&P IBFT fee');
+
+  SELECT s.id INTO v_line
+  FROM shipments AS s
+  WHERE s.courier_id = v_mnp AND s.cn = '564152690000061';
+  INSERT INTO settlement_lines (
+    settlement_id, line_no, courier_id, cn_raw, cn_norm, order_ref_raw, line_type, courier_status_raw,
+    cod_collected, delivery_charge, net_amount, shipment_id, match_status, matched_by, matched_at,
+    expected_cod, source_key
+  ) VALUES (
+    v_statement, 2, v_mnp, '564152690000061', '564152690000061', '#9006', 'cod_payment', 'DELIVERED',
+    4500, 200, 4300, v_line, 'matched', v_accountant, now(),
+    4500, 'EX-MP-9001:564152690000061:cod_payment:detail'
+  );
+
+  INSERT INTO settlement_lines (
+    settlement_id, line_no, courier_id, cn_raw, cn_norm, order_ref_raw, line_type, courier_status_raw,
+    cod_collected, delivery_charge, net_amount, match_status, source_key
+  ) VALUES (
+    v_statement, 3, v_mnp, '564152690000099', '564152690000099', '#9910', 'cod_payment', 'DELIVERED',
+    1500, 100, 1400, 'unmatched', 'EX-MP-9001:564152690000099:cod_payment:detail'
+  )
+  RETURNING id INTO v_line;
+
+  INSERT INTO settlement_unmatched_queue (
+    settlement_line_id, courier_id, cn_norm, order_ref_raw, reason
+  ) VALUES (
+    v_line, v_mnp, '564152690000099', '#9910', 'no_shipment_for_cn'
+  );
+
+  INSERT INTO bank_receipts (
+    bank_name, received_date, amount, bank_reference, description, status, created_by
+  ) VALUES (
+    'Faysal Bank', (now() AT TIME ZONE 'Asia/Karachi')::date, 5600, 'EXAMPLE-IBFT-9001',
+    'EXAMPLE: not a real bank credit', 'matched', v_accountant
+  )
+  RETURNING id INTO v_receipt;
+
+  INSERT INTO settlement_bank_links (settlement_id, bank_receipt_id, amount_applied, linked_by)
+  VALUES (v_statement, v_receipt, 5600, v_accountant);
+
+  UPDATE orders SET payment_status = 'remitted' WHERE order_no = '#9006';
+
+  INSERT INTO courier_settlements (
+    courier_id, courier_account_id, statement_ref, statement_date, courier_status_raw,
+    gross_cod_collected, total_charges, total_taxes, total_adjustments, net_payable,
+    status, notes, created_by
+  ) VALUES (
+    v_leopards, v_leopards_account, 'EX-LEO-9001', (now() AT TIME ZONE 'Asia/Karachi')::date, 'paid',
+    4700, 180, 0, 0, 4520,
+    'imported', 'EXAMPLE: not a real courier statement', v_accountant
+  )
+  RETURNING id INTO v_statement;
+
+  SELECT s.id INTO v_line
+  FROM shipments AS s
+  WHERE s.courier_id = v_leopards AND s.cn = 'MX7590000002';
+  INSERT INTO settlement_lines (
+    settlement_id, line_no, courier_id, cn_raw, cn_norm, order_ref_raw, line_type, courier_status_raw,
+    cod_collected, delivery_charge, net_amount, shipment_id, match_status, matched_by, matched_at,
+    expected_cod, source_key
+  ) VALUES (
+    v_statement, 2, v_leopards, 'MX7590000002', 'MX7590000002', '#9008', 'cod_payment', 'DELIVERED',
+    4700, 180, 4520, v_line, 'matched', v_accountant, now(),
+    4900, 'EX-LEO-9001:MX7590000002:cod_payment:detail'
+  );
+
+  INSERT INTO courier_settlements (
+    courier_id, courier_account_id, statement_ref, statement_date, courier_status_raw,
+    gross_cod_collected, total_charges, total_taxes, total_adjustments, net_payable,
+    status, received_confirmed_at, received_confirmed_by, notes, created_by
+  ) VALUES (
+    v_postex, v_postex_account, 'EX-PX-9001', (now() AT TIME ZONE 'Asia/Karachi')::date, 'CLOSED',
+    2100, 150, 27, 0, 1839,
+    'received', now(), v_accountant, 'EXAMPLE: not a real courier statement', v_accountant
+  )
+  RETURNING id INTO v_statement;
+
+  SELECT s.id INTO v_line
+  FROM shipments AS s
+  WHERE s.courier_id = v_postex AND s.cn = '17304590000009';
+  INSERT INTO settlement_lines (
+    settlement_id, line_no, courier_id, cn_raw, cn_norm, order_ref_raw, line_type, courier_status_raw,
+    cod_collected, delivery_charge, gst, cod_fee, net_amount, shipment_id, match_status,
+    matched_by, matched_at, expected_cod, source_key
+  ) VALUES (
+    v_statement, 2, v_postex, '17304590000009', '17304590000009', '#9009', 'cod_payment', 'IN TRANSIT',
+    2100, 150, 27, 84, 1839, v_line, 'matched',
+    v_accountant, now(), 2100, 'EX-PX-9001:17304590000009:cod_payment:detail'
+  );
+
+  UPDATE orders SET payment_status = 'remitted' WHERE order_no = '#9009';
+END $$;

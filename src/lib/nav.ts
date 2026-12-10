@@ -6,7 +6,7 @@ export type NavItem = {
 };
 
 // Top-level screens from the Phase 0 wireframes (11).
-// Products, Orders, Dispatch, Stock, Returns, and Import are working. The rest are placeholders.
+// Products, Orders, Dispatch, Stock, Returns, Payments, and Import are working. The rest are placeholders.
 export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/", label: "Home", ready: true, screen: "Home / queues" },
   { href: "/orders", label: "Orders", ready: true, screen: "Order list and detail" },
@@ -15,7 +15,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/stock", label: "Stock", ready: true, screen: "Stock and movements" },
   { href: "/dispatch", label: "Dispatch", ready: true, screen: "Dispatch and booking" },
   { href: "/returns", label: "Returns", ready: true, screen: "Returns scan" },
-  { href: "/payments", label: "Payments", ready: false, screen: "Courier payments" },
+  { href: "/payments", label: "Payments", ready: true, screen: "Courier payments" },
   { href: "/expenses", label: "Expenses", ready: false, screen: "Expenses" },
   { href: "/parties", label: "Parties", ready: false, screen: "Party bills and ledger" },
   { href: "/production", label: "Production", ready: false, screen: "Production lots" },
@@ -35,7 +35,13 @@ export type HomeTile = {
     | "syncFailed"
     | "courierNotReceived"
     | "notFoundOpen"
-    | "openImportReviews";
+    | "openImportReviews"
+    | "unmatchedSettlements"
+    | "deliveredNotPaid"
+    | "paidNotDelivered"
+    | "codMismatch"
+    | "bankDifference"
+    | "remittedBankOpen";
 };
 
 export type HomeGroup = {
@@ -72,12 +78,12 @@ export const HOME_GROUPS: readonly HomeGroup[] = [
   {
     title: "Courier payments",
     tiles: [
-      { label: "Unmatched settlement lines", href: "/payments" },
-      { label: "Delivered, not paid", href: "/payments" },
-      { label: "Paid, not delivered", href: "/payments" },
-      { label: "COD mismatch", href: "/payments" },
-      { label: "Bank difference flagged", href: "/payments" },
-      { label: "Remitted, bank not matched", href: "/payments" },
+      { label: "Unmatched settlement lines", href: "/payments#unmatched", live: "unmatchedSettlements" },
+      { label: "Delivered, not paid", href: "/payments/pending", live: "deliveredNotPaid" },
+      { label: "Paid, not delivered", href: "/payments#paid-not-delivered", live: "paidNotDelivered" },
+      { label: "COD mismatch", href: "/payments#cod-mismatch", live: "codMismatch" },
+      { label: "Bank difference flagged", href: "/payments#bank", live: "bankDifference" },
+      { label: "Remitted, bank not matched", href: "/payments#remitted-open", live: "remittedBankOpen" },
     ],
   },
   {

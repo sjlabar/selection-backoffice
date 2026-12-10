@@ -84,6 +84,13 @@ export default async function ImportPage() {
           <code>pnpm import:opening-stock -- --file examples/opening-stock.example.csv</code>
         </p>
         <p className="muted">
+          Courier statement, after shipments exist:{" "}
+          <code>
+            pnpm import:courier-statement -- --file examples/courier-mp.example.csv --courier mnp
+            --account 18A675 --statement-ref EX-MP-FILE-9001
+          </code>
+        </p>
+        <p className="muted">
           The file stays on this machine. The command does not open Google Sheets, Shopify, or a
           courier portal. On a dry run, the Imported column is the count apply would write.
         </p>

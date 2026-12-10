@@ -171,6 +171,85 @@ async function main(): Promise<void> {
              AND note LIKE 'EXAMPLE:%'
       `);
 
+      await client.query(`
+        CREATE TEMP TABLE example_settlement_ids ON COMMIT DROP AS
+        SELECT id
+        FROM courier_settlements
+        WHERE coalesce(notes, '') LIKE 'EXAMPLE:%'
+           OR statement_ref LIKE 'EX-%'
+      `);
+      await client.query(`
+        UPDATE orders
+        SET payment_status = 'pending'
+        WHERE payment_mode = 'cod'
+          AND payment_status = 'remitted'
+          AND id IN (
+            SELECT so.order_id
+            FROM shipment_orders AS so
+            JOIN settlement_lines AS l ON l.shipment_id = so.shipment_id
+            WHERE l.settlement_id IN (SELECT id FROM example_settlement_ids)
+              AND l.line_type = 'cod_payment'
+              AND l.cod_collected > 0
+          )
+      `);
+      await client.query("ALTER TABLE return_receipts DISABLE TRIGGER return_receipts_guard");
+      await client.query(`
+        UPDATE return_receipts
+        SET settlement_line_id = NULL
+        WHERE settlement_line_id IN (
+          SELECT id FROM settlement_lines
+          WHERE settlement_id IN (SELECT id FROM example_settlement_ids)
+        )
+      `);
+      await client.query("ALTER TABLE return_receipts ENABLE TRIGGER return_receipts_guard");
+      await client.query("ALTER TABLE settlement_unmatched_queue DISABLE TRIGGER settlement_unmatched_queue_reject_delete");
+      await client.query("ALTER TABLE settlement_bank_links DISABLE TRIGGER settlement_bank_links_reject_delete");
+      await client.query("ALTER TABLE settlement_adjustments DISABLE TRIGGER settlement_adjustments_reject_delete");
+      await client.query("ALTER TABLE settlement_lines DISABLE TRIGGER settlement_lines_reject_delete");
+      await client.query("ALTER TABLE settlement_import_files DISABLE TRIGGER settlement_import_files_reject_delete");
+      await client.query("ALTER TABLE courier_settlements DISABLE TRIGGER courier_settlements_reject_delete");
+      await client.query("ALTER TABLE bank_receipts DISABLE TRIGGER bank_receipts_reject_delete");
+      const unmatchedSettlements = await client.query(`
+        DELETE FROM settlement_unmatched_queue
+        WHERE settlement_line_id IN (
+          SELECT id FROM settlement_lines
+          WHERE settlement_id IN (SELECT id FROM example_settlement_ids)
+        )
+      `);
+      const bankLinks = await client.query(`
+        DELETE FROM settlement_bank_links
+        WHERE settlement_id IN (SELECT id FROM example_settlement_ids)
+      `);
+      const adjustments = await client.query(`
+        DELETE FROM settlement_adjustments
+        WHERE settlement_id IN (SELECT id FROM example_settlement_ids)
+      `);
+      const settlementLines = await client.query(`
+        DELETE FROM settlement_lines
+        WHERE settlement_id IN (SELECT id FROM example_settlement_ids)
+      `);
+      const settlementFiles = await client.query(`
+        DELETE FROM settlement_import_files
+        WHERE settlement_id IN (SELECT id FROM example_settlement_ids)
+           OR source_key LIKE 'EXAMPLE:%'
+      `);
+      const settlements = await client.query(`
+        DELETE FROM courier_settlements
+        WHERE id IN (SELECT id FROM example_settlement_ids)
+      `);
+      const bankReceipts = await client.query(`
+        DELETE FROM bank_receipts
+        WHERE coalesce(description, '') LIKE 'EXAMPLE:%'
+           OR bank_reference LIKE 'EXAMPLE%'
+      `);
+      await client.query("ALTER TABLE settlement_unmatched_queue ENABLE TRIGGER settlement_unmatched_queue_reject_delete");
+      await client.query("ALTER TABLE settlement_bank_links ENABLE TRIGGER settlement_bank_links_reject_delete");
+      await client.query("ALTER TABLE settlement_adjustments ENABLE TRIGGER settlement_adjustments_reject_delete");
+      await client.query("ALTER TABLE settlement_lines ENABLE TRIGGER settlement_lines_reject_delete");
+      await client.query("ALTER TABLE settlement_import_files ENABLE TRIGGER settlement_import_files_reject_delete");
+      await client.query("ALTER TABLE courier_settlements ENABLE TRIGGER courier_settlements_reject_delete");
+      await client.query("ALTER TABLE bank_receipts ENABLE TRIGGER bank_receipts_reject_delete");
+
       await client.query("ALTER TABLE shipment_orders DISABLE TRIGGER shipment_orders_reject_delete");
       await client.query("ALTER TABLE shipments DISABLE TRIGGER shipments_reject_delete");
       await client.query("ALTER TABLE loadsheets DISABLE TRIGGER loadsheets_reject_delete");
@@ -257,7 +336,7 @@ async function main(): Promise<void> {
       const products = await client.query(`DELETE FROM products WHERE notes LIKE 'EXAMPLE:%'`);
       await client.query("COMMIT");
       console.log(
-        `removed example rows: ${orders.rowCount ?? 0} orders, ${lines.rowCount ?? 0} lines, ${history.rowCount ?? 0} status rows, ${customers.rowCount ?? 0} customers, ${shipments.rowCount ?? 0} shipments, ${shipmentOrders.rowCount ?? 0} shipment links, ${loadsheets.rowCount ?? 0} loadsheets, ${cnReview.rowCount ?? 0} CN review rows, ${returnReceipts.rowCount ?? 0} return receipts, ${returnLines.rowCount ?? 0} return lines, ${returnScans.rowCount ?? 0} return scans, ${notFound.rowCount ?? 0} not-found rows, ${returnBatches.rowCount ?? 0} return batches, ${movements.rowCount ?? 0} stock movements, ${countSessions.rowCount ?? 0} count sessions, ${countLines.rowCount ?? 0} count lines, ${openingReview.rowCount ?? 0} opening-review rows, ${importRuns.rowCount ?? 0} import runs, ${importReviews.rowCount ?? 0} import review rows, ${importLinks.rowCount ?? 0} import links, ${products.rowCount ?? 0} products, ${skus.rowCount ?? 0} SKUs, ${costs.rowCount ?? 0} cost rows, ${aliases.rowCount ?? 0} aliases, ${reviews.rowCount ?? 0} review rows`,
+        `removed example rows: ${orders.rowCount ?? 0} orders, ${lines.rowCount ?? 0} lines, ${history.rowCount ?? 0} status rows, ${customers.rowCount ?? 0} customers, ${shipments.rowCount ?? 0} shipments, ${shipmentOrders.rowCount ?? 0} shipment links, ${loadsheets.rowCount ?? 0} loadsheets, ${cnReview.rowCount ?? 0} CN review rows, ${returnReceipts.rowCount ?? 0} return receipts, ${returnLines.rowCount ?? 0} return lines, ${returnScans.rowCount ?? 0} return scans, ${notFound.rowCount ?? 0} not-found rows, ${returnBatches.rowCount ?? 0} return batches, ${settlements.rowCount ?? 0} settlements, ${settlementLines.rowCount ?? 0} settlement lines, ${unmatchedSettlements.rowCount ?? 0} unmatched settlement rows, ${adjustments.rowCount ?? 0} settlement adjustments, ${settlementFiles.rowCount ?? 0} settlement files, ${bankLinks.rowCount ?? 0} bank links, ${bankReceipts.rowCount ?? 0} bank receipts, ${movements.rowCount ?? 0} stock movements, ${countSessions.rowCount ?? 0} count sessions, ${countLines.rowCount ?? 0} count lines, ${openingReview.rowCount ?? 0} opening-review rows, ${importRuns.rowCount ?? 0} import runs, ${importReviews.rowCount ?? 0} import review rows, ${importLinks.rowCount ?? 0} import links, ${products.rowCount ?? 0} products, ${skus.rowCount ?? 0} SKUs, ${costs.rowCount ?? 0} cost rows, ${aliases.rowCount ?? 0} aliases, ${reviews.rowCount ?? 0} review rows`,
       );
     } catch (error) {
       await client.query("ROLLBACK");

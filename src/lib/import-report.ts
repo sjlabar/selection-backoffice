@@ -519,3 +519,100 @@ export function isOpeningStockReport(value: unknown): value is OpeningStockRepor
   const report = value as Partial<OpeningStockReport>;
   return report.area === "opening_stock" && Array.isArray(report.lines) && report.outcomes !== undefined;
 }
+
+export type SettlementGap = {
+  source_key: string;
+  net_pkr: string;
+  cod_pkr: string;
+};
+
+export type SettlementSourceSummary = {
+  statement_ref: string;
+  account_no: string;
+  courier_code: string;
+  rows_read: number;
+  statements: number;
+  expected_statements: number;
+  lines: number;
+  expected_lines: number;
+  net_pkr: string;
+  expected_net_pkr: string;
+  cod_pkr: string;
+  expected_cod_pkr: string;
+  line_gap: SettlementGap[];
+};
+
+export type SettlementImportChecks = {
+  unmatched: number;
+  ambiguous: number;
+  cod_mismatch: number;
+  duplicate_cod_paid: number;
+  duplicate_line_in_file: number;
+  amount_invalid: number;
+  cn_missing: number;
+  cn_pending_prepaid: number;
+  reverse_pickup: number;
+};
+
+export type SettlementReviewRow = {
+  sheetRow: number;
+  sourceKey: string;
+  outcome: RowOutcome;
+  cn: string;
+  lineType: string;
+  issueCodes: string[];
+  detail: string | null;
+  cod: string;
+  net: string;
+};
+
+export type SettlementImportReport = {
+  area: "courier_payments";
+  courier: string;
+  accountNo: string;
+  statementRef: string;
+  portalNote: string;
+  outcomes: {
+    imported: number;
+    imported_with_flag: number;
+    unchanged: number;
+    changed: number;
+    review: number;
+    error: number;
+  };
+  totals: {
+    cod_pkr_source: string;
+    cod_pkr_would_import: string;
+    net_pkr_source: string;
+    net_pkr_would_import: string;
+    lines_source: number;
+    lines_would_import: number;
+    adjustments_pkr: string;
+  };
+  checks: SettlementImportChecks;
+  reviewRows: SettlementReviewRow[];
+  source_summary: SettlementSourceSummary;
+};
+
+export const SETTLEMENT_PORTAL_NOTE =
+  "This import reads a local file. It does not connect to a courier portal. The same file is rejected. A second COD payment for one CN is not imported. Remitted is a later mark on the statement, and only for a matched COD line whose amount is within PKR 1 of the shipment.";
+
+export function emptySettlementChecks(): SettlementImportChecks {
+  return {
+    unmatched: 0,
+    ambiguous: 0,
+    cod_mismatch: 0,
+    duplicate_cod_paid: 0,
+    duplicate_line_in_file: 0,
+    amount_invalid: 0,
+    cn_missing: 0,
+    cn_pending_prepaid: 0,
+    reverse_pickup: 0,
+  };
+}
+
+export function isSettlementImportReport(value: unknown): value is SettlementImportReport {
+  if (!value || typeof value !== "object") return false;
+  const report = value as Partial<SettlementImportReport>;
+  return report.area === "courier_payments" && report.source_summary !== undefined && Array.isArray(report.reviewRows);
+}

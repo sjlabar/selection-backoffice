@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { safeDbError } from "@/lib/db";
 import { formatPktDateTime, formatPkr, isExampleText } from "@/lib/format";
 import { areaLabel, issueLabel, modeLabel, outcomeLabel, statusLabel } from "@/lib/import-format";
-import { isOpeningStockReport, isOrderImportReport, isReturnImportReport, isShipmentImportReport, isSkuImportReport } from "@/lib/import-report";
+import { isOpeningStockReport, isOrderImportReport, isReturnImportReport, isSettlementImportReport, isShipmentImportReport, isSkuImportReport } from "@/lib/import-report";
 import { getImportRun, type ImportRunDetail } from "@/lib/imports";
 import { isOrderId } from "@/lib/order-format";
 
@@ -38,6 +38,7 @@ export default async function ImportRunPage({ params }: { params: Promise<{ id: 
   const shipmentReport = run && isShipmentImportReport(run.dry_run_report) ? run.dry_run_report : null;
   const returnReport = run && isReturnImportReport(run.dry_run_report) ? run.dry_run_report : null;
   const openingReport = run && isOpeningStockReport(run.dry_run_report) ? run.dry_run_report : null;
+  const settlementReport = run && isSettlementImportReport(run.dry_run_report) ? run.dry_run_report : null;
   const importedLabel = run?.mode === "dry_run" ? "Would import" : "Imported";
   const reviewCount =
     skuReport?.reviewRows.length ??
@@ -338,7 +339,64 @@ export default async function ImportRunPage({ params }: { params: Promise<{ id: 
         </section>
       ) : null}
 
-      {openingReport ? null : (
+      {run && settlementReport ? (
+        <section className="panel">
+          <h2>Courier statement</h2>
+          <dl className="kv">
+            <dt>Courier</dt>
+            <dd>{settlementReport.courier}</dd>
+            <dt>Account</dt>
+            <dd>{settlementReport.accountNo}</dd>
+            <dt>Statement</dt>
+            <dd>{settlementReport.statementRef}</dd>
+            <dt>COD on the file</dt>
+            <dd>{formatPkr(settlementReport.totals.cod_pkr_source)}</dd>
+            <dt>COD this run would write</dt>
+            <dd>{formatPkr(settlementReport.totals.cod_pkr_would_import)}</dd>
+            <dt>Net this run would write</dt>
+            <dd>{formatPkr(settlementReport.totals.net_pkr_would_import)}</dd>
+            <dt>Lines this run would write</dt>
+            <dd>{settlementReport.totals.lines_would_import}</dd>
+          </dl>
+          <p className="muted">{settlementReport.portalNote}</p>
+          <ul>
+            <li>Unmatched {settlementReport.checks.unmatched}</li>
+            <li>COD mismatch {settlementReport.checks.cod_mismatch}</li>
+            <li>Duplicate COD {settlementReport.checks.duplicate_cod_paid}</li>
+            <li>Duplicate line {settlementReport.checks.duplicate_line_in_file}</li>
+            <li>Amount invalid {settlementReport.checks.amount_invalid}</li>
+            <li>CN missing {settlementReport.checks.cn_missing}</li>
+          </ul>
+          {settlementReport.reviewRows.length > 0 ? (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Sheet row</th>
+                    <th>CN</th>
+                    <th>Outcome</th>
+                    <th>Issue</th>
+                    <th>Detail</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {settlementReport.reviewRows.map((row) => (
+                    <tr key={row.sourceKey}>
+                      <td>{row.sheetRow}</td>
+                      <td>{row.cn || "—"}</td>
+                      <td>{outcomeLabel(row.outcome, run.mode)}</td>
+                      <td>{row.issueCodes.map((code) => issueLabel(code)).join(", ")}</td>
+                      <td>{row.detail ?? "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
+      {openingReport || settlementReport ? null : (
       <section id="reviews">
         <div className="section-head">
           <h2>Review rows</h2>

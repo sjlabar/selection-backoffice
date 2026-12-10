@@ -5,12 +5,14 @@ import {
   isOpeningStockReport,
   isOrderImportReport,
   isReturnImportReport,
+  isSettlementImportReport,
   isShipmentImportReport,
   type OpeningSourceSummary,
   type OrderSourceSummary,
   type OrderStatusCounts,
   type OrderStatusKey,
   type ReturnSourceSummary,
+  type SettlementSourceSummary,
   type ShipmentSourceSummary,
 } from "@/lib/import-report";
 import type { SqlClient } from "@/lib/import-run";
@@ -34,6 +36,7 @@ const SLOTS = [
   { id: "shipments_manual", label: "Shipments from Manual orders" },
   { id: "returns", label: "Returns scans" },
   { id: "opening_stock", label: "Opening stock" },
+  { id: "courier_payments", label: "Courier payments" },
 ] as const;
 
 type SlotId = (typeof SLOTS)[number]["id"];
@@ -133,6 +136,7 @@ type CutoverBundle = {
   shipments: { runId: string; dryRun: boolean; summary: ShipmentSourceSummary }[];
   returns: { runId: string; dryRun: boolean; summary: ReturnSourceSummary } | null;
   opening: { runId: string; dryRun: boolean; summary: OpeningSourceSummary } | null;
+  payments: { runId: string; dryRun: boolean; summary: SettlementSourceSummary } | null;
   filled: Set<SlotId>;
   runs: CutoverRunRef[];
   example: boolean;
@@ -147,6 +151,14 @@ type SoftwareFigures = {
   receipts: number;
   notFound: number;
   stock: { skuCode: string; location: string; qty: number }[];
+  settlements: Record<string, SettlementLive>;
+};
+
+type SettlementLive = {
+  statements: number;
+  lines: number;
+  netPaisa: number;
+  codPaisa: number;
 };
 
 type ReviewBag = {
@@ -164,6 +176,7 @@ type QueueCounts = {
   importReviewOpen: number;
   adjustmentsPending: number;
   shopifySyncEnabled: boolean;
+  unmatchedSettlements: number;
 };
 
 export function parseViewerRole(value: string | undefined): string | null {
@@ -273,6 +286,9 @@ export function buildCutoverReconcile(input: BuildInput): CutoverReconcile {
   if (input.bundle.opening) {
     lines.push(...stockLines(input.bundle.opening, input.software, input.reviews));
   }
+  if (input.bundle.payments) {
+    lines.push(...paymentLines(input.bundle.payments, input.software, input.reviews));
+  }
 
   const unexplainedCount = lines.filter((line) => line.unexplained).length;
   const missing = SLOTS.filter((slot) => !input.bundle.filled.has(slot.id));
@@ -348,6 +364,13 @@ export function buildCutoverReconcile(input: BuildInput): CutoverReconcile {
       href: "/stock/adjustments",
       detail: "Can stay open after go-live. Stock matches the count only after an adjustment is approved.",
     },
+    {
+      id: "unmatched-settlement",
+      label: "Unmatched settlement lines",
+      count: input.queues.unmatchedSettlements,
+      href: "/payments#unmatched",
+      detail: "CN on a courier statement with no shipment. Can stay open after go-live.",
+    },
   ];
 
   return {
@@ -359,6 +382,97 @@ export function buildCutoverReconcile(input: BuildInput): CutoverReconcile {
     example: input.bundle.example,
     unexplainedCount,
   };
+}
+
+function paymentLines(
+  run: { runId: string; dryRun: boolean; summary: SettlementSourceSummary },
+  software: SoftwareFigures,
+  reviews: ReviewBag,
+): ReconcileLine[] {
+  const summary = run.summary;
+  const key = `${summary.courier_code}|${summary.account_no}|${summary.statement_ref}`;
+  const live = software.settlements[key] ?? { statements: 0, lines: 0, netPaisa: 0, codPaisa: 0 };
+  const netGaps = summary.line_gap.map((gap) => ({
+    sourceKey: gap.source_key,
+    runId: run.runId,
+    dryRun: run.dryRun,
+    amountPaisa: toPaisa(gap.net_pkr),
+    orderNo: null,
+  }));
+  const codGaps = summary.line_gap.map((gap) => ({
+    sourceKey: gap.source_key,
+    runId: run.runId,
+    dryRun: run.dryRun,
+    amountPaisa: toPaisa(gap.cod_pkr),
+    orderNo: null,
+  }));
+  const countGaps = summary.line_gap.map((gap) => ({
+    sourceKey: gap.source_key,
+    runId: run.runId,
+    dryRun: run.dryRun,
+    amountPaisa: 1,
+    orderNo: null,
+  }));
+  const area = "Courier payments";
+  return [
+    {
+      id: "payments:statements",
+      area,
+      label: `Statements · ${summary.courier_code} ${summary.statement_ref}`,
+      unit: "count",
+      source: summary.statements,
+      software: live.statements,
+      difference: summary.statements - live.statements,
+      ...judgedFields(summary.statements, summary.expected_statements, live.statements, 0, []),
+    },
+    {
+      id: "payments:lines",
+      area,
+      label: "Statement lines",
+      unit: "count",
+      source: summary.lines,
+      software: live.lines,
+      difference: summary.lines - live.lines,
+      ...judgedFields(
+        summary.lines,
+        summary.expected_lines,
+        live.lines,
+        explainedUnits(countGaps, reviews, "courier_payments"),
+        linksForGaps(countGaps, reviews, "courier_payments"),
+      ),
+    },
+    moneyLine({
+      id: "payments:net",
+      area,
+      label: "Statement net",
+      source: toPaisa(summary.net_pkr),
+      expected: toPaisa(summary.expected_net_pkr),
+      software: live.netPaisa,
+      reviews: linksForGaps(netGaps, reviews, "courier_payments"),
+      explained: explainedMoney(netGaps, reviews, "courier_payments"),
+    }),
+    moneyLine({
+      id: "payments:cod",
+      area,
+      label: "COD collected",
+      source: toPaisa(summary.cod_pkr),
+      expected: toPaisa(summary.expected_cod_pkr),
+      software: live.codPaisa,
+      reviews: linksForGaps(codGaps, reviews, "courier_payments"),
+      explained: explainedMoney(codGaps, reviews, "courier_payments"),
+    }),
+  ];
+}
+
+function judgedFields(
+  source: number,
+  expected: number,
+  software: number,
+  explained: number,
+  reviews: ReviewLink[],
+): { unexplained: boolean; reviews: ReviewLink[]; note: string | null } {
+  const judged = judge(source, expected, software, explained);
+  return { unexplained: judged.unexplained, reviews, note: judged.note };
 }
 
 function orderLines(
@@ -861,6 +975,7 @@ function chooseRuns(
     shipments: [],
     returns: null,
     opening: null,
+    payments: null,
     filled: new Set(picked.keys()),
     runs: [],
     example: false,
@@ -893,7 +1008,12 @@ function chooseRuns(
       if (summary && "scans" in summary) bundle.returns = { runId: row.id, dryRun, summary };
     } else if (slot.id === "opening_stock") {
       const summary = summaryFor(slot.id, row.dry_run_report);
-      if (summary && "lines" in summary) bundle.opening = { runId: row.id, dryRun, summary };
+      if (summary && "lines" in summary && !("statement_ref" in summary)) {
+        bundle.opening = { runId: row.id, dryRun, summary };
+      }
+    } else if (slot.id === "courier_payments") {
+      const summary = summaryFor(slot.id, row.dry_run_report);
+      if (summary && "statement_ref" in summary) bundle.payments = { runId: row.id, dryRun, summary };
     }
   }
   return bundle;
@@ -906,19 +1026,21 @@ function slotFor(area: string, report: unknown): SlotId | null {
   }
   if (area === "returns" && isReturnImportReport(report)) return "returns";
   if (area === "opening_stock" && isOpeningStockReport(report)) return "opening_stock";
+  if (area === "courier_payments" && isSettlementImportReport(report)) return "courier_payments";
   return null;
 }
 
 function summaryFor(
   slot: SlotId,
   report: unknown,
-): OrderSourceSummary | ShipmentSourceSummary | ReturnSourceSummary | OpeningSourceSummary | null {
+): OrderSourceSummary | ShipmentSourceSummary | ReturnSourceSummary | OpeningSourceSummary | SettlementSourceSummary | null {
   if ((slot === "orders" || slot === "manual") && isOrderImportReport(report)) return report.source_summary ?? null;
   if ((slot === "shipments" || slot === "shipments_manual") && isShipmentImportReport(report)) {
     return report.source_summary ?? null;
   }
   if (slot === "returns" && isReturnImportReport(report)) return report.source_summary ?? null;
   if (slot === "opening_stock" && isOpeningStockReport(report)) return report.source_summary ?? null;
+  if (slot === "courier_payments" && isSettlementImportReport(report)) return report.source_summary;
   return null;
 }
 
@@ -977,7 +1099,42 @@ async function loadSoftware(client: SqlClient): Promise<SoftwareFigures> {
     receipts: returnRow?.receipts ?? 0,
     notFound: returnRow?.not_found ?? 0,
     stock: stock.rows.map((row) => ({ skuCode: row.sku_code, location: row.location, qty: row.qty })),
+    settlements: await loadSettlementTotals(client),
   };
+}
+
+async function loadSettlementTotals(client: SqlClient): Promise<Record<string, SettlementLive>> {
+  const rows = await client.query<{
+    courier: string;
+    account_no: string;
+    statement_ref: string;
+    net: string;
+    lines: number;
+    cod: string;
+  }>(`
+    SELECT c.code AS courier,
+           a.account_no,
+           st.statement_ref,
+           st.net_payable::text AS net,
+           count(l.id) FILTER (WHERE NOT l.is_void)::int AS lines,
+           coalesce(sum(l.cod_collected) FILTER (WHERE NOT l.is_void), 0)::text AS cod
+    FROM courier_settlements AS st
+    JOIN couriers AS c ON c.id = st.courier_id
+    JOIN courier_accounts AS a ON a.id = st.courier_account_id
+    LEFT JOIN settlement_lines AS l ON l.settlement_id = st.id
+    WHERE st.status <> 'voided'
+    GROUP BY c.code, a.account_no, st.statement_ref, st.net_payable, st.id
+  `);
+  const totals: Record<string, SettlementLive> = {};
+  for (const row of rows.rows) {
+    totals[`${row.courier}|${row.account_no}|${row.statement_ref}`] = {
+      statements: 1,
+      lines: row.lines,
+      netPaisa: toPaisa(row.net),
+      codPaisa: toPaisa(row.cod),
+    };
+  }
+  return totals;
 }
 
 async function loadReviews(client: SqlClient): Promise<ReviewBag> {
@@ -1075,6 +1232,7 @@ async function loadQueues(client: SqlClient): Promise<QueueCounts> {
     not_found_open: number;
     import_review_open: number;
     adjustments_pending: number;
+    unmatched_settlements: number;
     shopify_sync: string | null;
   }>(`
     SELECT
@@ -1083,6 +1241,7 @@ async function loadQueues(client: SqlClient): Promise<QueueCounts> {
       (SELECT count(*)::int FROM shipment_cn_review) AS cn_review,
       (SELECT count(*)::int FROM return_not_found_queue WHERE status = 'open') AS not_found_open,
       (SELECT count(*)::int FROM import_review_items WHERE status = 'open') AS import_review_open,
+      (SELECT count(*)::int FROM settlement_unmatched_queue WHERE status = 'unmatched') AS unmatched_settlements,
       (
         SELECT count(*)::int
         FROM stock_movements
@@ -1098,6 +1257,7 @@ async function loadQueues(client: SqlClient): Promise<QueueCounts> {
     notFoundOpen: row?.not_found_open ?? 0,
     importReviewOpen: row?.import_review_open ?? 0,
     adjustmentsPending: row?.adjustments_pending ?? 0,
+    unmatchedSettlements: row?.unmatched_settlements ?? 0,
     shopifySyncEnabled: row?.shopify_sync === "true",
   };
 }
