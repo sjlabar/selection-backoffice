@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { safeDbError } from "@/lib/db";
 import { formatPktDateTime, formatPkr, isExampleText } from "@/lib/format";
 import { areaLabel, issueLabel, modeLabel, outcomeLabel, statusLabel } from "@/lib/import-format";
-import { isSkuImportReport } from "@/lib/import-report";
+import { isOrderImportReport, isSkuImportReport } from "@/lib/import-report";
 import { getImportRun, type ImportRunDetail } from "@/lib/imports";
 import { isOrderId } from "@/lib/order-format";
 
@@ -33,7 +33,8 @@ export default async function ImportRunPage({ params }: { params: Promise<{ id: 
 
   if (!error && !run) notFound();
 
-  const report = run && isSkuImportReport(run.dry_run_report) ? run.dry_run_report : null;
+  const skuReport = run && isSkuImportReport(run.dry_run_report) ? run.dry_run_report : null;
+  const orderReport = run && isOrderImportReport(run.dry_run_report) ? run.dry_run_report : null;
   const importedLabel = run?.mode === "dry_run" ? "Would import" : "Imported";
 
   return (
@@ -58,8 +59,8 @@ export default async function ImportRunPage({ params }: { params: Promise<{ id: 
 
       {run && isExampleText(run.source_name) ? (
         <p className="banner">
-          <strong>Example data.</strong> This run read an EXAMPLE file. It is not the stock sheet.
-          Remove it with <code>pnpm db:purge-example</code>.
+          <strong>Example data.</strong> This run read an EXAMPLE file. It is not the stock sheet or
+          the order sheet. Remove it with <code>pnpm db:purge-example</code>.
         </p>
       ) : null}
 
@@ -85,7 +86,7 @@ export default async function ImportRunPage({ params }: { params: Promise<{ id: 
         </section>
       ) : null}
 
-      {run && report ? (
+      {run && skuReport ? (
         <section className="panel">
           <h2>{run.mode === "dry_run" ? "Dry-run report" : "Apply report"}</h2>
           <dl className="kv">
@@ -102,33 +103,83 @@ export default async function ImportRunPage({ params }: { params: Promise<{ id: 
             <dt>Error</dt>
             <dd>{run.rows_error}</dd>
             <dt>Sheet cost</dt>
-            <dd>{formatPkr(report.totals.cost_pkr_source)}</dd>
+            <dd>{formatPkr(skuReport.totals.cost_pkr_source)}</dd>
             <dt>Cost this run writes</dt>
-            <dd>{formatPkr(report.totals.cost_pkr_would_import)}</dd>
+            <dd>{formatPkr(skuReport.totals.cost_pkr_would_import)}</dd>
             <dt>Sheet quantity</dt>
             <dd>
-              {report.totals.quantity_pieces_source} pieces
-              {report.totals.quantity_rows_blank > 0
-                ? ` · ${report.totals.quantity_rows_blank} blank`
+              {skuReport.totals.quantity_pieces_source} pieces
+              {skuReport.totals.quantity_rows_blank > 0
+                ? ` · ${skuReport.totals.quantity_rows_blank} blank`
                 : ""}
-              {report.totals.quantity_rows_negative > 0
-                ? ` · ${report.totals.quantity_rows_negative} negative`
+              {skuReport.totals.quantity_rows_negative > 0
+                ? ` · ${skuReport.totals.quantity_rows_negative} negative`
                 : ""}
-              {report.totals.quantity_rows_not_numeric > 0
-                ? ` · ${report.totals.quantity_rows_not_numeric} not a number`
+              {skuReport.totals.quantity_rows_not_numeric > 0
+                ? ` · ${skuReport.totals.quantity_rows_not_numeric} not a number`
                 : ""}
             </dd>
           </dl>
-          <p className="muted">{report.quantityNote}</p>
+          <p className="muted">{skuReport.quantityNote}</p>
           <ul className="roles">
-            <li>Blank or missing {report.checks.blank_or_missing}</li>
-            <li>Bad format {report.checks.bad_format}</li>
-            <li>Mixed colour {report.checks.mixed_colour_numbering}</li>
-            <li>Cost missing {report.checks.cost_missing}</li>
-            <li>Cost invalid {report.checks.cost_invalid}</li>
-            <li>Duplicate in file {report.checks.duplicate_sku_in_file}</li>
-            <li>Changed {report.checks.changed_since_last_import}</li>
-            <li>Already in the database {report.checks.sku_already_exists}</li>
+            <li>Blank or missing {skuReport.checks.blank_or_missing}</li>
+            <li>Bad format {skuReport.checks.bad_format}</li>
+            <li>Mixed colour {skuReport.checks.mixed_colour_numbering}</li>
+            <li>Cost missing {skuReport.checks.cost_missing}</li>
+            <li>Cost invalid {skuReport.checks.cost_invalid}</li>
+            <li>Duplicate in file {skuReport.checks.duplicate_sku_in_file}</li>
+            <li>Changed {skuReport.checks.changed_since_last_import}</li>
+            <li>Already in the database {skuReport.checks.sku_already_exists}</li>
+          </ul>
+        </section>
+      ) : null}
+
+      {run && orderReport ? (
+        <section className="panel">
+          <h2>{run.mode === "dry_run" ? "Dry-run report" : "Apply report"}</h2>
+          <dl className="kv">
+            <dt>Rows read</dt>
+            <dd>{run.rows_read}</dd>
+            <dt>{importedLabel}</dt>
+            <dd>{run.rows_imported}</dd>
+            <dt>Unchanged</dt>
+            <dd>{run.rows_unchanged}</dd>
+            <dt>Changed</dt>
+            <dd>{run.rows_changed}</dd>
+            <dt>Review</dt>
+            <dd>{run.rows_to_review}</dd>
+            <dt>Error</dt>
+            <dd>{run.rows_error}</dd>
+            <dt>Sheet sale</dt>
+            <dd>{formatPkr(orderReport.totals.sale_pkr_source)}</dd>
+            <dt>Sale this run writes</dt>
+            <dd>{formatPkr(orderReport.totals.sale_pkr_would_import)}</dd>
+            <dt>Sheet COD</dt>
+            <dd>{formatPkr(orderReport.totals.cod_pkr_source)}</dd>
+            <dt>COD this run writes</dt>
+            <dd>{formatPkr(orderReport.totals.cod_pkr_would_import)}</dd>
+            <dt>Pieces</dt>
+            <dd>
+              {orderReport.totals.pieces_source} on the sheet · {orderReport.totals.pieces_would_import}{" "}
+              this run writes
+            </dd>
+            <dt>Old business</dt>
+            <dd>{orderReport.checks.old_business}</dd>
+          </dl>
+          <p className="muted">{orderReport.courierNote}</p>
+          <ul className="roles">
+            <li>Phone not a mobile {orderReport.checks.phone_not_normalisable}</li>
+            <li>Order number missing {orderReport.checks.order_no_missing}</li>
+            <li>Duplicate in the file {orderReport.checks.duplicate_order_in_file}</li>
+            <li>Same parcel {orderReport.checks.duplicate_order_row}</li>
+            <li>Already stored {orderReport.checks.order_already_exists}</li>
+            <li>Status not mapped {orderReport.checks.status_unmapped}</li>
+            <li>Booked or Pending {orderReport.checks.status_booked_or_pending}</li>
+            <li>SKU not in the master {orderReport.checks.sku_not_in_master}</li>
+            <li>Blank or SKU missing {orderReport.checks.sku_blank_or_missing}</li>
+            <li>Bad SKU text {orderReport.checks.sku_bad_format}</li>
+            <li>Sheet COD differs {orderReport.checks.cod_sheet_differs}</li>
+            <li>Changed {orderReport.checks.changed_since_last_import}</li>
           </ul>
         </section>
       ) : null}
@@ -136,12 +187,18 @@ export default async function ImportRunPage({ params }: { params: Promise<{ id: 
       <section>
         <div className="section-head">
           <h2>Review rows</h2>
-          <p className="muted">{report ? `${report.reviewRows.length} listed` : "No report"}</p>
+          <p className="muted">
+            {skuReport
+              ? `${skuReport.reviewRows.length} listed`
+              : orderReport
+                ? `${orderReport.reviewRows.length} listed`
+                : "No report"}
+          </p>
         </div>
         <p className="muted">
           A flagged row is imported and listed here. A review row is not imported as it is. Blank
-          and bad SKU text also goes to the SKU review queue on the products screen when the run is
-          apply.
+          and unmatched SKU text also goes to the SKU review queue when the run is apply. Courier
+          and CN on an order row are kept here for the shipments import.
         </p>
         <div className="table-wrap">
           <table>
@@ -150,27 +207,53 @@ export default async function ImportRunPage({ params }: { params: Promise<{ id: 
                 <th>Sheet row</th>
                 <th>Outcome</th>
                 <th>Issue</th>
-                <th>SKU text</th>
+                {orderReport ? <th>Order</th> : null}
+                <th>{orderReport ? "Phone" : "SKU text"}</th>
+                {orderReport ? <th>SKU</th> : null}
+                {orderReport ? <th>Courier / CN</th> : null}
                 <th>Detail</th>
               </tr>
             </thead>
             <tbody>
-              {!report || report.reviewRows.length === 0 ? (
-                <tr>
-                  <td colSpan={5}>No review rows on this run.</td>
-                </tr>
-              ) : (
-                report.reviewRows.map((row) => (
+              {skuReport ? (
+                skuReport.reviewRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={5}>No review rows on this run.</td>
+                  </tr>
+                ) : (
+                  skuReport.reviewRows.map((row) => (
+                    <tr key={`${row.sheetRow}:${row.sourceKey}:${row.issueCodes.join(",")}`}>
+                      <td>{row.sheetRow}</td>
+                      <td>{outcomeLabel(row.outcome, run?.mode ?? "dry_run")}</td>
+                      <td>{row.issueCodes.map((code) => issueLabel(code)).join(", ")}</td>
+                      <td>
+                        <code>{row.sku || "—"}</code>
+                      </td>
+                      <td>{row.detail ?? "—"}</td>
+                    </tr>
+                  ))
+                )
+              ) : orderReport && orderReport.reviewRows.length > 0 ? (
+                orderReport.reviewRows.map((row) => (
                   <tr key={`${row.sheetRow}:${row.sourceKey}:${row.issueCodes.join(",")}`}>
                     <td>{row.sheetRow}</td>
                     <td>{outcomeLabel(row.outcome, run?.mode ?? "dry_run")}</td>
                     <td>{row.issueCodes.map((code) => issueLabel(code)).join(", ")}</td>
+                    <td>{row.orderNo ?? "—"}</td>
+                    <td>{row.phone || "—"}</td>
                     <td>
                       <code>{row.sku || "—"}</code>
+                    </td>
+                    <td>
+                      {row.courier || row.cn ? `${row.courier || "—"} ${row.cn || ""}`.trim() : "—"}
                     </td>
                     <td>{row.detail ?? "—"}</td>
                   </tr>
                 ))
+              ) : (
+                <tr>
+                  <td colSpan={orderReport ? 8 : 5}>No review rows on this run.</td>
+                </tr>
               )}
             </tbody>
           </table>
