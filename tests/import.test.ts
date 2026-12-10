@@ -390,7 +390,7 @@ describe("SKU import runs", { skip: databaseUrl ? false : "DATABASE_URL is not s
       `SELECT raw_text, reason::text AS reason
        FROM sku_review_queue
        WHERE source = 'stock_sheet' AND raw_text LIKE 'EXAMPLE:%'
-       ORDER BY raw_text`,
+       ORDER BY raw_text COLLATE "C"`,
     );
     assert.deepEqual(queue.rows, [
       { raw_text: "EXAMPLE: SKU missing", reason: "blank_or_missing" },
@@ -476,7 +476,7 @@ describe("SKU import runs", { skip: databaseUrl ? false : "DATABASE_URL is not s
        FROM sku_review_queue
        WHERE source = 'stock_sheet'
          AND raw_text IN ('EXAMPLE: SKU missing', 'EXAMPLE: not-a-code', 'EXAMPLE: (blank)')
-       ORDER BY raw_text`,
+       ORDER BY raw_text COLLATE "C"`,
     );
     assert.deepEqual(queue.rows, [
       { raw_text: "EXAMPLE: (blank)", reason: "blank_or_missing" },
