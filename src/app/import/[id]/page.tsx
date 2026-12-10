@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { safeDbError } from "@/lib/db";
 import { formatPktDateTime, formatPkr, isExampleText } from "@/lib/format";
 import { areaLabel, issueLabel, modeLabel, outcomeLabel, statusLabel } from "@/lib/import-format";
-import { isOrderImportReport, isSkuImportReport } from "@/lib/import-report";
+import { isOrderImportReport, isReturnImportReport, isShipmentImportReport, isSkuImportReport } from "@/lib/import-report";
 import { getImportRun, type ImportRunDetail } from "@/lib/imports";
 import { isOrderId } from "@/lib/order-format";
 
@@ -35,7 +35,16 @@ export default async function ImportRunPage({ params }: { params: Promise<{ id: 
 
   const skuReport = run && isSkuImportReport(run.dry_run_report) ? run.dry_run_report : null;
   const orderReport = run && isOrderImportReport(run.dry_run_report) ? run.dry_run_report : null;
+  const shipmentReport = run && isShipmentImportReport(run.dry_run_report) ? run.dry_run_report : null;
+  const returnReport = run && isReturnImportReport(run.dry_run_report) ? run.dry_run_report : null;
   const importedLabel = run?.mode === "dry_run" ? "Would import" : "Imported";
+  const reviewCount =
+    skuReport?.reviewRows.length ??
+    orderReport?.reviewRows.length ??
+    shipmentReport?.reviewRows.length ??
+    returnReport?.reviewRows.length ??
+    0;
+  const reviewColumns = orderReport ? 8 : shipmentReport || returnReport ? 6 : 5;
 
   return (
     <div className="stack">
@@ -184,21 +193,82 @@ export default async function ImportRunPage({ params }: { params: Promise<{ id: 
         </section>
       ) : null}
 
+      {run && shipmentReport ? (
+        <section className="panel">
+          <h2>{run.mode === "dry_run" ? "Dry-run report" : "Apply report"}</h2>
+          <dl className="kv">
+            <dt>Rows read</dt>
+            <dd>{run.rows_read}</dd>
+            <dt>{importedLabel}</dt>
+            <dd>{run.rows_imported}</dd>
+            <dt>Unchanged</dt>
+            <dd>{run.rows_unchanged}</dd>
+            <dt>Changed</dt>
+            <dd>{run.rows_changed}</dd>
+            <dt>Review</dt>
+            <dd>{run.rows_to_review}</dd>
+            <dt>No parcel</dt>
+            <dd>{shipmentReport.outcomes.no_parcel}</dd>
+            <dt>Sheet COD</dt>
+            <dd>{formatPkr(shipmentReport.totals.cod_pkr_source)}</dd>
+            <dt>COD on parcels</dt>
+            <dd>{formatPkr(shipmentReport.totals.cod_pkr_would_import)}</dd>
+          </dl>
+          <p className="muted">{shipmentReport.stockNote}</p>
+          <ul className="roles">
+            <li>Duplicate CN {shipmentReport.checks.duplicate_cn}</li>
+            <li>Courier not in the list {shipmentReport.checks.unknown_courier}</li>
+            <li>CN without a courier {shipmentReport.checks.cn_without_courier}</li>
+            <li>Dispatched without a CN {shipmentReport.checks.missing_cn}</li>
+            <li>CN pattern warning {shipmentReport.checks.cn_pattern_warning}</li>
+            <li>Order not imported {shipmentReport.checks.order_not_imported}</li>
+            <li>Changed {shipmentReport.checks.changed_since_last_import}</li>
+          </ul>
+        </section>
+      ) : null}
+
+      {run && returnReport ? (
+        <section className="panel">
+          <h2>{run.mode === "dry_run" ? "Dry-run report" : "Apply report"}</h2>
+          <dl className="kv">
+            <dt>Rows read</dt>
+            <dd>{run.rows_read}</dd>
+            <dt>{importedLabel}</dt>
+            <dd>{run.rows_imported}</dd>
+            <dt>Unchanged</dt>
+            <dd>{run.rows_unchanged}</dd>
+            <dt>Changed</dt>
+            <dd>{run.rows_changed}</dd>
+            <dt>Review</dt>
+            <dd>{run.rows_to_review}</dd>
+            <dt>Receipts</dt>
+            <dd>{returnReport.totals.receipts_would_import}</dd>
+            <dt>Not-found queue</dt>
+            <dd>{returnReport.totals.queue_would_open}</dd>
+            <dt>Orders marked Returned</dt>
+            <dd>{returnReport.totals.orders_would_mark_returned}</dd>
+          </dl>
+          <p className="muted">{returnReport.stockNote}</p>
+          <ul className="roles">
+            <li>CN not found {returnReport.checks.return_not_found}</li>
+            <li>Incomplete CN {returnReport.checks.incomplete_scan}</li>
+            <li>Already received {returnReport.checks.duplicate_scan}</li>
+            <li>Condition not on the sheet {returnReport.checks.return_condition_missing}</li>
+            <li>Received while Delivered {returnReport.checks.delivered_conflict}</li>
+            <li>Changed {returnReport.checks.changed_since_last_import}</li>
+          </ul>
+        </section>
+      ) : null}
+
       <section>
         <div className="section-head">
           <h2>Review rows</h2>
-          <p className="muted">
-            {skuReport
-              ? `${skuReport.reviewRows.length} listed`
-              : orderReport
-                ? `${orderReport.reviewRows.length} listed`
-                : "No report"}
-          </p>
+          <p className="muted">{reviewCount > 0 || skuReport || orderReport || shipmentReport || returnReport ? `${reviewCount} listed` : "No report"}</p>
         </div>
         <p className="muted">
           A flagged row is imported and listed here. A review row is not imported as it is. Blank
-          and unmatched SKU text also goes to the SKU review queue when the run is apply. Courier
-          and CN on an order row are kept here for the shipments import.
+          and unmatched SKU text also goes to the SKU review queue when the run is apply. A shipment
+          review keeps the sheet courier, CN, and tracking wording. A returns review keeps the scan.
         </p>
         <div className="table-wrap">
           <table>
@@ -207,10 +277,10 @@ export default async function ImportRunPage({ params }: { params: Promise<{ id: 
                 <th>Sheet row</th>
                 <th>Outcome</th>
                 <th>Issue</th>
-                {orderReport ? <th>Order</th> : null}
-                <th>{orderReport ? "Phone" : "SKU text"}</th>
-                {orderReport ? <th>SKU</th> : null}
-                {orderReport ? <th>Courier / CN</th> : null}
+                {orderReport || shipmentReport || returnReport ? <th>Order</th> : null}
+                {orderReport ? <th>Phone</th> : null}
+                {orderReport ? <th>SKU</th> : skuReport ? <th>SKU text</th> : null}
+                {orderReport || shipmentReport || returnReport ? <th>Courier / CN</th> : null}
                 <th>Detail</th>
               </tr>
             </thead>
@@ -218,7 +288,7 @@ export default async function ImportRunPage({ params }: { params: Promise<{ id: 
               {skuReport ? (
                 skuReport.reviewRows.length === 0 ? (
                   <tr>
-                    <td colSpan={5}>No review rows on this run.</td>
+                    <td colSpan={reviewColumns}>No review rows on this run.</td>
                   </tr>
                 ) : (
                   skuReport.reviewRows.map((row) => (
@@ -250,9 +320,37 @@ export default async function ImportRunPage({ params }: { params: Promise<{ id: 
                     <td>{row.detail ?? "—"}</td>
                   </tr>
                 ))
+              ) : shipmentReport && shipmentReport.reviewRows.length > 0 ? (
+                shipmentReport.reviewRows.map((row) => (
+                  <tr key={`${row.sheetRow}:${row.sourceKey}:${row.issueCodes.join(",")}`}>
+                    <td>{row.sheetRow}</td>
+                    <td>{outcomeLabel(row.outcome, run?.mode ?? "dry_run")}</td>
+                    <td>{row.issueCodes.map((code) => issueLabel(code)).join(", ")}</td>
+                    <td>{row.orderNo ?? "—"}</td>
+                    <td>
+                      {row.courier || row.cn ? `${row.courier || "—"} ${row.cn || ""}`.trim() : "—"}
+                      {row.courierStatusRaw ? ` · ${row.courierStatusRaw}` : ""}
+                    </td>
+                    <td>{row.detail ?? "—"}</td>
+                  </tr>
+                ))
+              ) : returnReport && returnReport.reviewRows.length > 0 ? (
+                returnReport.reviewRows.map((row) => (
+                  <tr key={`${row.sheetRow}:${row.sourceKey}:${row.issueCodes.join(",")}`}>
+                    <td>{row.sheetRow}</td>
+                    <td>{outcomeLabel(row.outcome, run?.mode ?? "dry_run")}</td>
+                    <td>{row.issueCodes.map((code) => issueLabel(code)).join(", ")}</td>
+                    <td>{row.orderNo ?? "—"}</td>
+                    <td>
+                      {row.courier || row.cn ? `${row.courier || "—"} ${row.cn || ""}`.trim() : "—"}
+                      {row.batchNo ? ` · ${row.batchNo}` : ""}
+                    </td>
+                    <td>{row.detail ?? "—"}</td>
+                  </tr>
+                ))
               ) : (
                 <tr>
-                  <td colSpan={orderReport ? 8 : 5}>No review rows on this run.</td>
+                  <td colSpan={reviewColumns}>No review rows on this run.</td>
                 </tr>
               )}
             </tbody>

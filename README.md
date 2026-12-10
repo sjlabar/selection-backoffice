@@ -1,6 +1,6 @@
 # Selection.pk back office
 
-Internal app for Selection.pk, a fabric and suits shop. Money is PKR. Dates are shown in Asia/Karachi. This repository is Phase 1 step 6, part A: the app shell, users and roles, products and SKUs, orders, dispatch, stock movements, the warehouse returns scan, and the import-run framework with the SKU master importer. CN entry is manual. The Shopify stock push is an outbox and stays off. The importer reads a local CSV or XLSX file. It does not talk to Shopify, courier APIs, or Google Sheets.
+Internal app for Selection.pk, a fabric and suits shop. Money is PKR. Dates are shown in Asia/Karachi. This repository is Phase 1 step 6, part C: the app shell, users and roles, products and SKUs, orders, dispatch, stock movements, the warehouse returns scan, and history importers for SKUs, orders, shipments, and returns scans. CN entry on the dispatch screen is manual. The Shopify stock push is an outbox and stays off. The importer reads a local CSV or XLSX file. It does not talk to Shopify, courier APIs, or Google Sheets.
 
 Hosting later is a normal Node server (`next start`) plus Postgres 17. The database uses only core Postgres, so it can move between hosts with a dump and restore.
 
@@ -27,9 +27,12 @@ pnpm import:skus -- --file examples/sku-master.example.csv
 pnpm import:skus -- --file examples/sku-master.example.csv --apply
 pnpm import:orders -- --file examples/orders.example.csv
 pnpm import:manual-orders -- --file examples/manual-orders.example.csv
+pnpm import:shipments -- --file examples/orders.example.csv
+pnpm import:shipments -- --file examples/manual-orders.example.csv --kind manual
+pnpm import:returns -- --file examples/returns-scan.example.csv
 ```
 
-`--apply` writes the rows. A dry run does not. The SKU import does not post stock movements. The orders import writes customers, orders, and lines, and does not create shipments or stock movements. The example files are synthetic (`EXAMPLE:` rows). Remove them with `pnpm db:purge-example` before a real import.
+`--apply` writes the rows. A dry run does not. The SKU import does not post stock movements. The orders import writes customers, orders, and lines, and does not create shipments or stock movements. Shipments and returns run after those orders are applied. They set historical statuses directly and post no stock. The example files are synthetic (`EXAMPLE:` rows). Remove them with `pnpm db:purge-example` before a real import.
 
 `pnpm db:seed` inserts a few SKUs in the `SEL-900x` / `S10-9001` range, a few orders numbered `#9001`, `#9002`, and `M-9001` onward, example shipments on loadsheets `LS-EX-9001` and `LS-EX-9002`, and one example not-found scan in batch `R-EX-9001`. `#9002` is marked returned by the courier and is not received in the warehouse. Every example row is marked `EXAMPLE:` or uses an `LS-EX-` / `R-EX-` number. They are not the stock sheet or the order sheet. Remove them before a real import:
 
@@ -83,7 +86,7 @@ Step 4 tables: `stock_locations`, `stock_movements`, `stock_opening_review`, `sh
 
 Step 5 tables: `return_batches`, `return_scans`, `return_receipts`, `return_receipt_lines`, `return_not_found_queue`.
 
-Step 6 tables: `import_runs`, `import_row_links`, `import_review_items`.
+Step 6 tables: `import_runs`, `import_row_links`, `import_review_items`. History shipments keep `shipments.courier_status_raw`. A returns line with no condition on the sheet is `condition_pending` and posts no stock.
 
 Views: `sku_current_cost`, `sku_mixed_colour_numbering`, `sku_review_order_lines`, `shipments_booked_not_picked_up`, `shipments_cn_pending`, `stock_on_hand_by_location`, `stock_current`, `stock_negative_or_zero`, `returns_courier_returned_not_received`, `returns_not_found_open`.
 
@@ -137,7 +140,7 @@ The stock screen lists on hand, open demand, and available, with search. A SKU p
 
 One receipt is one parcel. Its lines are the order lines, with a piece count for sellable, damaged, and missing. Sellable plus damaged plus missing has to equal the pieces being accounted for. A courier return has to account for every piece on the line. A second live receipt for the same shipment is rejected by a unique index, and scanning that CN again does not add stock.
 
-The order becomes Returned only by an `order_status_history` row with `change_source = returns_scan`. A direct update of `orders.status` still fails. A full customer return of a Delivered order also becomes Returned. A partial customer return, an exchange, or a courier parcel received while the order is already Delivered is saved with `status_conflict` and does not change that Delivered status. An order line with no SKU is saved and posts no stock.
+The live scan sets the order to Returned only by an `order_status_history` row with `change_source = returns_scan`. A history import uses `change_source = import` and posts no stock. A direct update of `orders.status` still fails. A full customer return of a Delivered order also becomes Returned. A partial customer return, an exchange, or a courier parcel received while the order is already Delivered is saved with `status_conflict` and does not change that Delivered status. An order line with no SKU is saved and posts no stock.
 
 A CN that matches no shipment is one open row in `return_not_found_queue`. Scanning it again does not add a second open row. A short CN such as `646` is logged as invalid and is not queued. If that short text is already a booked CN, the scan still finds the shipment. When the same CN is on two couriers, the screen asks which courier. Linking a not-found row to a shipment later creates the receipt and marks the row linked. Scan error and Ignore close it with a note and add no stock. `shipment_exists_now` on the open list means the CN was booked after the scan.
 
@@ -159,7 +162,11 @@ The orders importer reads an `Orders` export, then a `Manual Orders` export. Cus
 
 Shopify rows re-run by `shopify_order_id`, then by channel plus external ref, then by order number. Manual rows with a blank Order # get an `M-` number and re-run on `import_row_links` key `sheet_manual:r<row>`. The same cell hash is unchanged. A different hash is "changed since last import" and the stored order stays as it is. `is_old_business` is set only when the sheet has an old-business column that says so. It is not inferred from the date. Courier and CN are kept on the report and in the content hash. This import does not create shipments or stock movements.
 
-Shipments, returns, courier payments, parties, expenses, production, and opening stock are not imported yet.
+The shipments importer reads the same Orders and Manual Orders exports, after those orders are applied. It links each row through `import_row_links` on the order source key (`sheet_orders:<order no>` or `sheet_manual:r<row>`). Courier text maps onto the couriers already in the database. `Postex` and `PostEx` are PostEx. `Other`, an unknown name, and a CN with no courier go to review through `flag_cn_for_review`. No courier row is created. One CN per courier: a duplicate goes to `shipment_cn_review` and is not inserted again. A dispatched order with a blank CN goes to review as missing, unless it is prepaid, in which case the parcel is stored with `cn_pending`. Hand delivery is a shipment with no courier and no CN. `cn_raw` and the sheet tracking wording (`courier_status_raw`) are kept. The shipment is inserted already in its historical status, with `booking_source = import`. `import_history_shipment` does not call the handover functions, so no `sale_dispatch` movement is posted. A second run with the same source key and the same cells is unchanged.
+
+The returns importer reads a Returns Scan export, after shipments exist. A CN that matches one shipment creates a batch, a scan, and a receipt. The sheet has no condition, so the receipt lines are `condition_pending` and post no stock. A scan of a Delivered order is saved with `status_conflict` and does not change that status. A scan of a Dispatched order sets Returned through `order_status_history` with `change_source = import`. A CN that matches nothing opens `return_not_found_queue`. A short CN such as `646` is logged as invalid and queued as an incomplete scan. Scanning the same CN again does not open a second queue row or a second receipt. Courier-returned parcels that are not in the scan file are not given receipts. They stay on the not-received list. Re-run uses `sheet_returns:r<row>`.
+
+Courier payments, parties, expenses, production, and opening stock are not imported yet.
 
 ## ROADMAP
 
@@ -170,6 +177,6 @@ Phase 1, in the order agreed in the Phase 0 summary:
 3. Dispatch and CN: booking, loadsheet, handover, which sets Dispatched.
 4. Stock: movements, opening balance, adjustments, and the Shopify stock outbox. The push stays off until opening stock is clean.
 5. Returns scan and the not-found queue.
-6. Import runs for the one-time history load, then cutover. The run framework, the SKU master importer, and the orders importer (Orders, then Manual Orders) are in place. Next: shipments and CN, including duplicate CNs across the two order tabs, then the returns import. The returns import would load historical scan batches, receipts, and the not-found rows from a master-sheet export, without turning old courier-returned rows into receipts automatically. Payments, parties, expenses, production, and opening stock follow the order in the cleanup plan.
+6. Import runs for the one-time history load, then cutover. The run framework, the SKU master, orders, shipments, and returns importers are in place. What remains in Phase 1 is opening stock from a physical count, then the cutover reconcile screen (source counts and totals against the software, with every difference explained by a review row). Courier payments, parties, expenses, and production follow later, in the order in the cleanup plan. They are not part of this import step.
 
 Courier payments, expenses, parties, and production are later phases. They are in the nav so the map of the app is visible. Their settings defaults are already seeded.

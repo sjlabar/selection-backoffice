@@ -1,0 +1,7 @@
+Date/Time,Batch ID,CN,Courier,Order #,Customer Name,SKU,Sheet Status,Scanned By,Source,Phone,Notes,Raw Scan
+2026-12-05 16:20,R-EX-9101,EXCN9112,PostEx,#9112,Courier Returned,SEL-9001A,Returned,warehouse@selection.pk,Orders,03009101013,EXAMPLE: matched courier return,EXCN9112
+2026-12-05 16:21,R-EX-9101,EXCN9102,Leopards,#9102,Hassan Example,"SEL-9002B-1, SEL-9002B-2",Dispatched,warehouse@selection.pk,Orders,03009101002,EXAMPLE: warehouse scan of a dispatched parcel,EXCN9102
+2026-12-05 16:22,R-EX-9101,EXCN9101,M&P,#9101,Ayesha Example,SEL-9001A,Delivered,warehouse@selection.pk,Orders,03009101001,EXAMPLE: scanned while the order is Delivered,EXCN9101
+2026-12-05 16:23,R-EX-9101,646,,,#0000,,,warehouse@selection.pk,,,Not found,646
+2026-12-05 16:24,R-EX-9101,EXCN999901,Leopards,,,,Not found,warehouse@selection.pk,,,Not found,EXCN999901
+2026-12-05 16:25,R-EX-9101,EXCN9112,PostEx,#9112,Courier Returned,SEL-9001A,Returned,warehouse@selection.pk,Orders,03009101013,EXAMPLE: second scan of the same CN,excn9112

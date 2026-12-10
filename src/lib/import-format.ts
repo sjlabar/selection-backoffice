@@ -1,6 +1,8 @@
 export function areaLabel(area: string): string {
   if (area === "skus_products") return "SKUs / products";
   if (area === "orders") return "Orders";
+  if (area === "shipments") return "Shipments";
+  if (area === "returns") return "Returns";
   return area.replaceAll("_", " ");
 }
 
@@ -82,6 +84,48 @@ export function issueLabel(code: string): string {
       return "Sheet COD differs";
     case "advance_on_cod":
       return "Advance on a COD order";
+    case "duplicate_cn":
+      return "Duplicate CN";
+    case "unknown_courier":
+      return "Courier not in the list";
+    case "cn_without_courier":
+      return "CN without a courier";
+    case "missing_cn":
+      return "Dispatched without a CN";
+    case "hand_delivery_has_cn":
+      return "Hand delivery has a CN";
+    case "order_not_imported":
+      return "Order not imported";
+    case "order_already_shipped":
+      return "Order already has a parcel";
+    case "cn_pattern_warning":
+      return "CN pattern warning";
+    case "courier_without_cn":
+      return "Courier without a CN";
+    case "return_not_found":
+      return "CN not found";
+    case "incomplete_scan":
+      return "Incomplete CN";
+    case "duplicate_scan":
+      return "Already received";
+    case "return_condition_missing":
+      return "Condition not on the sheet";
+    case "delivered_conflict":
+      return "Received while Delivered";
+    case "courier_unmapped":
+      return "Courier not in the list";
+    case "cn_on_two_couriers":
+      return "CN on two couriers";
+    case "order_cn_mismatch":
+      return "Order number does not match the CN";
+    case "batch_missing":
+      return "Batch missing";
+    case "cn_missing":
+      return "CN missing";
+    case "repeat_unmatched_scan":
+      return "Unmatched CN already queued";
+    case "courier_mismatch":
+      return "Courier does not match the CN";
     default:
       return code;
   }
