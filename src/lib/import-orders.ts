@@ -583,7 +583,7 @@ function buildLines(
   return { lines, mismatch: paired.mismatch, costInvalid: costs.invalid, qtyInvalid: false };
 }
 
-function sourceKeyFor(kind: OrderImportKind, sheetRow: number, orderNo: string, seen: Map<string, number>): string {
+export function orderSourceKey(kind: OrderImportKind, sheetRow: number, orderNo: string, seen: Map<string, number>): string {
   const base = kind === "manual" ? `sheet_manual:r${sheetRow}` : orderNo !== "" ? `sheet_orders:${orderNo}` : `sheet_orders:r${sheetRow}`;
   const occurrence = (seen.get(base) ?? 0) + 1;
   seen.set(base, occurrence);
@@ -625,7 +625,7 @@ export function planOrderSheet(rows: OrderSheetRow[], existing: OrderPlanExistin
 
     const plannedRow: PlannedOrderRow = {
       sheetRow: row.sheetRow,
-      sourceKey: sourceKeyFor(existing.kind, row.sheetRow, row.orderNo, keySeen),
+      sourceKey: orderSourceKey(existing.kind, row.sheetRow, row.orderNo, keySeen),
       contentSha256: contentSha256(canonicalCells(row.cells)),
       outcome: "review",
       issueCodes: [],

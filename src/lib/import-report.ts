@@ -184,3 +184,154 @@ export function isOrderImportReport(value: unknown): value is OrderImportReport 
   const report = value as Partial<OrderImportReport>;
   return report.area === "orders" && Array.isArray(report.reviewRows) && Array.isArray(report.parcels) && report.outcomes !== undefined;
 }
+
+export type ShipmentImportChecks = {
+  duplicate_cn: number;
+  unknown_courier: number;
+  cn_without_courier: number;
+  missing_cn: number;
+  hand_delivery_has_cn: number;
+  order_not_imported: number;
+  order_already_shipped: number;
+  cn_pattern_warning: number;
+  changed_since_last_import: number;
+  no_parcel: number;
+  courier_without_cn: number;
+};
+
+export type ShipmentReviewRow = {
+  sheetRow: number;
+  sourceKey: string;
+  outcome: RowOutcome;
+  orderNo: string | null;
+  issueCodes: string[];
+  detail: string | null;
+  courier: string;
+  cn: string;
+  courierStatusRaw: string;
+};
+
+export type ShipmentImportReport = {
+  area: "shipments";
+  kind: OrderImportKind;
+  stockNote: string;
+  outcomes: {
+    imported: number;
+    imported_with_flag: number;
+    unchanged: number;
+    changed: number;
+    review: number;
+    error: number;
+    no_parcel: number;
+  };
+  totals: {
+    cod_pkr_source: string;
+    cod_pkr_would_import: string;
+    shipments_would_import: number;
+  };
+  checks: ShipmentImportChecks;
+  reviewRows: ShipmentReviewRow[];
+};
+
+export const SHIPMENT_STOCK_NOTE =
+  "History import sets the shipment status directly and records booking source import. It does not hand over a loadsheet and posts no stock movement.";
+
+export function emptyShipmentChecks(): ShipmentImportChecks {
+  return {
+    duplicate_cn: 0,
+    unknown_courier: 0,
+    cn_without_courier: 0,
+    missing_cn: 0,
+    hand_delivery_has_cn: 0,
+    order_not_imported: 0,
+    order_already_shipped: 0,
+    cn_pattern_warning: 0,
+    changed_since_last_import: 0,
+    no_parcel: 0,
+    courier_without_cn: 0,
+  };
+}
+
+export function isShipmentImportReport(value: unknown): value is ShipmentImportReport {
+  if (!value || typeof value !== "object") return false;
+  const report = value as Partial<ShipmentImportReport>;
+  return report.area === "shipments" && Array.isArray(report.reviewRows) && report.outcomes !== undefined;
+}
+
+export type ReturnImportChecks = {
+  return_not_found: number;
+  incomplete_scan: number;
+  duplicate_scan: number;
+  return_condition_missing: number;
+  delivered_conflict: number;
+  courier_unmapped: number;
+  cn_on_two_couriers: number;
+  order_cn_mismatch: number;
+  batch_missing: number;
+  cn_missing: number;
+  date_invalid: number;
+  changed_since_last_import: number;
+  repeat_unmatched_scan: number;
+  courier_mismatch: number;
+};
+
+export type ReturnReviewRow = {
+  sheetRow: number;
+  sourceKey: string;
+  outcome: RowOutcome;
+  orderNo: string | null;
+  issueCodes: string[];
+  detail: string | null;
+  batchNo: string;
+  courier: string;
+  cn: string;
+};
+
+export type ReturnImportReport = {
+  area: "returns";
+  stockNote: string;
+  outcomes: {
+    imported: number;
+    imported_with_flag: number;
+    unchanged: number;
+    changed: number;
+    review: number;
+    error: number;
+  };
+  totals: {
+    scans_read: number;
+    receipts_would_import: number;
+    queue_would_open: number;
+    orders_would_mark_returned: number;
+  };
+  checks: ReturnImportChecks;
+  reviewRows: ReturnReviewRow[];
+};
+
+export const RETURN_STOCK_NOTE =
+  "History import writes batches, scans, and receipts for matched CNs. Condition was not on the sheet, so the lines wait and post no stock. Courier-returned parcels with no scan row are not given a receipt.";
+
+export function emptyReturnChecks(): ReturnImportChecks {
+  return {
+    return_not_found: 0,
+    incomplete_scan: 0,
+    duplicate_scan: 0,
+    return_condition_missing: 0,
+    delivered_conflict: 0,
+    courier_unmapped: 0,
+    cn_on_two_couriers: 0,
+    order_cn_mismatch: 0,
+    batch_missing: 0,
+    cn_missing: 0,
+    date_invalid: 0,
+    changed_since_last_import: 0,
+    repeat_unmatched_scan: 0,
+    courier_mismatch: 0,
+  };
+}
+
+export function isReturnImportReport(value: unknown): value is ReturnImportReport {
+  if (!value || typeof value !== "object") return false;
+  const report = value as Partial<ReturnImportReport>;
+  return report.area === "returns" && Array.isArray(report.reviewRows) && report.outcomes !== undefined;
+}

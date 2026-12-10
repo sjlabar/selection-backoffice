@@ -18,7 +18,9 @@
     "db:purge-example": "tsx scripts/purge-example.ts",
     "import:skus": "tsx scripts/import-skus.ts",
     "import:orders": "tsx scripts/import-orders.ts",
-    "import:manual-orders": "tsx scripts/import-manual-orders.ts"
+    "import:manual-orders": "tsx scripts/import-manual-orders.ts",
+    "import:shipments": "tsx scripts/import-shipments.ts",
+    "import:returns": "tsx scripts/import-returns.ts"
   },
   "dependencies": {
     "next": "^16.5.1",
