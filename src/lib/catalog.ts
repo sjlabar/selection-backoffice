@@ -40,6 +40,12 @@ export type HomeCounts = {
   courier_not_received: number;
   not_found_open: number;
   open_import_reviews: number;
+  unmatched_settlements: number;
+  delivered_not_paid: number;
+  paid_not_delivered: number;
+  cod_mismatch: number;
+  bank_difference: number;
+  remitted_bank_open: number;
 };
 
 export function listSkus(): Promise<SkuListRow[]> {
@@ -89,7 +95,13 @@ export async function homeCounts(): Promise<HomeCounts> {
       (SELECT count(*)::int FROM shopify_inventory_sync WHERE status = 'failed') AS sync_failed,
       (SELECT count(*)::int FROM returns_courier_returned_not_received) AS courier_not_received,
       (SELECT count(*)::int FROM returns_not_found_open) AS not_found_open,
-      (SELECT count(*)::int FROM import_review_items WHERE status = 'open') AS open_import_reviews
+      (SELECT count(*)::int FROM import_review_items WHERE status = 'open') AS open_import_reviews,
+      (SELECT count(*)::int FROM settlement_unmatched_queue WHERE status = 'unmatched') AS unmatched_settlements,
+      (SELECT count(*)::int FROM settlements_delivered_not_paid) AS delivered_not_paid,
+      (SELECT count(*)::int FROM settlements_paid_not_delivered) AS paid_not_delivered,
+      (SELECT count(*)::int FROM settlement_cod_mismatch) AS cod_mismatch,
+      (SELECT count(*)::int FROM settlement_bank_difference WHERE bank_check = 'bank_difference_flagged') AS bank_difference,
+      (SELECT count(*)::int FROM orders_remitted_bank_not_matched) AS remitted_bank_open
   `);
   return (
     rows[0] ?? {
@@ -106,6 +118,12 @@ export async function homeCounts(): Promise<HomeCounts> {
       courier_not_received: 0,
       not_found_open: 0,
       open_import_reviews: 0,
+      unmatched_settlements: 0,
+      delivered_not_paid: 0,
+      paid_not_delivered: 0,
+      cod_mismatch: 0,
+      bank_difference: 0,
+      remitted_bank_open: 0,
     }
   );
 }

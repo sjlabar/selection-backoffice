@@ -70,6 +70,7 @@ function queues(patch: Partial<{
     importReviewOpen: 0,
     adjustmentsPending: 0,
     shopifySyncEnabled: false,
+    unmatchedSettlements: 0,
     ...patch,
   };
 }
@@ -84,6 +85,7 @@ function software() {
     receipts: 0,
     notFound: 0,
     stock: [] as { skuCode: string; location: string; qty: number }[],
+    settlements: {} as Record<string, { statements: number; lines: number; netPaisa: number; codPaisa: number }>,
   };
 }
 
@@ -110,7 +112,7 @@ function reviews() {
   };
 }
 
-const ALL_SLOTS = ["orders", "manual", "shipments", "shipments_manual", "returns", "opening_stock"] as const;
+const ALL_SLOTS = ["orders", "manual", "shipments", "shipments_manual", "returns", "opening_stock", "courier_payments"] as const;
 
 function reconcile(input: {
   orders?: { runId: string; dryRun: boolean; summary: OrderSourceSummary }[];
@@ -128,6 +130,7 @@ function reconcile(input: {
       shipments: input.shipments ?? [],
       returns: input.returns ?? null,
       opening: input.opening ?? null,
+      payments: null,
       filled: new Set(input.filled ?? ALL_SLOTS),
       runs: [],
       example: false,
@@ -448,7 +451,7 @@ describe("cutover reconcile", () => {
   it("does not compare an area that has no finished import", () => {
     const result = reconcile({ filled: [], queue: queues() });
     assert.equal(result.lines.length, 0);
-    assert.equal(result.blocking.filter((item) => item.id.startsWith("missing:")).length, 6);
+    assert.equal(result.blocking.filter((item) => item.id.startsWith("missing:")).length, 7);
   });
 });
 

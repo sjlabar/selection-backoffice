@@ -29,6 +29,7 @@ async function main(): Promise<void> {
       shipments: number;
       loadsheets: number;
       movements: number;
+      settlements: number;
     }>(`
       SELECT
         (SELECT count(*)::int FROM products WHERE notes LIKE 'EXAMPLE:%') AS products,
@@ -49,11 +50,12 @@ async function main(): Promise<void> {
           FROM stock_movements AS m
           JOIN skus AS s ON s.id = m.sku_id
           WHERE s.notes LIKE 'EXAMPLE:%'
-        ) AS movements
+        ) AS movements,
+        (SELECT count(*)::int FROM courier_settlements WHERE notes LIKE 'EXAMPLE:%') AS settlements
     `);
     const row = counts.rows[0];
     console.log(
-      `example data ready: ${row?.products ?? 0} products, ${row?.skus ?? 0} SKUs, ${row?.reviews ?? 0} review rows, ${row?.orders ?? 0} orders, ${row?.customers ?? 0} customers, ${row?.shipments ?? 0} shipments, ${row?.loadsheets ?? 0} loadsheets, ${row?.movements ?? 0} stock movements`,
+      `example data ready: ${row?.products ?? 0} products, ${row?.skus ?? 0} SKUs, ${row?.reviews ?? 0} review rows, ${row?.orders ?? 0} orders, ${row?.customers ?? 0} customers, ${row?.shipments ?? 0} shipments, ${row?.loadsheets ?? 0} loadsheets, ${row?.movements ?? 0} stock movements, ${row?.settlements ?? 0} courier statements`,
     );
   } finally {
     await client.end();

@@ -4,6 +4,7 @@ export function areaLabel(area: string): string {
   if (area === "shipments") return "Shipments";
   if (area === "returns") return "Returns";
   if (area === "opening_stock") return "Opening stock";
+  if (area === "courier_payments") return "Courier payments";
   return area.replaceAll("_", " ");
 }
 
@@ -147,6 +148,20 @@ export function issueLabel(code: string): string {
       return "Unknown location";
     case "count_already_approved":
       return "Count already approved";
+    case "duplicate_cod_paid":
+      return "COD already paid";
+    case "duplicate_line_in_file":
+      return "Duplicate line in the file";
+    case "cod_mismatch":
+      return "COD differs from the shipment";
+    case "unmatched_cn":
+      return "CN not on a shipment";
+    case "ambiguous_cn":
+      return "CN matches more than one shipment";
+    case "cn_pending_prepaid":
+      return "Prepaid CN still pending";
+    case "reverse_pickup":
+      return "Order ref is another CN";
     default:
       return code;
   }

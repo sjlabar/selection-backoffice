@@ -3,6 +3,7 @@ import { after, afterEach, before, describe, it } from "node:test";
 import { Client } from "pg";
 import { loadLocalEnv } from "../scripts/load-env";
 import { normalizeCn } from "../src/lib/cn";
+import { normalizeSettlementCn } from "../src/lib/settlement-sheet";
 import { normalizePkPhone } from "../src/lib/phone";
 import { normalizeSkuText } from "../src/lib/sku";
 
@@ -61,7 +62,9 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
       [
         "app_settings",
         "audit_log",
+        "bank_receipts",
         "courier_accounts",
+        "courier_settlements",
         "couriers",
         "customers",
         "import_review_items",
@@ -81,6 +84,11 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
         "role_permissions",
         "roles",
         "schema_migrations",
+        "settlement_adjustments",
+        "settlement_bank_links",
+        "settlement_import_files",
+        "settlement_lines",
+        "settlement_unmatched_queue",
         "shipment_cn_review",
         "shipment_orders",
         "shipments",
@@ -184,6 +192,17 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
         [sample],
       );
       assert.equal(result.rows[0]?.norm, normalizeSkuText(sample), sample);
+    }
+  });
+
+  it("normalises a settlement CN the same way as the app", async () => {
+    const samples = ["  '564152690000061.0 ", "mx7590000002", "17304590000009", "  ", ".0"];
+    for (const sample of samples) {
+      const result = await client.query<{ norm: string | null }>(
+        "SELECT normalize_settlement_cn($1) AS norm",
+        [sample],
+      );
+      assert.equal(result.rows[0]?.norm ?? null, normalizeSettlementCn(sample), sample);
     }
   });
 

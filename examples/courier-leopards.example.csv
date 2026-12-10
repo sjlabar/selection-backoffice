@@ -1,0 +1,4 @@
+Section,CN,Order Ref,Status,COD Amount,WHT IT 2%,WHT ST 2%,Net Charges,Fuel,GST,Total,Reason
+cod,MX7590000002,#9008,DELIVERED,4700,94,94,0,0,0,4512,
+billed,MX7590000002,#9008,DELIVERED,0,0,0,180,20,36,236,
+adjustment,MX7590000002,#9008,RETURNED,0,0,0,0,0,0,150,Return to origin
