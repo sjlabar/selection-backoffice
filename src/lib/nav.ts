@@ -116,6 +116,7 @@ export const HOME_GROUPS: readonly HomeGroup[] = [
     title: "Import",
     tiles: [
       { label: "Open review items", href: "/import", live: "openImportReviews" },
+      { label: "Cutover reconcile", href: "/import/reconcile" },
       { label: "Last import run", href: "/import" },
     ],
   },

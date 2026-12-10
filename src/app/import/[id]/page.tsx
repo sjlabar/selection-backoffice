@@ -339,7 +339,7 @@ export default async function ImportRunPage({ params }: { params: Promise<{ id: 
       ) : null}
 
       {openingReport ? null : (
-      <section>
+      <section id="reviews">
         <div className="section-head">
           <h2>Review rows</h2>
           <p className="muted">{reviewCount > 0 || skuReport || orderReport || shipmentReport || returnReport ? `${reviewCount} listed` : "No report"}</p>

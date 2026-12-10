@@ -99,7 +99,7 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
     );
   });
 
-  it("seeds the five placeholder roles and the two confirmed permissions", async () => {
+  it("seeds the five placeholder roles and the confirmed permissions", async () => {
     const roles = await client.query<{ code: string }>(
       "SELECT code FROM roles ORDER BY sort_order",
     );
@@ -133,6 +133,18 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
     assert.deepEqual(
       approvers.rows.map((row) => row.code),
       (setting.rows[0]?.value ?? "").split(",").sort(),
+    );
+
+    const cutover = await client.query<{ code: string }>(`
+      SELECT r.code
+      FROM roles AS r
+      JOIN role_permissions AS rp ON rp.role_id = r.id
+      WHERE rp.permission_code = 'view_cutover'
+      ORDER BY r.code
+    `);
+    assert.deepEqual(
+      cutover.rows.map((row) => row.code),
+      ["manager", "owner"],
     );
 
     await client.query(

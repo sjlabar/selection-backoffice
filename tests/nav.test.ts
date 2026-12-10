@@ -59,6 +59,7 @@ describe("navigation", () => {
       "Typed SKU cost awaiting approval",
       "Wastage HIGH",
       "Open review items",
+      "Cutover reconcile",
       "Last import run",
     ]);
   });

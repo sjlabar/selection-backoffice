@@ -174,6 +174,8 @@ The returns importer reads a Returns Scan export, after shipments exist. A CN th
 
 Opening stock is the physical-count import above. It runs after SKUs exist. Courier payments, parties, expenses, and production are not imported yet.
 
+Each of those imports records a source summary on the run: orders by status, sale and COD, shipments per courier, return scans, receipts and not-found, and the physical count per SKU. The cutover screen (`/import/reconcile`) compares that summary with the live database. A difference with no review row is highlighted. Open opening-stock review rows are listed as blocking Shopify stock sync. Other open queues are listed and can stay open. The screen is read-only: the Manager and the Owner can view it, and it does not turn the Shopify switch on. Export is a CSV from the same page.
+
 ## ROADMAP
 
 Phase 1, in the order agreed in the Phase 0 summary:
@@ -183,6 +185,6 @@ Phase 1, in the order agreed in the Phase 0 summary:
 3. Dispatch and CN: booking, loadsheet, handover, which sets Dispatched.
 4. Stock: movements, opening balance, adjustments, and the Shopify stock outbox. The push stays off until opening stock is clean.
 5. Returns scan and the not-found queue.
-6. Import runs for the one-time history load, then cutover. The run framework, the SKU master, orders, shipments, returns, and the opening-stock count are in place. What remains in Phase 1 is the cutover reconcile screen (source counts and totals against the software, with every difference explained by a review row). Courier payments, parties, expenses, and production follow later, in the order in the cleanup plan. They are not part of this import step.
+6. Import runs for the one-time history load, then cutover. The run framework, the SKU master, orders, shipments, returns, the opening-stock count, and the cutover reconcile screen are in place. Courier payments, parties, expenses, and production follow later, in the order in the cleanup plan.
 
 Courier payments, expenses, parties, and production are later phases. They are in the nav so the map of the app is visible. Their settings defaults are already seeded.
