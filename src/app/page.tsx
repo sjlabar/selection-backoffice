@@ -1,7 +1,35 @@
 import Link from "next/link";
 import { homeCounts, listRoles, type HomeCounts } from "@/lib/catalog";
 import { safeDbError } from "@/lib/db";
-import { HOME_GROUPS } from "@/lib/nav";
+import { HOME_GROUPS, type HomeTile } from "@/lib/nav";
+
+function liveCount(tile: HomeTile, counts: HomeCounts | null): number | null {
+  if (!counts || !tile.live) return null;
+  switch (tile.live) {
+    case "openReviews":
+      return counts.open_reviews;
+    case "bookedWaiting":
+      return counts.booked_waiting;
+    case "cnPending":
+      return counts.cn_pending;
+    case "openingReview":
+      return counts.opening_review;
+    case "negativeStock":
+      return counts.negative_or_zero;
+    case "adjustmentsPending":
+      return counts.adjustments_pending;
+    case "syncFailed":
+      return counts.sync_failed;
+    case "courierNotReceived":
+      return counts.courier_not_received;
+    case "notFoundOpen":
+      return counts.not_found_open;
+    case "openImportReviews":
+      return counts.open_import_reviews;
+    default:
+      return null;
+  }
+}
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -39,26 +67,7 @@ export default async function HomePage() {
             <h2>{group.title}</h2>
             <ul className="tile-list">
               {group.tiles.map((tile) => {
-                const live =
-                  tile.live === "openReviews" && counts
-                    ? counts.open_reviews
-                    : tile.live === "bookedWaiting" && counts
-                      ? counts.booked_waiting
-                      : tile.live === "cnPending" && counts
-                        ? counts.cn_pending
-                        : tile.live === "openingReview" && counts
-                          ? counts.opening_review
-                          : tile.live === "negativeStock" && counts
-                            ? counts.negative_or_zero
-                            : tile.live === "adjustmentsPending" && counts
-                              ? counts.adjustments_pending
-                              : tile.live === "syncFailed" && counts
-                                ? counts.sync_failed
-                                : tile.live === "courierNotReceived" && counts
-                                  ? counts.courier_not_received
-                                  : tile.live === "notFoundOpen" && counts
-                                    ? counts.not_found_open
-                                    : null;
+                const live = liveCount(tile, counts);
                 return (
                   <li key={tile.label}>
                     <Link href={tile.href}>{tile.label}</Link>

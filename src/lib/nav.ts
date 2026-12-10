@@ -6,7 +6,7 @@ export type NavItem = {
 };
 
 // Top-level screens from the Phase 0 wireframes (11).
-// Products, Orders, Dispatch, Stock, and Returns are working. The rest are placeholders.
+// Products, Orders, Dispatch, Stock, Returns, and Import are working. The rest are placeholders.
 export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/", label: "Home", ready: true, screen: "Home / queues" },
   { href: "/orders", label: "Orders", ready: true, screen: "Order list and detail" },
@@ -19,7 +19,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/expenses", label: "Expenses", ready: false, screen: "Expenses" },
   { href: "/parties", label: "Parties", ready: false, screen: "Party bills and ledger" },
   { href: "/production", label: "Production", ready: false, screen: "Production lots" },
-  { href: "/import", label: "Import", ready: false, screen: "Import runs" },
+  { href: "/import", label: "Import", ready: true, screen: "Import runs" },
 ];
 
 export type HomeTile = {
@@ -34,7 +34,8 @@ export type HomeTile = {
     | "adjustmentsPending"
     | "syncFailed"
     | "courierNotReceived"
-    | "notFoundOpen";
+    | "notFoundOpen"
+    | "openImportReviews";
 };
 
 export type HomeGroup = {
@@ -114,7 +115,7 @@ export const HOME_GROUPS: readonly HomeGroup[] = [
   {
     title: "Import",
     tiles: [
-      { label: "Open review items", href: "/import" },
+      { label: "Open review items", href: "/import", live: "openImportReviews" },
       { label: "Last import run", href: "/import" },
     ],
   },

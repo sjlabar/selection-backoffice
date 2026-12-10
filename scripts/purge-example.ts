@@ -14,6 +14,42 @@ async function main(): Promise<void> {
   try {
     await client.query("BEGIN");
     try {
+      const importLinks = await client.query(`
+        DELETE FROM import_row_links
+        WHERE source_name LIKE 'EXAMPLE:%'
+           OR import_run_id IN (SELECT id FROM import_runs WHERE source_name LIKE 'EXAMPLE:%')
+           OR (target_table = 'skus' AND target_id IN (SELECT id FROM skus WHERE notes LIKE 'EXAMPLE:%'))
+           OR (target_table = 'products' AND target_id IN (SELECT id FROM products WHERE notes LIKE 'EXAMPLE:%'))
+           OR (
+             target_table = 'sku_cost_history'
+             AND target_id IN (
+               SELECT id FROM sku_cost_history
+               WHERE note LIKE 'EXAMPLE:%'
+                  OR sku_id IN (SELECT id FROM skus WHERE notes LIKE 'EXAMPLE:%')
+             )
+           )
+           OR (
+             target_table = 'sku_review_queue'
+             AND target_id IN (SELECT id FROM sku_review_queue WHERE raw_text LIKE 'EXAMPLE:%')
+           )
+           OR (
+             target_table = 'import_review_items'
+             AND target_id IN (
+               SELECT id FROM import_review_items
+               WHERE source_name LIKE 'EXAMPLE:%' OR coalesce(detail, '') LIKE 'EXAMPLE:%'
+             )
+           )
+      `);
+      const importReviews = await client.query(`
+        DELETE FROM import_review_items
+        WHERE source_name LIKE 'EXAMPLE:%'
+           OR coalesce(detail, '') LIKE 'EXAMPLE:%'
+           OR import_run_id IN (SELECT id FROM import_runs WHERE source_name LIKE 'EXAMPLE:%')
+      `);
+      const importRuns = await client.query(
+        `DELETE FROM import_runs WHERE source_name LIKE 'EXAMPLE:%'`,
+      );
+
       await client.query(`
         DELETE FROM shopify_inventory_sync
         WHERE sku_id IN (SELECT id FROM skus WHERE notes LIKE 'EXAMPLE:%')
@@ -196,7 +232,7 @@ async function main(): Promise<void> {
       const products = await client.query(`DELETE FROM products WHERE notes LIKE 'EXAMPLE:%'`);
       await client.query("COMMIT");
       console.log(
-        `removed example rows: ${orders.rowCount ?? 0} orders, ${lines.rowCount ?? 0} lines, ${history.rowCount ?? 0} status rows, ${customers.rowCount ?? 0} customers, ${shipments.rowCount ?? 0} shipments, ${shipmentOrders.rowCount ?? 0} shipment links, ${loadsheets.rowCount ?? 0} loadsheets, ${cnReview.rowCount ?? 0} CN review rows, ${returnReceipts.rowCount ?? 0} return receipts, ${returnLines.rowCount ?? 0} return lines, ${returnScans.rowCount ?? 0} return scans, ${notFound.rowCount ?? 0} not-found rows, ${returnBatches.rowCount ?? 0} return batches, ${movements.rowCount ?? 0} stock movements, ${openingReview.rowCount ?? 0} opening-review rows, ${products.rowCount ?? 0} products, ${skus.rowCount ?? 0} SKUs, ${costs.rowCount ?? 0} cost rows, ${aliases.rowCount ?? 0} aliases, ${reviews.rowCount ?? 0} review rows`,
+        `removed example rows: ${orders.rowCount ?? 0} orders, ${lines.rowCount ?? 0} lines, ${history.rowCount ?? 0} status rows, ${customers.rowCount ?? 0} customers, ${shipments.rowCount ?? 0} shipments, ${shipmentOrders.rowCount ?? 0} shipment links, ${loadsheets.rowCount ?? 0} loadsheets, ${cnReview.rowCount ?? 0} CN review rows, ${returnReceipts.rowCount ?? 0} return receipts, ${returnLines.rowCount ?? 0} return lines, ${returnScans.rowCount ?? 0} return scans, ${notFound.rowCount ?? 0} not-found rows, ${returnBatches.rowCount ?? 0} return batches, ${movements.rowCount ?? 0} stock movements, ${openingReview.rowCount ?? 0} opening-review rows, ${importRuns.rowCount ?? 0} import runs, ${importReviews.rowCount ?? 0} import review rows, ${importLinks.rowCount ?? 0} import links, ${products.rowCount ?? 0} products, ${skus.rowCount ?? 0} SKUs, ${costs.rowCount ?? 0} cost rows, ${aliases.rowCount ?? 0} aliases, ${reviews.rowCount ?? 0} review rows`,
       );
     } catch (error) {
       await client.query("ROLLBACK");
