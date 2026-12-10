@@ -328,14 +328,16 @@ describe("opening stock import", { skip: databaseUrl ? false : "DATABASE_URL is 
         'EXAMPLE: not-a-code',
         'EXAMPLE: nope'
       )
-      ORDER BY raw_text
     `);
-    assert.deepEqual(queued.rows, [
-      { raw_text: "EXAMPLE: SEL-1020D-1", reason: "bad_format" },
-      { raw_text: "EXAMPLE: SEL-1032B", reason: "bad_format" },
-      { raw_text: "EXAMPLE: nope", reason: "bad_format" },
-      { raw_text: "EXAMPLE: not-a-code", reason: "bad_format" },
-    ]);
+    assert.deepEqual(
+      queued.rows.sort((a, b) => (a.raw_text < b.raw_text ? -1 : a.raw_text > b.raw_text ? 1 : 0)),
+      [
+        { raw_text: "EXAMPLE: SEL-1020D-1", reason: "bad_format" },
+        { raw_text: "EXAMPLE: SEL-1032B", reason: "bad_format" },
+        { raw_text: "EXAMPLE: nope", reason: "bad_format" },
+        { raw_text: "EXAMPLE: not-a-code", reason: "bad_format" },
+      ],
+    );
 
     const second = await runOpeningStockImport(client, {
       filePath: EXAMPLE_CSV,
