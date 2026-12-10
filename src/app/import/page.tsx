@@ -35,9 +35,9 @@ export default async function ImportPage() {
           <h1>Import runs</h1>
           <p className="lede">
             One local CSV or XLSX export at a time. Dry run is the default and writes this report
-            only. Apply writes products and SKUs. The same source key with the same content stays
-            unchanged. A changed row waits here for a person. Quantity stays in the report for the
-            later opening-stock import, so this step writes no stock movement.
+            only. Apply writes products and SKUs, or customers, orders, and lines. The same source
+            key with the same content stays unchanged. A changed row waits here for a person.
+            History imports write no stock movement. Courier and CN wait for the shipments import.
           </p>
         </div>
         <p className="muted">{runs.length} runs</p>
@@ -48,7 +48,7 @@ export default async function ImportPage() {
       {exampleCount > 0 ? (
         <p className="banner">
           <strong>Example data.</strong> {exampleCount} of these runs used an EXAMPLE file. They are
-          not the stock sheet. Remove them with <code>pnpm db:purge-example</code>.
+          not the stock sheet or the order sheet. Remove them with <code>pnpm db:purge-example</code>.
         </p>
       ) : null}
 
@@ -59,6 +59,12 @@ export default async function ImportPage() {
         </p>
         <p className="muted">
           Apply: <code>pnpm import:skus -- --file examples/sku-master.example.csv --apply</code>
+        </p>
+        <p className="muted">
+          Orders, then manual orders:{" "}
+          <code>pnpm import:orders -- --file examples/orders.example.csv</code>
+          {" · "}
+          <code>pnpm import:manual-orders -- --file examples/manual-orders.example.csv</code>
         </p>
         <p className="muted">
           The file stays on this machine. The command does not open Google Sheets, Shopify, or a
@@ -87,7 +93,7 @@ export default async function ImportPage() {
           <tbody>
             {runs.length === 0 ? (
               <tr>
-                <td colSpan={12}>No import runs yet. A dry run of the example SKU file is the command above.</td>
+                <td colSpan={12}>No import runs yet. A dry run of an example file is one of the commands above.</td>
               </tr>
             ) : (
               runs.map((run) => (

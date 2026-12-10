@@ -1,5 +1,6 @@
 export function areaLabel(area: string): string {
   if (area === "skus_products") return "SKUs / products";
+  if (area === "orders") return "Orders";
   return area.replaceAll("_", " ");
 }
 
@@ -41,6 +42,46 @@ export function issueLabel(code: string): string {
       return "Blank or SKU missing";
     case "bad_format":
       return "Bad SKU format";
+    case "order_no_missing":
+      return "Order number missing";
+    case "duplicate_order_in_file":
+      return "Duplicate in the file";
+    case "duplicate_order_row":
+      return "Same parcel on another row";
+    case "order_already_exists":
+      return "Order already exists";
+    case "phone_not_normalisable":
+      return "Phone not a mobile";
+    case "status_unmapped":
+      return "Status not mapped";
+    case "status_booked_or_pending":
+      return "Booked or Pending";
+    case "amount_invalid":
+      return "Amount invalid";
+    case "qty_invalid":
+      return "Qty invalid";
+    case "qty_sku_mismatch":
+      return "Qty does not match SKUs";
+    case "date_invalid":
+      return "Date invalid";
+    case "channel_unknown":
+      return "Source unknown";
+    case "payment_mode_unknown":
+      return "Payment mode unknown";
+    case "payment_status_unmapped":
+      return "Payment status not mapped";
+    case "shopify_id_invalid":
+      return "Shopify order id invalid";
+    case "sku_blank_or_missing":
+      return "Blank or SKU missing";
+    case "sku_bad_format":
+      return "Bad SKU format";
+    case "sku_not_in_master":
+      return "SKU not in the master";
+    case "cod_sheet_differs":
+      return "Sheet COD differs";
+    case "advance_on_cod":
+      return "Advance on a COD order";
     default:
       return code;
   }

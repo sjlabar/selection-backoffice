@@ -25,9 +25,11 @@ A SKU import reads a local export. Dry run is the default:
 ```bash
 pnpm import:skus -- --file examples/sku-master.example.csv
 pnpm import:skus -- --file examples/sku-master.example.csv --apply
+pnpm import:orders -- --file examples/orders.example.csv
+pnpm import:manual-orders -- --file examples/manual-orders.example.csv
 ```
 
-`--apply` writes products, SKUs, and cost history. It does not post stock movements. The example file is synthetic (`EXAMPLE:` rows, codes in the `SEL-910x` / `S10-9101` range). Remove those rows with `pnpm db:purge-example` before a real import.
+`--apply` writes the rows. A dry run does not. The SKU import does not post stock movements. The orders import writes customers, orders, and lines, and does not create shipments or stock movements. The example files are synthetic (`EXAMPLE:` rows). Remove them with `pnpm db:purge-example` before a real import.
 
 `pnpm db:seed` inserts a few SKUs in the `SEL-900x` / `S10-9001` range, a few orders numbered `#9001`, `#9002`, and `M-9001` onward, example shipments on loadsheets `LS-EX-9001` and `LS-EX-9002`, and one example not-found scan in batch `R-EX-9001`. `#9002` is marked returned by the courier and is not received in the warehouse. Every example row is marked `EXAMPLE:` or uses an `LS-EX-` / `R-EX-` number. They are not the stock sheet or the order sheet. Remove them before a real import:
 
@@ -153,7 +155,11 @@ Each sheet row is imported, imported with a flag, or sent to review. A second ru
 
 The SKU importer reads a stock-sheet export (`SKU`, `Quantity`, `Cost Price`). A valid code becomes a product and a SKU. `S##-` codes are stored with `is_legacy_code`. Cost Price becomes `sku_cost_history` with source `import_stock_sheet`. A blank or invalid cost still imports the SKU and opens a review row. A product that has both a single-colour SKU and numbered colours is imported and flagged. Blank text, "SKU missing", and text that is not a SKU code go to `sku_review_queue` (`stock_sheet`). They do not create a SKU. Quantity is reported and not posted. Opening stock is a later import.
 
-Orders, shipments, returns, courier payments, parties, expenses, production, and opening stock are not imported yet.
+The orders importer reads an `Orders` export, then a `Manual Orders` export. Customers are matched with `normalize_pk_phone`. Order Stage (or Manual Orders Status) goes through `map_sheet_order_status`, and Payment Received through `map_sheet_payment_status`. Status is written only by inserting `order_status_history` with `change_source = import`. Comma-separated SKUs become one line each. A SKU is resolved through `skus` and `sku_aliases`. Text that does not match keeps `sku_text_raw`, leaves `sku_id` null, and opens `sku_review_queue`. No SKU is created. Booked and Pending on Manual Orders are stored as Confirmed and flagged.
+
+Shopify rows re-run by `shopify_order_id`, then by channel plus external ref, then by order number. Manual rows with a blank Order # get an `M-` number and re-run on `import_row_links` key `sheet_manual:r<row>`. The same cell hash is unchanged. A different hash is "changed since last import" and the stored order stays as it is. `is_old_business` is set only when the sheet has an old-business column that says so. It is not inferred from the date. Courier and CN are kept on the report and in the content hash. This import does not create shipments or stock movements.
+
+Shipments, returns, courier payments, parties, expenses, production, and opening stock are not imported yet.
 
 ## ROADMAP
 
@@ -164,6 +170,6 @@ Phase 1, in the order agreed in the Phase 0 summary:
 3. Dispatch and CN: booking, loadsheet, handover, which sets Dispatched.
 4. Stock: movements, opening balance, adjustments, and the Shopify stock outbox. The push stays off until opening stock is clean.
 5. Returns scan and the not-found queue.
-6. Import runs for the one-time history load, then cutover. Part A (this step) is the run framework and the SKU master importer. Next: orders import (Orders, then Manual Orders), including sheet-row links for manual orders. Shipments, returns, payments, parties, expenses, production, and opening stock follow the order in the cleanup plan. The returns import would load historical scan batches, receipts, and the not-found rows from a master-sheet export, without turning old courier-returned rows into receipts automatically.
+6. Import runs for the one-time history load, then cutover. The run framework, the SKU master importer, and the orders importer (Orders, then Manual Orders) are in place. Next: shipments and CN, including duplicate CNs across the two order tabs, then the returns import. The returns import would load historical scan batches, receipts, and the not-found rows from a master-sheet export, without turning old courier-returned rows into receipts automatically. Payments, parties, expenses, production, and opening stock follow the order in the cleanup plan.
 
 Courier payments, expenses, parties, and production are later phases. They are in the nav so the map of the app is visible. Their settings defaults are already seeded.

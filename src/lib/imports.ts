@@ -1,5 +1,4 @@
 import { query } from "@/lib/db";
-import type { SkuImportReport } from "@/lib/import-report";
 
 export type ImportRunListRow = {
   id: string;
@@ -22,7 +21,7 @@ export type ImportRunDetail = ImportRunListRow & {
   source_file_id: string | null;
   source_sha256: string;
   snapshot_taken_at: Date;
-  dry_run_report: SkuImportReport | null;
+  dry_run_report: unknown;
 };
 
 const LIST_COLUMNS = `

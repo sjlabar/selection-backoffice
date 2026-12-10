@@ -1,0 +1,17 @@
+Date,Source,Order #,Customer Name,Phone,City,Product,SKU,Qty,Sale Amount,Advance Received,COD Amount,Payment Mode,Payment Received,Shopify Status,Courier,CN/Tracking #,Status,Product Cost,Courier Charge,Profit,Notes,Month,Order Stage,Stage Source,Old Business,Shopify Order Id
+2026-11-02,Shopify,#9101,Ayesha Example,0300-9101001,Lahore,EXAMPLE suit,SEL-9001A,1,4500,0,4500,COD,Pending,Fulfilled,M&P,EXCN9101,In Transit,1650,200,,EXAMPLE: house 12,Nov,Delivered,sheet,no,9101001
+2026-11-03,Shopify,#9102,Hassan Example,03009101002,Karachi,EXAMPLE two,"SEL-9002B-1, SEL-9002B-2","1, 1",6400,0,6400,COD,Pending,Fulfilled,Leopards,EXCN9102,Dispatched,"1750, 1800",250,,EXAMPLE: flat 4,Nov,Dispatched,sheet,no,
+2026-11-04,Shopify,#9103,Sana Example,+92 309 1010003,Rawalpindi,EXAMPLE alias,sel 9001 a,1,2800,0,2800,COD,Paid,Unfulfilled,PostEx,EXCN9103,Confirmed,1650,,,EXAMPLE: street,Nov,Confirmed,sheet,,
+2026-11-05,Shopify,#9104,Unmatched Example,03009101004,Multan,EXAMPLE missing,SEL-1001A-2,1,3000,0,3000,COD,Pending,Unfulfilled,TCS,EXCN9104,Placed,,,,EXAMPLE: unmatched sku,Nov,Placed,sheet,no,
+2026-11-06,Shopify,#9105,Blank Sku Example,03009101005,Faisalabad,EXAMPLE blank,SKU missing,1,1500,0,1500,COD,Pending,,M&P,EXCN9105,Placed,,,,EXAMPLE: sku missing,Nov,Placed,sheet,no,
+2026-11-07,Shopify,#9106,Bad Phone,12345,Lahore,EXAMPLE,SEL-9001A,1,1000,0,1000,COD,Pending,,M&P,EXCN9106,Placed,,,,EXAMPLE: bad phone,Nov,Placed,sheet,no,
+2026-11-08,Shopify,,No Number,03009101016,Lahore,EXAMPLE,SEL-9001A,1,1000,0,1000,COD,Pending,,M&P,EXCN9108,Placed,,,,EXAMPLE: no order number,Nov,Placed,sheet,no,
+2026-11-09,Shopify,#9101,Duplicate,03009101009,Lahore,EXAMPLE,SEL-9001A,1,1000,0,1000,COD,Pending,,M&P,EXCN9109,Placed,,,,EXAMPLE: duplicate order no,Nov,Delivered,sheet,no,
+2026-11-01,Shopify,#9107,Old Flag,03009101007,Multan,EXAMPLE old,SEL-9001A,1,3100,0,0,Bank prepaid,Paid,Fulfilled,M&P,EXCN9107,Delivered,1650,,,EXAMPLE: flagged old business,Nov,Delivered,archive,yes,
+2026-08-01,Shopify,#9108,Date Only,03009101008,Faisalabad,EXAMPLE date,SEL-9001A,1,2200,0,0,Bank prepaid,Pending,Fulfilled,TCS,EXCN9110,Delivered,1650,,,EXAMPLE: before 19 Aug without the flag,Aug,Remitted,sheet,no,
+2026-11-10,Shopify,#9109,Cancel Pending,03009101010,Lahore,EXAMPLE,SEL-9001A,1,4500,0,4500,COD,Pending,Unfulfilled,M&P,EXCN9111,Dispatched,,,,EXAMPLE: cancel tag,Nov,Cancel Pending (tag),tag,no,
+2026-11-11,Shopify,#9110,Bad Amount,03009101011,Lahore,EXAMPLE,SEL-9001A,1,-5,0,0,COD,Pending,,M&P,EXCN9113,Placed,,,,EXAMPLE: negative sale,Nov,Placed,sheet,no,
+2026-11-12,Shopify,#9111,Same Parcel,03009101012,Lahore,EXAMPLE,SEL-9001A,1,1000,0,1000,COD,Pending,,M&P,EXCN9101,Placed,,,,EXAMPLE: same cn as 9101,Nov,Placed,sheet,no,
+2026-11-13,Shopify,#9112,Courier Returned,03009101013,Lahore,EXAMPLE,SEL-9001A,1,1000,0,1000,COD,Pending,,PostEx,EXCN9112,Returned (courier),,,,EXAMPLE: courier says returned,Nov,Returned (courier),courier,no,
+2026-11-14,Shopify,#9113,Bad Status,03009101014,Lahore,EXAMPLE,SEL-9001A,1,1000,0,1000,COD,Pending,,M&P,EXCN9114,Mystery,,,,EXAMPLE: bad status,Nov,Mystery,sheet,no,
+2026-11-15,Shopify,#9114,Cod Diff,03009101015,Lahore,EXAMPLE,SEL-9001A,1,4500,500,1000,COD,Pending,,M&P,EXCN9115,Delivered,,,,EXAMPLE: cod differs,Nov,Delivered,sheet,no,

@@ -1,0 +1,8 @@
+Date,Source,Order #,Customer Name,Phone,City,Product,SKU,Qty,Sale Amount,Advance Received,COD Amount,Payment Mode,Payment Received,Courier,CN/Tracking #,Status,Product Cost,Notes
+2026-11-12,WhatsApp,,Sana Manual,03009102001,Rawalpindi,EXAMPLE,SEL-9001A,1,2800,0,2800,COD,Pending,M&P,EXCN9201,Booked,1650,SKU missing | Msg: EXAMPLEMSG9201 | Address: EXAMPLE: House 9
+2026-11-13,Instagram,,Pending Sku,03009102002,Lahore,EXAMPLE,SKU missing,1,1500,0,1500,COD,Pending,Leopards,EXCN9202,Pending,,EXAMPLE: pending and sku missing
+2026-11-14,Facebook,,Bad Text,03009102003,Karachi,EXAMPLE,not-a-code,1,900,0,900,COD,Pending,TCS,EXCN9203,Delivered,,EXAMPLE: bad sku text
+2026-11-15,Reseller,M-9101,Named Manual,03009102004,Multan,EXAMPLE,SEL-9001A,1,4500,0,4500,COD,Pending,PostEx,EXCN9204,Confirmed,1650,EXAMPLE: explicit number
+2026-11-16,WhatsApp,,Same Cn,03009102005,Lahore,EXAMPLE,SEL-9001A,1,1000,0,1000,COD,Pending,M&P,EXCN9101,Confirmed,,EXAMPLE: duplicate parcel from orders
+2026-11-17,Manual,,Bad Phone,999,Lahore,EXAMPLE,SEL-9001A,1,1000,0,1000,COD,Pending,,,Confirmed,,EXAMPLE: bad phone
+2026-11-18,WhatsApp,,Dup Msg,03009102007,Lahore,EXAMPLE,SEL-9001A,1,1000,0,1000,COD,Pending,M&P,EXCN9207,Confirmed,,Msg: EXAMPLEMSG9201
