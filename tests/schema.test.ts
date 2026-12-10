@@ -89,6 +89,8 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
         "sku_cost_history",
         "sku_review_queue",
         "skus",
+        "stock_count_lines",
+        "stock_count_sessions",
         "stock_locations",
         "stock_movements",
         "stock_opening_review",
@@ -1634,6 +1636,19 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
     await client.query(
       `UPDATE skus SET shopify_inventory_item_id = 9105001 WHERE id = $1::bigint`,
       [skuId],
+    );
+    await expectDbError(
+      `UPDATE app_settings SET value = 'true' WHERE key = 'shopify_inventory_sync_enabled'`,
+      [],
+      /opening-stock review/,
+    );
+    await client.query(
+      `
+      UPDATE stock_opening_review
+      SET status = 'ignored', resolved_at = now(), resolved_by = $1::bigint
+      WHERE status = 'open'
+      `,
+      [actor],
     );
     await client.query(
       `UPDATE app_settings SET value = 'true' WHERE key = 'shopify_inventory_sync_enabled'`,

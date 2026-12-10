@@ -85,6 +85,7 @@ export type OpeningReviewRow = {
   sheet_qty_text: string | null;
   issue: string;
   note: string | null;
+  location_code: string | null;
 };
 
 export type SkuOption = {
@@ -295,14 +296,16 @@ export function listDecidedAdjustments(): Promise<DecidedAdjustment[]> {
 export function listOpeningReview(): Promise<OpeningReviewRow[]> {
   return query<OpeningReviewRow>(`
     SELECT
-      id::text,
-      sheet_sku_text,
-      sheet_qty_text,
-      issue::text,
-      note
-    FROM stock_opening_review
-    WHERE status = 'open'
-    ORDER BY sheet_sku_text, id
+      r.id::text,
+      r.sheet_sku_text,
+      r.sheet_qty_text,
+      r.issue::text,
+      r.note,
+      l.code AS location_code
+    FROM stock_opening_review AS r
+    LEFT JOIN stock_locations AS l ON l.id = r.location_id
+    WHERE r.status = 'open'
+    ORDER BY r.sheet_sku_text, r.id
   `);
 }
 

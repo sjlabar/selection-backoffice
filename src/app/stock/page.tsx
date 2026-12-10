@@ -61,6 +61,8 @@ export default async function StockPage({
           </p>
         </div>
         <p className="muted">
+          <Link href="/stock/counts">Opening count</Link>
+          {" · "}
           <Link href="/stock/adjustments">Adjustments</Link>
         </p>
       </header>
@@ -81,6 +83,9 @@ export default async function StockPage({
           {syncOn
             ? "The global switch is on. This app still does not call Shopify. Rows would only be queued."
             : "The global switch is off. Nothing is queued and nothing is sent. No Shopify credentials are stored."}{" "}
+          {review.length > 0
+            ? `${review.length} open opening-review ${review.length === 1 ? "row blocks" : "rows block"} turning it on.`
+            : "No opening-review rows are open. The switch stays off in this step."}{" "}
           Failed pushes: {failed}.
         </p>
       </section>
@@ -173,8 +178,9 @@ export default async function StockPage({
       <section className="panel" id="opening">
         <h2>Opening stock review</h2>
         <p className="muted">
-          Negative, blank, unmatched, and mixed sheet quantities wait here. They are not posted as
-          stock. Resolving them is the import step.
+          Negative, blank, zero, non-numeric, duplicate, unmatched, and not-counted lines wait here.
+          They are not posted as stock. Open rows block turning Shopify stock sync on. Counts are
+          entered on <Link href="/stock/counts">Opening count</Link>.
         </p>
         {review.length === 0 ? (
           <p className="muted">No open review rows.</p>
@@ -184,6 +190,7 @@ export default async function StockPage({
               <thead>
                 <tr>
                   <th>Sheet SKU</th>
+                  <th>Location</th>
                   <th>Sheet qty</th>
                   <th>Issue</th>
                   <th>Note</th>
@@ -195,6 +202,7 @@ export default async function StockPage({
                     <td>
                       <code>{row.sheet_sku_text}</code>
                     </td>
+                    <td>{row.location_code ?? "—"}</td>
                     <td>{row.sheet_qty_text === "" || row.sheet_qty_text === null ? "blank" : row.sheet_qty_text}</td>
                     <td>{row.issue.replaceAll("_", " ")}</td>
                     <td>{row.note ?? "—"}</td>

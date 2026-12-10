@@ -1,6 +1,6 @@
 # Selection.pk back office
 
-Internal app for Selection.pk, a fabric and suits shop. Money is PKR. Dates are shown in Asia/Karachi. This repository is Phase 1 step 6, part C: the app shell, users and roles, products and SKUs, orders, dispatch, stock movements, the warehouse returns scan, and history importers for SKUs, orders, shipments, and returns scans. CN entry on the dispatch screen is manual. The Shopify stock push is an outbox and stays off. The importer reads a local CSV or XLSX file. It does not talk to Shopify, courier APIs, or Google Sheets.
+Internal app for Selection.pk, a fabric and suits shop. Money is PKR. Dates are shown in Asia/Karachi. This repository is Phase 1: the app shell, users and roles, products and SKUs, orders, dispatch, stock movements, the warehouse returns scan, history importers for SKUs, orders, shipments, and returns scans, and opening stock from a physical count. CN entry on the dispatch screen is manual. The Shopify stock push is an outbox and stays off until opening-stock review rows are resolved. The importer reads a local CSV or XLSX file. It does not talk to Shopify, courier APIs, or Google Sheets.
 
 Hosting later is a normal Node server (`next start`) plus Postgres 17. The database uses only core Postgres, so it can move between hosts with a dump and restore.
 
@@ -18,7 +18,7 @@ pnpm db:seed
 pnpm dev
 ```
 
-Open http://localhost:3000. Products and Orders are read-only lists. Dispatch books a CN, builds a loadsheet, and hands it over. Returns scans a CN, records sellable and damaged pieces, and sets the order to Returned. Import lists runs and the review rows on a run. The other nav items are placeholders.
+Open http://localhost:3000. Products and Orders are read-only lists. Dispatch books a CN, builds a loadsheet, and hands it over. Returns scans a CN, records sellable and damaged pieces, and sets the order to Returned. Stock shows on hand and the opening-stock review. Opening count is a draft you submit, then a manager or the owner approves. Import lists runs and the review rows on a run. The other nav items are placeholders.
 
 A SKU import reads a local export. Dry run is the default:
 
@@ -30,9 +30,11 @@ pnpm import:manual-orders -- --file examples/manual-orders.example.csv
 pnpm import:shipments -- --file examples/orders.example.csv
 pnpm import:shipments -- --file examples/manual-orders.example.csv --kind manual
 pnpm import:returns -- --file examples/returns-scan.example.csv
+pnpm import:opening-stock -- --file examples/opening-stock.example.csv
+pnpm import:opening-stock -- --file examples/opening-stock.example.csv --apply
 ```
 
-`--apply` writes the rows. A dry run does not. The SKU import does not post stock movements. The orders import writes customers, orders, and lines, and does not create shipments or stock movements. Shipments and returns run after those orders are applied. They set historical statuses directly and post no stock. The example files are synthetic (`EXAMPLE:` rows). Remove them with `pnpm db:purge-example` before a real import.
+`--apply` writes the rows. A dry run does not. The SKU import does not post stock movements. The orders import writes customers, orders, and lines, and does not create shipments or stock movements. Shipments and returns run after those orders are applied. They set historical statuses directly and post no stock. Opening stock `--apply` saves a submitted count and still posts no stock. A manager or the owner approves the count on the Opening count screen, and that approval is what posts opening balances. The example files are synthetic (`EXAMPLE:` rows). Remove them with `pnpm db:purge-example` before a real import.
 
 `pnpm db:seed` inserts a few SKUs in the `SEL-900x` / `S10-9001` range, a few orders numbered `#9001`, `#9002`, and `M-9001` onward, example shipments on loadsheets `LS-EX-9001` and `LS-EX-9002`, and one example not-found scan in batch `R-EX-9001`. `#9002` is marked returned by the courier and is not received in the warehouse. Every example row is marked `EXAMPLE:` or uses an `LS-EX-` / `R-EX-` number. They are not the stock sheet or the order sheet. Remove them before a real import:
 
@@ -132,7 +134,7 @@ An adjustment is pending until a manager or the owner approves it. Pending and r
 
 `return_receipt` is posted by the warehouse scan. Sellable pieces use source key `return_line:<id>:sellable` into Warehouse. Damaged pieces use `return_line:<id>:damaged` into Damaged. `mark_courier_returned` does not post one.
 
-`shopify_inventory_sync` is an outbox. A trigger queues a SKU after a sellable movement or an open-demand change, and only when `app_settings.shopify_inventory_sync_enabled` is `true`. The seeded value is `false`, so example data queues nothing. This step does not call Shopify and does not store a token.
+`shopify_inventory_sync` is an outbox. A trigger queues a SKU after a sellable movement or an open-demand change, and only when `app_settings.shopify_inventory_sync_enabled` is `true`. The seeded value is `false`, so example data queues nothing. Open rows in `stock_opening_review` block turning that switch on. This step does not call Shopify and does not store a token.
 
 The stock screen lists on hand, open demand, and available, with search. A SKU page lists its movements. Adjustments are requested and approved on their own screen. Sign-in is not built: a request is the warehouse placeholder, and the decision is the manager or owner placeholder.
 
@@ -148,7 +150,11 @@ The returns screen is the scan, the receive form, the not-found queue, and the l
 
 Voiding a receipt is not built. Returned has no transition back, and a history edge cannot be inserted twice. Closing a batch, an unexpected SKU found in the parcel, and the return-charge link are not built. `settlement_line_id` has no foreign key until courier payments exist. Adding a CN does not pop a prompt inside booking; the open queue shows that the shipment exists now.
 
-Opening sheet rows that are negative, blank, unmatched, or mixed sit in `stock_opening_review`. The example seed includes two of those. It does not import the real stock sheet.
+Opening stock is a physical count at cutover, per SKU and location. History imports do not post it. A count session is draft, then submitted, then approved. The warehouse screen saves draft lines (SKU search, location, counted quantity). `pnpm import:opening-stock` reads a local count CSV or XLSX. Dry run is the default. `--apply` saves a submitted session and writes review rows. Neither path posts `stock_movements` before approval.
+
+Approval, by a manager or the owner, posts one `opening_balance` per SKU and location. The source key is `opening:count:<session id>`, so approving again does not post a second time. If that SKU and location already has movements, approval does not post another opening. It shows the difference (counted minus on hand) and parks a pending adjustment for the existing adjustment screen. A difference of zero posts nothing.
+
+Unknown SKU text, a negative, blank, zero, or non-number quantity, a duplicate SKU and location, an unknown location, and an active SKU with no line at a location in the count go to `stock_opening_review`. Nothing is dropped. No SKU is created from the count. The example seed includes two review rows and one draft count that is not approved. It does not import the real stock sheet.
 
 ## Import
 
@@ -166,7 +172,7 @@ The shipments importer reads the same Orders and Manual Orders exports, after th
 
 The returns importer reads a Returns Scan export, after shipments exist. A CN that matches one shipment creates a batch, a scan, and a receipt. The sheet has no condition, so the receipt lines are `condition_pending` and post no stock. A scan of a Delivered order is saved with `status_conflict` and does not change that status. A scan of a Dispatched order sets Returned through `order_status_history` with `change_source = import`. A CN that matches nothing opens `return_not_found_queue`. A short CN such as `646` is logged as invalid and queued as an incomplete scan. Scanning the same CN again does not open a second queue row or a second receipt. Courier-returned parcels that are not in the scan file are not given receipts. They stay on the not-received list. Re-run uses `sheet_returns:r<row>`.
 
-Courier payments, parties, expenses, production, and opening stock are not imported yet.
+Opening stock is the physical-count import above. It runs after SKUs exist. Courier payments, parties, expenses, and production are not imported yet.
 
 ## ROADMAP
 
@@ -177,6 +183,6 @@ Phase 1, in the order agreed in the Phase 0 summary:
 3. Dispatch and CN: booking, loadsheet, handover, which sets Dispatched.
 4. Stock: movements, opening balance, adjustments, and the Shopify stock outbox. The push stays off until opening stock is clean.
 5. Returns scan and the not-found queue.
-6. Import runs for the one-time history load, then cutover. The run framework, the SKU master, orders, shipments, and returns importers are in place. What remains in Phase 1 is opening stock from a physical count, then the cutover reconcile screen (source counts and totals against the software, with every difference explained by a review row). Courier payments, parties, expenses, and production follow later, in the order in the cleanup plan. They are not part of this import step.
+6. Import runs for the one-time history load, then cutover. The run framework, the SKU master, orders, shipments, returns, and the opening-stock count are in place. What remains in Phase 1 is the cutover reconcile screen (source counts and totals against the software, with every difference explained by a review row). Courier payments, parties, expenses, and production follow later, in the order in the cleanup plan. They are not part of this import step.
 
 Courier payments, expenses, parties, and production are later phases. They are in the nav so the map of the app is visible. Their settings defaults are already seeded.

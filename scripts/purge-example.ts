@@ -46,6 +46,23 @@ async function main(): Promise<void> {
            OR coalesce(detail, '') LIKE 'EXAMPLE:%'
            OR import_run_id IN (SELECT id FROM import_runs WHERE source_name LIKE 'EXAMPLE:%')
       `);
+      await client.query("ALTER TABLE stock_count_lines DISABLE TRIGGER stock_count_lines_guard");
+      await client.query("ALTER TABLE stock_count_sessions DISABLE TRIGGER stock_count_sessions_guard");
+      const countLines = await client.query(`
+        DELETE FROM stock_count_lines
+        WHERE session_id IN (
+          SELECT id FROM stock_count_sessions
+          WHERE source_name LIKE 'EXAMPLE:%' OR coalesce(notes, '') LIKE 'EXAMPLE:%'
+        )
+           OR coalesce(note, '') LIKE 'EXAMPLE:%'
+      `);
+      const countSessions = await client.query(`
+        DELETE FROM stock_count_sessions
+        WHERE source_name LIKE 'EXAMPLE:%' OR coalesce(notes, '') LIKE 'EXAMPLE:%'
+      `);
+      await client.query("ALTER TABLE stock_count_lines ENABLE TRIGGER stock_count_lines_guard");
+      await client.query("ALTER TABLE stock_count_sessions ENABLE TRIGGER stock_count_sessions_guard");
+
       const importRuns = await client.query(
         `DELETE FROM import_runs WHERE source_name LIKE 'EXAMPLE:%'`,
       );
@@ -142,9 +159,17 @@ async function main(): Promise<void> {
       await client.query(
         "ALTER TABLE return_not_found_queue ENABLE TRIGGER return_not_found_queue_reject_delete",
       );
-      const openingReview = await client.query(
-        `DELETE FROM stock_opening_review WHERE sheet_sku_text LIKE 'EXAMPLE:%'`,
-      );
+      const openingReview = await client.query(`
+        DELETE FROM stock_opening_review
+        WHERE sheet_sku_text LIKE 'EXAMPLE:%'
+           OR coalesce(note, '') LIKE 'EXAMPLE:%'
+           OR source_key LIKE 'opening:example%'
+           OR source_key LIKE 'EXAMPLE:%'
+           OR source_key LIKE 'sheet_opening:EXAMPLE:%'
+           OR source_key LIKE 'opening:not-counted:EXAMPLE:%'
+           OR source_key LIKE 'screen:%'
+             AND note LIKE 'EXAMPLE:%'
+      `);
 
       await client.query("ALTER TABLE shipment_orders DISABLE TRIGGER shipment_orders_reject_delete");
       await client.query("ALTER TABLE shipments DISABLE TRIGGER shipments_reject_delete");
@@ -232,7 +257,7 @@ async function main(): Promise<void> {
       const products = await client.query(`DELETE FROM products WHERE notes LIKE 'EXAMPLE:%'`);
       await client.query("COMMIT");
       console.log(
-        `removed example rows: ${orders.rowCount ?? 0} orders, ${lines.rowCount ?? 0} lines, ${history.rowCount ?? 0} status rows, ${customers.rowCount ?? 0} customers, ${shipments.rowCount ?? 0} shipments, ${shipmentOrders.rowCount ?? 0} shipment links, ${loadsheets.rowCount ?? 0} loadsheets, ${cnReview.rowCount ?? 0} CN review rows, ${returnReceipts.rowCount ?? 0} return receipts, ${returnLines.rowCount ?? 0} return lines, ${returnScans.rowCount ?? 0} return scans, ${notFound.rowCount ?? 0} not-found rows, ${returnBatches.rowCount ?? 0} return batches, ${movements.rowCount ?? 0} stock movements, ${openingReview.rowCount ?? 0} opening-review rows, ${importRuns.rowCount ?? 0} import runs, ${importReviews.rowCount ?? 0} import review rows, ${importLinks.rowCount ?? 0} import links, ${products.rowCount ?? 0} products, ${skus.rowCount ?? 0} SKUs, ${costs.rowCount ?? 0} cost rows, ${aliases.rowCount ?? 0} aliases, ${reviews.rowCount ?? 0} review rows`,
+        `removed example rows: ${orders.rowCount ?? 0} orders, ${lines.rowCount ?? 0} lines, ${history.rowCount ?? 0} status rows, ${customers.rowCount ?? 0} customers, ${shipments.rowCount ?? 0} shipments, ${shipmentOrders.rowCount ?? 0} shipment links, ${loadsheets.rowCount ?? 0} loadsheets, ${cnReview.rowCount ?? 0} CN review rows, ${returnReceipts.rowCount ?? 0} return receipts, ${returnLines.rowCount ?? 0} return lines, ${returnScans.rowCount ?? 0} return scans, ${notFound.rowCount ?? 0} not-found rows, ${returnBatches.rowCount ?? 0} return batches, ${movements.rowCount ?? 0} stock movements, ${countSessions.rowCount ?? 0} count sessions, ${countLines.rowCount ?? 0} count lines, ${openingReview.rowCount ?? 0} opening-review rows, ${importRuns.rowCount ?? 0} import runs, ${importReviews.rowCount ?? 0} import review rows, ${importLinks.rowCount ?? 0} import links, ${products.rowCount ?? 0} products, ${skus.rowCount ?? 0} SKUs, ${costs.rowCount ?? 0} cost rows, ${aliases.rowCount ?? 0} aliases, ${reviews.rowCount ?? 0} review rows`,
       );
     } catch (error) {
       await client.query("ROLLBACK");
