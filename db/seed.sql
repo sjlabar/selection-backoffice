@@ -387,25 +387,39 @@ BEGIN
 END $$;
 
 INSERT INTO stock_opening_review (
-  sheet_sku_text, sheet_qty_text, issue, status, note, snapshot_taken_at
-) VALUES
-  (
-    'EXAMPLE: SEL-1030B',
-    '-34',
-    'negative_qty',
-    'open',
-    'EXAMPLE: negative sheet qty is not imported as stock',
-    timestamptz '2026-12-05 18:00:00+05'
-  ),
-  (
-    'EXAMPLE: SEL-1020D-1',
-    '',
-    'blank_qty',
-    'open',
-    'EXAMPLE: blank sheet qty is not treated as zero',
-    timestamptz '2026-12-05 18:00:00+05'
-  )
-ON CONFLICT (sheet_sku_text, snapshot_taken_at) DO NOTHING;
+  sheet_sku_text, sheet_qty_text, issue, status, note, snapshot_taken_at, source_key
+)
+SELECT
+  v.sheet_sku_text,
+  v.sheet_qty_text,
+  v.issue::stock_opening_issue,
+  'open',
+  v.note,
+  timestamptz '2026-12-05 18:00:00+05',
+  v.source_key
+FROM (
+  VALUES
+    (
+      'EXAMPLE: SEL-1030B',
+      '-34',
+      'negative_qty',
+      'EXAMPLE: negative sheet qty is not imported as stock',
+      'opening:example-review:SEL-1030B'
+    ),
+    (
+      'EXAMPLE: SEL-1020D-1',
+      '',
+      'blank_qty',
+      'EXAMPLE: blank sheet qty is not treated as zero',
+      'opening:example-review:SEL-1020D-1'
+    )
+) AS v(sheet_sku_text, sheet_qty_text, issue, note, source_key)
+WHERE NOT EXISTS (
+  SELECT 1
+  FROM stock_opening_review AS r
+  WHERE r.sheet_sku_text = v.sheet_sku_text
+    AND r.snapshot_taken_at = timestamptz '2026-12-05 18:00:00+05'
+);
 
 -- Example parcels. Re-running skips an order that already has an active shipment.
 -- Handover writes the Dispatched history row and the sale_dispatch movements. Booking does not.
@@ -571,4 +585,105 @@ BEGIN
   ) THEN
     PERFORM record_return_scan(v_batch, 'mx7590000999', v_actor, NULL);
   END IF;
+END $$;
+
+-- Example draft count. It is not submitted and not approved, so it posts no stock.
+DO $$
+DECLARE
+  v_actor bigint;
+  v_wh bigint;
+  v_session bigint;
+  v_sku bigint;
+  v_on_hand integer;
+  v_moves integer;
+BEGIN
+  IF EXISTS (SELECT 1 FROM stock_count_sessions WHERE source_name = 'EXAMPLE: warehouse count') THEN
+    RETURN;
+  END IF;
+
+  SELECT id INTO v_actor FROM users WHERE email = 'dispatch.placeholder@selection.pk';
+  SELECT id INTO v_wh FROM stock_locations WHERE code = 'WH';
+  IF v_actor IS NULL OR v_wh IS NULL THEN
+    RAISE EXCEPTION 'opening-count seed needs the warehouse user and location';
+  END IF;
+
+  INSERT INTO stock_count_sessions (status, source_name, snapshot_taken_at, notes, created_by)
+  VALUES (
+    'draft',
+    'EXAMPLE: warehouse count',
+    timestamptz '2026-12-10 09:00:00+05',
+    'EXAMPLE: draft physical count. Approval is what posts stock. This draft posts nothing.',
+    v_actor
+  )
+  RETURNING id INTO v_session;
+
+  SELECT s.id INTO v_sku FROM skus AS s WHERE s.sku_code = 'S10-9001C-2';
+  SELECT
+    count(*)::int,
+    coalesce(sum(qty) FILTER (WHERE approval_status IS NULL OR approval_status = 'approved'), 0)::int
+    INTO v_moves, v_on_hand
+  FROM stock_movements
+  WHERE sku_id = v_sku
+    AND location_id = v_wh
+    AND (approval_status IS NULL OR approval_status IS DISTINCT FROM 'rejected');
+
+  IF v_sku IS NOT NULL AND v_moves = 0 THEN
+    INSERT INTO stock_count_lines (
+      session_id, sku_text, sku_id, location_text, location_id, qty_text, counted_qty,
+      source_key, sheet_row, disposition, on_hand_qty, note
+    ) VALUES (
+      v_session, 'S10-9001C-2', v_sku, 'WH', v_wh, '4', 4,
+      'screen:example:r1', 1, 'opening', 0,
+      'EXAMPLE: counted 4. Approval would post an opening balance. This draft has not been approved.'
+    );
+  END IF;
+
+  SELECT s.id INTO v_sku FROM skus AS s WHERE s.sku_code = 'SEL-9002B-1';
+  SELECT
+    count(*)::int,
+    coalesce(sum(qty) FILTER (WHERE approval_status IS NULL OR approval_status = 'approved'), 0)::int
+    INTO v_moves, v_on_hand
+  FROM stock_movements
+  WHERE sku_id = v_sku
+    AND location_id = v_wh
+    AND (approval_status IS NULL OR approval_status IS DISTINCT FROM 'rejected');
+
+  IF v_sku IS NOT NULL AND v_moves > 0 AND (9 - v_on_hand) <> 0 THEN
+    INSERT INTO stock_count_lines (
+      session_id, sku_text, sku_id, location_text, location_id, qty_text, counted_qty,
+      source_key, sheet_row, disposition, on_hand_qty, difference_qty, note
+    ) VALUES (
+      v_session, 'SEL-9002B-1', v_sku, 'WH', v_wh, '9', 9,
+      'screen:example:r2', 2, 'adjustment', v_on_hand, 9 - v_on_hand,
+      'EXAMPLE: on hand already has movements. Approval requests an adjustment, not a second opening.'
+    );
+  ELSIF v_sku IS NOT NULL AND v_moves > 0 THEN
+    INSERT INTO stock_count_lines (
+      session_id, sku_text, sku_id, location_text, location_id, qty_text, counted_qty,
+      source_key, sheet_row, disposition, on_hand_qty, difference_qty, note
+    ) VALUES (
+      v_session, 'SEL-9002B-1', v_sku, 'WH', v_wh, '9', 9,
+      'screen:example:r2', 2, 'matched', v_on_hand, 0,
+      'EXAMPLE: counted quantity matches on hand. Nothing new would be posted.'
+    );
+  END IF;
+
+  INSERT INTO stock_count_lines (
+    session_id, sku_text, location_text, location_id, qty_text, counted_qty,
+    source_key, sheet_row, disposition, issue, note
+  ) VALUES (
+    v_session, 'EXAMPLE: not-a-code', 'WH', v_wh, '2', 2,
+    'screen:example:r3', 3, 'review', 'sku_not_matched',
+    'EXAMPLE: SKU text does not match a SKU or an alias. No SKU was created.'
+  );
+
+  SELECT s.id INTO v_sku FROM skus AS s WHERE s.sku_code = 'S10-9001C-1';
+  INSERT INTO stock_count_lines (
+    session_id, sku_text, sku_id, location_text, location_id, qty_text, counted_qty,
+    source_key, sheet_row, disposition, issue, note
+  ) VALUES (
+    v_session, 'S10-9001C-1', v_sku, 'WH', v_wh, '0', 0,
+    'screen:example:r4', 4, 'review', 'zero_qty',
+    'EXAMPLE: quantity is zero. An opening balance cannot be zero.'
+  );
 END $$;

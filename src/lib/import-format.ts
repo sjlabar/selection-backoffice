@@ -3,6 +3,7 @@ export function areaLabel(area: string): string {
   if (area === "orders") return "Orders";
   if (area === "shipments") return "Shipments";
   if (area === "returns") return "Returns";
+  if (area === "opening_stock") return "Opening stock";
   return area.replaceAll("_", " ");
 }
 
@@ -126,6 +127,26 @@ export function issueLabel(code: string): string {
       return "Unmatched CN already queued";
     case "courier_mismatch":
       return "Courier does not match the CN";
+    case "negative_qty":
+      return "Negative quantity";
+    case "blank_qty":
+      return "Blank quantity";
+    case "zero_qty":
+      return "Zero quantity";
+    case "non_numeric_qty":
+      return "Not a whole number";
+    case "mixed_cell":
+      return "Mixed quantity cell";
+    case "sku_not_matched":
+      return "SKU not matched";
+    case "duplicate_line":
+      return "Duplicate SKU and location";
+    case "not_counted":
+      return "No count for this SKU";
+    case "unknown_location":
+      return "Unknown location";
+    case "count_already_approved":
+      return "Count already approved";
     default:
       return code;
   }

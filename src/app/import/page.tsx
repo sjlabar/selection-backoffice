@@ -35,9 +35,10 @@ export default async function ImportPage() {
           <h1>Import runs</h1>
           <p className="lede">
             One local CSV or XLSX export at a time. Dry run is the default and writes this report
-            only. Apply writes products and SKUs, customers and orders, shipments, or return scans.
-            The same source key with the same content stays unchanged. A changed row waits here for
-            a person. History imports write no stock movement.
+            only.             Apply writes products and SKUs, customers and orders, shipments, return scans, or a
+            submitted opening count. The same source key with the same content stays unchanged. A
+            changed row waits here for a person. History imports write no stock movement. Opening
+            stock is posted only when a count is approved.
           </p>
         </div>
         <p className="muted">{runs.length} runs</p>
@@ -75,6 +76,10 @@ export default async function ImportPage() {
         <p className="muted">
           Returns scans, after the shipments:{" "}
           <code>pnpm import:returns -- --file examples/returns-scan.example.csv</code>
+        </p>
+        <p className="muted">
+          Opening stock, from a physical count, after SKUs exist:{" "}
+          <code>pnpm import:opening-stock -- --file examples/opening-stock.example.csv</code>
         </p>
         <p className="muted">
           The file stays on this machine. The command does not open Google Sheets, Shopify, or a

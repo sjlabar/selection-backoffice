@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { safeDbError } from "@/lib/db";
 import { formatPktDateTime, formatPkr, isExampleText } from "@/lib/format";
 import { areaLabel, issueLabel, modeLabel, outcomeLabel, statusLabel } from "@/lib/import-format";
-import { isOrderImportReport, isReturnImportReport, isShipmentImportReport, isSkuImportReport } from "@/lib/import-report";
+import { isOpeningStockReport, isOrderImportReport, isReturnImportReport, isShipmentImportReport, isSkuImportReport } from "@/lib/import-report";
 import { getImportRun, type ImportRunDetail } from "@/lib/imports";
 import { isOrderId } from "@/lib/order-format";
 
@@ -37,6 +37,7 @@ export default async function ImportRunPage({ params }: { params: Promise<{ id: 
   const orderReport = run && isOrderImportReport(run.dry_run_report) ? run.dry_run_report : null;
   const shipmentReport = run && isShipmentImportReport(run.dry_run_report) ? run.dry_run_report : null;
   const returnReport = run && isReturnImportReport(run.dry_run_report) ? run.dry_run_report : null;
+  const openingReport = run && isOpeningStockReport(run.dry_run_report) ? run.dry_run_report : null;
   const importedLabel = run?.mode === "dry_run" ? "Would import" : "Imported";
   const reviewCount =
     skuReport?.reviewRows.length ??
@@ -260,6 +261,84 @@ export default async function ImportRunPage({ params }: { params: Promise<{ id: 
         </section>
       ) : null}
 
+      {run && openingReport ? (
+        <section className="panel">
+          <h2>{run.mode === "dry_run" ? "Dry-run report" : "Apply report"}</h2>
+          <dl className="kv">
+            <dt>Lines considered</dt>
+            <dd>{run.rows_read}</dd>
+            <dt>{importedLabel}</dt>
+            <dd>{run.rows_imported}</dd>
+            <dt>Unchanged</dt>
+            <dd>{run.rows_unchanged}</dd>
+            <dt>Changed</dt>
+            <dd>{run.rows_changed}</dd>
+            <dt>Review</dt>
+            <dd>{run.rows_to_review}</dd>
+            <dt>Opening pieces</dt>
+            <dd>{openingReport.totals.pieces_opening}</dd>
+            <dt>Adjustment difference</dt>
+            <dd>{openingReport.totals.pieces_adjustment_difference}</dd>
+            <dt>Not counted</dt>
+            <dd>{openingReport.totals.not_counted}</dd>
+          </dl>
+          <p className="muted">{openingReport.stockNote}</p>
+          <ul className="roles">
+            <li>Opening {openingReport.checks.opening}</li>
+            <li>Adjustment {openingReport.checks.adjustment}</li>
+            <li>Matches on hand {openingReport.checks.matched}</li>
+            <li>Negative {openingReport.checks.negative_qty}</li>
+            <li>Blank {openingReport.checks.blank_qty}</li>
+            <li>Zero {openingReport.checks.zero_qty}</li>
+            <li>Not a number {openingReport.checks.non_numeric_qty}</li>
+            <li>Mixed cell {openingReport.checks.mixed_cell}</li>
+            <li>SKU not matched {openingReport.checks.sku_not_matched}</li>
+            <li>Duplicate {openingReport.checks.duplicate_line}</li>
+            <li>No count {openingReport.checks.not_counted}</li>
+            <li>Unknown location {openingReport.checks.unknown_location}</li>
+          </ul>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Sheet row</th>
+                  <th>Outcome</th>
+                  <th>SKU</th>
+                  <th>Location</th>
+                  <th>Qty</th>
+                  <th>On hand</th>
+                  <th>Difference</th>
+                  <th>Detail</th>
+                </tr>
+              </thead>
+              <tbody>
+                {openingReport.lines.length === 0 ? (
+                  <tr>
+                    <td colSpan={8}>No lines on this run.</td>
+                  </tr>
+                ) : (
+                  openingReport.lines.map((row) => (
+                    <tr key={`${row.sheetRow}:${row.sourceKey}`}>
+                      <td>{row.sheetRow === 0 ? "—" : row.sheetRow}</td>
+                      <td>{outcomeLabel(row.outcome, run.mode)}</td>
+                      <td>
+                        <code>{row.sku || "—"}</code>
+                      </td>
+                      <td>{row.location || "—"}</td>
+                      <td>{row.quantity === "" ? "blank" : row.quantity}</td>
+                      <td>{row.onHand === null ? "—" : row.onHand}</td>
+                      <td>{row.difference === null ? "—" : row.difference}</td>
+                      <td>{row.detail ?? row.issueCodes.map((code) => issueLabel(code)).join(", ")}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
+
+      {openingReport ? null : (
       <section>
         <div className="section-head">
           <h2>Review rows</h2>
@@ -357,6 +436,7 @@ export default async function ImportRunPage({ params }: { params: Promise<{ id: 
           </table>
         </div>
       </section>
+      )}
     </div>
   );
 }

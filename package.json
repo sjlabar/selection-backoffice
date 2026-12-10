@@ -20,7 +20,8 @@
     "import:orders": "tsx scripts/import-orders.ts",
     "import:manual-orders": "tsx scripts/import-manual-orders.ts",
     "import:shipments": "tsx scripts/import-shipments.ts",
-    "import:returns": "tsx scripts/import-returns.ts"
+    "import:returns": "tsx scripts/import-returns.ts",
+    "import:opening-stock": "tsx scripts/import-opening-stock.ts"
   },
   "dependencies": {
     "next": "^16.5.1",

@@ -335,3 +335,80 @@ export function isReturnImportReport(value: unknown): value is ReturnImportRepor
   const report = value as Partial<ReturnImportReport>;
   return report.area === "returns" && Array.isArray(report.reviewRows) && report.outcomes !== undefined;
 }
+
+export type OpeningStockChecks = {
+  negative_qty: number;
+  blank_qty: number;
+  zero_qty: number;
+  non_numeric_qty: number;
+  mixed_cell: number;
+  sku_not_matched: number;
+  duplicate_line: number;
+  not_counted: number;
+  unknown_location: number;
+  opening: number;
+  adjustment: number;
+  matched: number;
+  changed_since_last_import: number;
+};
+
+export type OpeningStockLine = {
+  sheetRow: number;
+  sourceKey: string;
+  outcome: RowOutcome;
+  disposition: "opening" | "review" | "adjustment" | "matched";
+  issueCodes: string[];
+  detail: string | null;
+  sku: string;
+  location: string;
+  quantity: string;
+  onHand: number | null;
+  difference: number | null;
+};
+
+export type OpeningStockReport = {
+  area: "opening_stock";
+  stockNote: string;
+  outcomes: {
+    imported: number;
+    imported_with_flag: number;
+    unchanged: number;
+    changed: number;
+    review: number;
+    error: number;
+  };
+  totals: {
+    pieces_opening: number;
+    pieces_adjustment_difference: number;
+    not_counted: number;
+  };
+  checks: OpeningStockChecks;
+  lines: OpeningStockLine[];
+};
+
+export const OPENING_STOCK_NOTE =
+  "Apply saves a submitted count and does not post stock. A manager or the owner approves it. Approval posts one opening balance per SKU and location. If that SKU and location already has movements, the difference waits for adjustment approval instead of a second opening. Open opening-review rows block Shopify stock sync. This import does not call Shopify.";
+
+export function emptyOpeningChecks(): OpeningStockChecks {
+  return {
+    negative_qty: 0,
+    blank_qty: 0,
+    zero_qty: 0,
+    non_numeric_qty: 0,
+    mixed_cell: 0,
+    sku_not_matched: 0,
+    duplicate_line: 0,
+    not_counted: 0,
+    unknown_location: 0,
+    opening: 0,
+    adjustment: 0,
+    matched: 0,
+    changed_since_last_import: 0,
+  };
+}
+
+export function isOpeningStockReport(value: unknown): value is OpeningStockReport {
+  if (!value || typeof value !== "object") return false;
+  const report = value as Partial<OpeningStockReport>;
+  return report.area === "opening_stock" && Array.isArray(report.lines) && report.outcomes !== undefined;
+}
