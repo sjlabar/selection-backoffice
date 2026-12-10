@@ -1,6 +1,6 @@
 # Selection.pk back office
 
-Internal app for Selection.pk, a fabric and suits shop. Money is PKR. Dates are shown in Asia/Karachi. This repository is Phase 1 step 5: the app shell, users and roles, products and SKUs, orders, dispatch, stock movements, and the warehouse returns scan. CN entry is manual. The Shopify stock push is an outbox and stays off. It does not talk to Shopify, courier APIs, or Google Sheets.
+Internal app for Selection.pk, a fabric and suits shop. Money is PKR. Dates are shown in Asia/Karachi. This repository is Phase 1 step 6, part A: the app shell, users and roles, products and SKUs, orders, dispatch, stock movements, the warehouse returns scan, and the import-run framework with the SKU master importer. CN entry is manual. The Shopify stock push is an outbox and stays off. The importer reads a local CSV or XLSX file. It does not talk to Shopify, courier APIs, or Google Sheets.
 
 Hosting later is a normal Node server (`next start`) plus Postgres 17. The database uses only core Postgres, so it can move between hosts with a dump and restore.
 
@@ -18,7 +18,16 @@ pnpm db:seed
 pnpm dev
 ```
 
-Open http://localhost:3000. Products and Orders are read-only lists. Dispatch books a CN, builds a loadsheet, and hands it over. Returns scans a CN, records sellable and damaged pieces, and sets the order to Returned. The other nav items are placeholders.
+Open http://localhost:3000. Products and Orders are read-only lists. Dispatch books a CN, builds a loadsheet, and hands it over. Returns scans a CN, records sellable and damaged pieces, and sets the order to Returned. Import lists runs and the review rows on a run. The other nav items are placeholders.
+
+A SKU import reads a local export. Dry run is the default:
+
+```bash
+pnpm import:skus -- --file examples/sku-master.example.csv
+pnpm import:skus -- --file examples/sku-master.example.csv --apply
+```
+
+`--apply` writes products, SKUs, and cost history. It does not post stock movements. The example file is synthetic (`EXAMPLE:` rows, codes in the `SEL-910x` / `S10-9101` range). Remove those rows with `pnpm db:purge-example` before a real import.
 
 `pnpm db:seed` inserts a few SKUs in the `SEL-900x` / `S10-9001` range, a few orders numbered `#9001`, `#9002`, and `M-9001` onward, example shipments on loadsheets `LS-EX-9001` and `LS-EX-9002`, and one example not-found scan in batch `R-EX-9001`. `#9002` is marked returned by the courier and is not received in the warehouse. Every example row is marked `EXAMPLE:` or uses an `LS-EX-` / `R-EX-` number. They are not the stock sheet or the order sheet. Remove them before a real import:
 
@@ -71,6 +80,8 @@ Step 3 tables: `couriers`, `courier_accounts`, `shipments`, `shipment_orders`, `
 Step 4 tables: `stock_locations`, `stock_movements`, `stock_opening_review`, `shopify_inventory_sync`.
 
 Step 5 tables: `return_batches`, `return_scans`, `return_receipts`, `return_receipt_lines`, `return_not_found_queue`.
+
+Step 6 tables: `import_runs`, `import_row_links`, `import_review_items`.
 
 Views: `sku_current_cost`, `sku_mixed_colour_numbering`, `sku_review_order_lines`, `shipments_booked_not_picked_up`, `shipments_cn_pending`, `stock_on_hand_by_location`, `stock_current`, `stock_negative_or_zero`, `returns_courier_returned_not_received`, `returns_not_found_open`.
 
@@ -134,6 +145,16 @@ Voiding a receipt is not built. Returned has no transition back, and a history e
 
 Opening sheet rows that are negative, blank, unmatched, or mixed sit in `stock_opening_review`. The example seed includes two of those. It does not import the real stock sheet.
 
+## Import
+
+`import_runs` is one local file and one area. `dry_run` is the default. It writes the run report and nothing in the business tables. `apply` is an explicit flag.
+
+Each sheet row is imported, imported with a flag, or sent to review. A second run of the same source name uses `import_row_links`: the same source key and the same cell hash is unchanged; a different hash is an open `changed_since_last_import` review and the stored row stays as it is.
+
+The SKU importer reads a stock-sheet export (`SKU`, `Quantity`, `Cost Price`). A valid code becomes a product and a SKU. `S##-` codes are stored with `is_legacy_code`. Cost Price becomes `sku_cost_history` with source `import_stock_sheet`. A blank or invalid cost still imports the SKU and opens a review row. A product that has both a single-colour SKU and numbered colours is imported and flagged. Blank text, "SKU missing", and text that is not a SKU code go to `sku_review_queue` (`stock_sheet`). They do not create a SKU. Quantity is reported and not posted. Opening stock is a later import.
+
+Orders, shipments, returns, courier payments, parties, expenses, production, and opening stock are not imported yet.
+
 ## ROADMAP
 
 Phase 1, in the order agreed in the Phase 0 summary:
@@ -141,8 +162,8 @@ Phase 1, in the order agreed in the Phase 0 summary:
 1. Core, users and roles, products and SKUs.
 2. Orders: customers, orders, lines, status history, and a read-only list and detail. Shopify sync and manual order entry are not built yet.
 3. Dispatch and CN: booking, loadsheet, handover, which sets Dispatched.
-4. Stock: movements, opening balance, adjustments, and the Shopify stock outbox. The push stays off until opening stock is clean. This step.
-5. Returns scan and the not-found queue. This step.
-6. Import runs for the one-time history load, then cutover (freeze the sheet, final import, reconcile, switch). The returns import would load historical scan batches, receipts, and the not-found rows from a master-sheet export, without turning old courier-returned rows into receipts automatically.
+4. Stock: movements, opening balance, adjustments, and the Shopify stock outbox. The push stays off until opening stock is clean.
+5. Returns scan and the not-found queue.
+6. Import runs for the one-time history load, then cutover. Part A (this step) is the run framework and the SKU master importer. Next: orders import (Orders, then Manual Orders), including sheet-row links for manual orders. Shipments, returns, payments, parties, expenses, production, and opening stock follow the order in the cleanup plan. The returns import would load historical scan batches, receipts, and the not-found rows from a master-sheet export, without turning old courier-returned rows into receipts automatically.
 
 Courier payments, expenses, parties, and production are later phases. They are in the nav so the map of the app is visible. Their settings defaults are already seeded.
