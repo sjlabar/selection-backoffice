@@ -67,15 +67,22 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
         "courier_settlements",
         "couriers",
         "customers",
+        "expense_attachments",
+        "expense_categories",
+        "expense_category_aliases",
+        "expenses",
         "import_review_items",
         "import_row_links",
         "import_runs",
         "loadsheets",
+        "meta_ad_spend_daily",
+        "money_accounts",
         "order_lines",
         "order_status_history",
         "orders",
         "permissions",
         "products",
+        "recurring_expense_templates",
         "return_batches",
         "return_not_found_queue",
         "return_receipt_lines",
@@ -821,8 +828,27 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
     `);
     assert.deepEqual(
       accounts.rows.map((row) => row.account_no),
-      ["203628", "MX01"],
+      ["203628", "7001", "MX01"],
     );
+    const leopardTypes = await client.query<{ account_no: string; account_type: string }>(`
+      SELECT a.account_no, a.account_type::text AS account_type
+      FROM courier_accounts AS a
+      JOIN couriers AS c ON c.id = a.courier_id
+      WHERE c.code = 'leopards'
+      ORDER BY a.account_no
+    `);
+    assert.deepEqual(leopardTypes.rows, [
+      { account_no: "203628", account_type: "cod" },
+      { account_no: "7001", account_type: "non_cod" },
+      { account_no: "MX01", account_type: "cod" },
+    ]);
+    const trax = await client.query<{ account_no: string; account_type: string }>(`
+      SELECT a.account_no, a.account_type::text AS account_type
+      FROM courier_accounts AS a
+      JOIN couriers AS c ON c.id = a.courier_id
+      WHERE c.code = 'trax'
+    `);
+    assert.deepEqual(trax.rows, [{ account_no: "002272", account_type: "cod" }]);
 
     const samples = ["  mx7590000099 ", "'564152699000001", "  ", ""];
     for (const sample of samples) {

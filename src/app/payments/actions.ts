@@ -1,6 +1,8 @@
 "use server";
 
 import { redirect } from "next/navigation";
+import { expenseError } from "@/lib/expense-format";
+import { postCourierNoncodExpense } from "@/lib/expenses";
 import { isOrderId } from "@/lib/order-format";
 import { parseMoney } from "@/lib/import-skus";
 import { settlementError } from "@/lib/settlement-format";
@@ -40,6 +42,8 @@ export async function recordBankReceipt(formData: FormData): Promise<void> {
   const appliedRaw = first(formData, "amount_applied") || amountRaw;
   const reference = first(formData, "bank_reference");
   const description = first(formData, "description");
+  const moneyAccountId = first(formData, "money_account_id");
+  if (!isOrderId(moneyAccountId)) go(id, { error: "Pick the money account this receipt arrived in." });
   if (bankName === "") go(id, { error: "Enter the bank name." });
   if (!/^\d{4}-\d{2}-\d{2}$/.test(receivedDate)) go(id, { error: "The bank date is YYYY-MM-DD." });
   const amount = parseMoney(amountRaw);
@@ -55,9 +59,31 @@ export async function recordBankReceipt(formData: FormData): Promise<void> {
       reference,
       description,
       amountApplied: applied.amount,
+      moneyAccountId,
     });
   } catch (err) {
     go(id, { error: settlementError(err) });
   }
   go(id, { notice: "Bank receipt linked. A difference of any amount stays flagged." });
+}
+
+export async function recordNoncodExpense(formData: FormData): Promise<void> {
+  const id = first(formData, "settlement_id");
+  if (!isOrderId(id)) redirect("/payments?error=That+statement+was+not+found.");
+  const amountRaw = first(formData, "amount");
+  const paidFrom = first(formData, "paid_from_code").toUpperCase();
+  const notes = first(formData, "notes");
+  const amount = parseMoney(amountRaw);
+  if (!amount.ok || amount.amount === "0.00") go(id, { error: "Enter the non-COD charge." });
+  try {
+    await postCourierNoncodExpense({
+      settlementId: id,
+      amount: amount.amount,
+      paidFromCode: paidFrom,
+      notes,
+    });
+  } catch (err) {
+    go(id, { error: expenseError(err) });
+  }
+  go(id, { notice: "Non-COD charges saved as an expense. COD charges stay on the statement." });
 }

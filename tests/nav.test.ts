@@ -23,9 +23,19 @@ describe("navigation", () => {
     );
   });
 
-  it("marks Home, Orders, Products, Stock, Dispatch, Returns, Payments, and Import as built", () => {
+  it("marks Home, Orders, Products, Stock, Dispatch, Returns, Payments, Expenses, and Import as built", () => {
     const ready = NAV_ITEMS.filter((item) => item.ready).map((item) => item.href);
-    assert.deepEqual(ready, ["/", "/orders", "/products", "/stock", "/dispatch", "/returns", "/payments", "/import"]);
+    assert.deepEqual(ready, [
+      "/",
+      "/orders",
+      "/products",
+      "/stock",
+      "/dispatch",
+      "/returns",
+      "/payments",
+      "/expenses",
+      "/import",
+    ]);
   });
 
   it("includes the home queue tiles from the wireframe", () => {

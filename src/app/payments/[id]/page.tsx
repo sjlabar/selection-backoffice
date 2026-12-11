@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { markStatementReceived, recordBankReceipt } from "@/app/payments/actions";
+import { markStatementReceived, recordBankReceipt, recordNoncodExpense } from "@/app/payments/actions";
 import { safeDbError } from "@/lib/db";
 import { formatPktDate, formatPkr, isExampleText } from "@/lib/format";
 import { isOrderId } from "@/lib/order-format";
@@ -10,6 +10,7 @@ import {
   matchLabel,
   settlementStatusLabel,
 } from "@/lib/settlement-format";
+import { listMoneyAccounts, linkedSettlementExpense, type LinkedExpenseRow, type MoneyAccountOption } from "@/lib/expenses";
 import {
   getStatement,
   listAdjustments,
@@ -48,14 +49,18 @@ export default async function StatementPage({
   let lines: StatementLineRow[] = [];
   let adjustments: AdjustmentRow[] = [];
   let banks: BankLinkRow[] = [];
+  let accounts: MoneyAccountOption[] = [];
+  let noncodExpense: LinkedExpenseRow | null = null;
   let loadError: string | null = null;
   try {
     statement = await getStatement(id);
     if (statement) {
-      [lines, adjustments, banks] = await Promise.all([
+      [lines, adjustments, banks, accounts, noncodExpense] = await Promise.all([
         listStatementLines(id),
         listAdjustments(id),
         listBankLinks(id),
+        listMoneyAccounts(),
+        linkedSettlementExpense(id),
       ]);
     }
   } catch (err) {
@@ -167,11 +172,22 @@ export default async function StatementPage({
         <section className="panel">
           <h2>Bank receipt</h2>
           <p className="muted">
-            Money accounts arrive with expenses. This records the bank name, the date, and the amount.
-            Any difference from the expected bank amount is flagged.
+            Pick the money account the receipt arrived in. Any difference from the expected bank
+            amount is flagged.
           </p>
           <form className="form-grid" action={recordBankReceipt}>
             <input type="hidden" name="settlement_id" value={statement.id} />
+            <p>
+              <label htmlFor="money_account_id">Account</label>
+              <select id="money_account_id" name="money_account_id" required defaultValue={accounts.find((account) => account.code === "BANK")?.id ?? ""}>
+                <option value="">Pick an account</option>
+                {accounts.map((account) => (
+                  <option key={account.id} value={account.id}>
+                    {account.name}
+                  </option>
+                ))}
+              </select>
+            </p>
             <p>
               <label htmlFor="bank_name">Bank</label>
               <input id="bank_name" name="bank_name" required />
@@ -203,6 +219,56 @@ export default async function StatementPage({
         </section>
       ) : null}
 
+      {statement ? (
+        <section className="panel">
+          <h2>Courier charges as an expense</h2>
+          {statement.account_type === "non_cod" ? (
+            noncodExpense ? (
+              <p>
+                Already recorded as <Link href={`/expenses/${noncodExpense.id}`}>{noncodExpense.expense_no}</Link>{" "}
+                ({noncodExpense.status}, {formatPkr(noncodExpense.amount)}).
+              </p>
+            ) : (
+              <>
+                <p className="muted">
+                  This is the non-COD account. Its invoice can be an operating expense. It still needs
+                  approval. COD statement charges are not entered here.
+                </p>
+                <form className="form-grid" action={recordNoncodExpense}>
+                  <input type="hidden" name="settlement_id" value={statement.id} />
+                  <p>
+                    <label htmlFor="noncod_amount">Amount</label>
+                    <input id="noncod_amount" name="amount" inputMode="decimal" required />
+                  </p>
+                  <p>
+                    <label htmlFor="noncod_account">Paid from</label>
+                    <select id="noncod_account" name="paid_from_code" defaultValue="BANK">
+                      <option value="">Not chosen yet</option>
+                      {accounts.map((account) => (
+                        <option key={account.code} value={account.code}>
+                          {account.name}
+                        </option>
+                      ))}
+                    </select>
+                  </p>
+                  <p>
+                    <label htmlFor="noncod_notes">Notes</label>
+                    <input id="noncod_notes" name="notes" />
+                  </p>
+                  <p className="form-actions">
+                    <button type="submit">Save as expense</button>
+                  </p>
+                </form>
+              </>
+            )
+          ) : (
+            <p className="muted">
+              Charges on a COD statement stay in the courier payment. They are not an operating expense.
+            </p>
+          )}
+        </section>
+      ) : null}
+
       {banks.length > 0 ? (
         <section>
           <h2>Linked receipts</h2>
@@ -211,6 +277,7 @@ export default async function StatementPage({
               <thead>
                 <tr>
                   <th>Date</th>
+                  <th>Account</th>
                   <th>Bank</th>
                   <th>Amount</th>
                   <th>Applied</th>
@@ -222,6 +289,7 @@ export default async function StatementPage({
                 {banks.map((row) => (
                   <tr key={`${row.bank_reference}-${row.received_date}-${row.amount}`}>
                     <td>{formatPktDate(row.received_date)}</td>
+                    <td>{row.money_account_name ?? "—"}</td>
                     <td>{row.bank_name ?? "—"}</td>
                     <td>{formatPkr(row.amount)}</td>
                     <td>{formatPkr(row.amount_applied)}</td>
