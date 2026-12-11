@@ -18,7 +18,7 @@ pnpm db:seed
 pnpm dev
 ```
 
-Open http://localhost:3000. Products and Orders are read-only lists. Dispatch books a CN, builds a loadsheet, and hands it over. Returns scans a CN, records sellable and damaged pieces, and sets the order to Returned. Stock shows on hand and the opening-stock review. Opening count is a draft you submit, then a manager or the owner approves. Import lists runs and the review rows on a run. Payments lists courier statements, the difference lists, and COD still pending from the courier. Expenses are entered, approved, and totalled by month. Parties show balances, a ledger, wholesale bills, and payments received. Production follows lots from fabric through packing, and stock enters the warehouse only when a packing batch is complete.
+Open http://localhost:3000. Sign in with a staff username or phone. There is no public sign-up. The first Owner is created with `pnpm user:create-owner` (it prompts, or reads `OWNER_DISPLAY_NAME`, `OWNER_USERNAME`, `OWNER_PASSWORD`, and optional `OWNER_PHONE`). Do not commit that password. Products and Orders are read-only lists. Dispatch books a CN, builds a loadsheet, and hands it over. Returns scans a CN, records sellable and damaged pieces, and sets the order to Returned. Stock shows on hand and the opening-stock review. Opening count is a draft you submit, then a manager or the owner approves. Import lists runs and the review rows on a run. Payments lists courier statements, the difference lists, and COD still pending from the courier. Expenses are entered, approved, and totalled by month. Parties show balances, a ledger, wholesale bills, and payments received. Production follows lots from fabric through packing, and stock enters the warehouse only when a packing batch is complete.
 
 A SKU import reads a local export. Dry run is the default:
 
@@ -95,7 +95,7 @@ Step 6 tables: `import_runs`, `import_row_links`, `import_review_items`. History
 
 Views: `sku_current_cost`, `sku_mixed_colour_numbering`, `sku_review_order_lines`, `shipments_booked_not_picked_up`, `shipments_cn_pending`, `stock_on_hand_by_location`, `stock_current`, `stock_negative_or_zero`, `returns_courier_returned_not_received`, `returns_not_found_open`.
 
-Roles are rows, not an enum. The five placeholders are Owner, Manager, Accountant, Warehouse, and Order team. Cost and profit is a permission on Owner only. Approve is a permission on Owner and Manager. There is no password column; sign-in waits until roles are decided.
+Roles are rows, not an enum. A person can hold more than one. Permissions are the union, and the map lives in `src/lib/permissions.ts`. Cost and profit is Owner only. Approvals are Owner and Manager, and a person cannot approve their own row unless they are the Owner. Sign-in is a username or phone plus an argon2id password. Sessions live in the database and in an httpOnly cookie. Five wrong passwords in 15 minutes lock the next try for 15 minutes. The Owner resets a password from Users; the person must change it at the next sign-in. `pnpm db:seed` also inserts synthetic staff (`example.owner`, `example.manager`, `example.accountant`, `example.warehouse`, `example.orders`, and `example.desk` who is Accountant and Warehouse) with the password `example-pass-9001`. That password is not a real credential. `pnpm db:purge-example` removes those users.
 
 `app_settings` is the only settings table. The Shopify stock-push keys live there, and the global switch is off.
 
@@ -107,7 +107,7 @@ Channels are Shopify, WhatsApp, Instagram, Facebook, reseller, and manual. Whole
 
 `orders.status` changes only by inserting `order_status_history`. The first history row matches the status the order was inserted with. Later rows follow Placed → Confirmed → Dispatched → Delivered. Cancelled is only before Dispatched. Returned is from Dispatched or Delivered. COD amount is generated: sale minus advance for COD, and zero for bank prepaid.
 
-The orders screen filters by status, channel, and date, and searches the order number, the phone, and the CN. Courier and CN are not columns on `orders`; the list reads the active shipment. Cost stays hidden until sign-in exists.
+The orders screen filters by status, channel, and date, and searches the order number, the phone, and the CN. Courier and CN are not columns on `orders`; the list reads the active shipment. Line cost, profit, and margin are included only for the Owner.
 
 ## Dispatch
 
@@ -119,7 +119,7 @@ A courier Returned is `mark_courier_returned`: it sets `orders.courier_returned_
 
 Duplicate CNs from the old sheet are not inserted into `shipments`. `flag_cn_for_review` parks them on `shipment_cn_review` so an import can list them instead of failing the load.
 
-Sign-in is not built. Dispatch writes store `users.email = dispatch.placeholder@selection.pk` in the acting-user columns. A negative-stock override on handover is stored as `manager.placeholder@selection.pk` and written to `audit_log`.
+Dispatch writes store the signed-in user. A negative-stock override is allowed only when that person can approve, and the audit log records them. Import commands still use the system user `dispatch.placeholder@selection.pk`, which cannot sign in.
 
 Handover posts one `sale_dispatch` movement per order line that has a SKU (`source_key = order_line:<id>:dispatch`). The same key does not post twice. A line with no SKU is skipped. Outgoing stock that would go below zero is blocked unless a manager or the owner overrides it with a reason.
 
@@ -139,7 +139,7 @@ An adjustment is pending until a manager or the owner approves it. Pending and r
 
 `shopify_inventory_sync` is an outbox. A trigger queues a SKU after a sellable movement or an open-demand change, and only when `app_settings.shopify_inventory_sync_enabled` is `true`. The seeded value is `false`, so example data queues nothing. Open rows in `stock_opening_review` block turning that switch on. This step does not call Shopify and does not store a token.
 
-The stock screen lists on hand, open demand, and available, with search. A SKU page lists its movements. Adjustments are requested and approved on their own screen. Sign-in is not built: a request is the warehouse placeholder, and the decision is the manager or owner placeholder.
+The stock screen lists on hand, open demand, and available, with search. A SKU page lists its movements. Adjustments are requested and approved on their own screen. The request and the decision store the signed-in user. SKU cost is on that page only for the Owner.
 
 ## Returns
 
@@ -149,7 +149,7 @@ The live scan sets the order to Returned only by an `order_status_history` row w
 
 A CN that matches no shipment is one open row in `return_not_found_queue`. Scanning it again does not add a second open row. A short CN such as `646` is logged as invalid and is not queued. If that short text is already a booked CN, the scan still finds the shipment. When the same CN is on two couriers, the screen asks which courier. Linking a not-found row to a shipment later creates the receipt and marks the row linked. Scan error and Ignore close it with a note and add no stock. `shipment_exists_now` on the open list means the CN was booked after the scan.
 
-The returns screen is the scan, the receive form, the not-found queue, and the list of parcels the courier says are returned but the warehouse has not received. Sign-in is not built. Writes use `dispatch.placeholder@selection.pk`.
+The returns screen is the scan, the receive form, the not-found queue, and the list of parcels the courier says are returned but the warehouse has not received. Writes store the signed-in user.
 
 Voiding a receipt is not built. Returned has no transition back, and a history edge cannot be inserted twice. Closing a batch, an unexpected SKU found in the parcel, and the return-charge link are not built. `settlement_line_id` has no foreign key until courier payments exist. Adding a CN does not pop a prompt inside booking; the open queue shows that the shipment exists now.
 
@@ -193,7 +193,7 @@ Recurring templates create one draft per month. Generating the same month again 
 
 `import_sheet_expense_row` can store one already-read Expenses-tab row. It does not open a spreadsheet, and it does not invent a tax row for an old Meta line. The nine real sheet rows are not loaded.
 
-Sign-in is not built. Entry and Meta spend use `accountant.placeholder@selection.pk`. Approval, void, restore, and category changes use `owner.placeholder@selection.pk`.
+Entry stores the signed-in user. Approval, void, restore, and category changes require the approve permission (Owner or Manager) and record that person. Import commands still use the system accountant and owner rows, which cannot sign in.
 
 ## Parties
 
@@ -205,7 +205,7 @@ A bill is a credit sale, a cash sale, a return, a payment received, or an adjust
 
 `pnpm import:parties` reads a local CSV or XLSX. Dry run is the default. It does not open Google Sheets. The example file is synthetic.
 
-Sign-in is not built. A new party or bill uses `accountant.placeholder@selection.pk`. An edit, a void, and duplicate review use `manager.placeholder@selection.pk`. An opening-balance change uses `owner.placeholder@selection.pk`. Cost on a line stays off the screen until sign-in exists.
+A new party or bill stores the signed-in user. An edit, a void, and duplicate review need Owner or Manager. An opening-balance change is Owner only. Bill-line cost is not included for anyone else.
 
 ## Production
 
@@ -215,11 +215,11 @@ Fabric is bought in meters from a supplier party. An approved purchase is a nega
 
 Stock enters the warehouse when a packing batch is marked stocked and its packing stage is done. The source key is `lot:<lot id>:b<batch no>:<sku id>`. A history batch posts no movement. Voiding a stocked batch posts a reversing row. Going below zero needs a manager or the owner and a reason.
 
-The cost per piece is typed on the packing line. The owner approves it into `sku_cost_history`. Stock-in does not wait for that. Lot cost (fabric issued, approved charges, and approved expenses linked to the lot) is compared with typed cost times pieces. The difference is a check, not a block. Those figures stay off the screen until sign-in, the same way bill-line cost does. A production-category expense with a lot is lot cost. The same category with no lot stays production extra.
+The cost per piece is typed on the packing line. The Owner or a Manager approves it into `sku_cost_history`, and that person is not the one who typed it unless they are the Owner. Stock-in does not wait for that. Lot cost (fabric issued, approved charges, and approved expenses linked to the lot) is compared with typed cost times pieces. The difference is a check, not a block. Those figures are included only for the Owner. A production-category expense with a lot is lot cost. The same category with no lot stays production extra.
 
 The spec maps today's tracker rows. It does not define a file importer, so there is no production import command. Example lots `L-EX-001` and `L-EX-002` are synthetic. Remove them with `pnpm db:purge-example`.
 
-Sign-in is not built. Fabric, charges, payments, and typed cost use `accountant.placeholder@selection.pk`. Stages, packing, and stock-in use `manager.placeholder@selection.pk`. Approval uses `owner.placeholder@selection.pk`. The approver is a different person, unless they are the owner. Typed SKU cost is approved only by the owner.
+Fabric, charges, payments, and typed cost store the signed-in user. Warehouse can pack and stock a batch. Stages stay with the Owner and Manager. Approval stores the approver. The approver is a different person, unless they are the Owner.
 
 Each of those imports records a source summary on the run: orders by status, sale and COD, shipments per courier, return scans, receipts and not-found, the physical count per SKU, and, for a courier statement, the statement net and COD. The cutover screen (`/import/reconcile`) compares that summary with the live database. A difference with no review row is highlighted. Open opening-stock review rows are listed as blocking Shopify stock sync. Other open queues are listed and can stay open. The screen is read-only: the Manager and the Owner can view it, and it does not turn the Shopify switch on. Export is a CSV from the same page.
 

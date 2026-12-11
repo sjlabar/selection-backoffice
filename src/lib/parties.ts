@@ -1,4 +1,5 @@
 import { ACCOUNTANT_ACTOR_EMAIL, MANAGER_ACTOR_EMAIL, OWNER_ACTOR_EMAIL } from "@/lib/actors";
+import { actingUserId } from "@/lib/request-actor";
 import { query, withTransaction } from "@/lib/db";
 import type { PartyBillType, PartyListFilters } from "@/lib/party-format";
 import type { PoolClient } from "pg";
@@ -181,11 +182,11 @@ export type SaveBillInput = {
   overrideReason: string;
 };
 
-async function actorId(client: PoolClient, email: string): Promise<string> {
-  const found = await client.query<{ id: string }>(`SELECT id::text AS id FROM users WHERE email = $1`, [email]);
-  const id = found.rows[0]?.id;
-  if (!id) throw new Error("The placeholder user is missing. Run migrations.");
-  return id;
+function actorId(_client: PoolClient, email: string): string {
+  if (email === OWNER_ACTOR_EMAIL) return actingUserId("set_party_opening");
+  if (email === MANAGER_ACTOR_EMAIL) return actingUserId("manage_parties");
+  if (email === ACCOUNTANT_ACTOR_EMAIL) return actingUserId("edit_parties");
+  throw new Error("Sign in is required.");
 }
 
 export function listParties(filters: PartyListFilters): Promise<PartyListRow[]> {
@@ -605,8 +606,8 @@ async function resolvePayments(client: PoolClient, payments: PaymentInput[]): Pr
 
 export async function savePartyBill(input: SaveBillInput): Promise<string> {
   return withTransaction(async (client) => {
-    const email = input.billId || input.negativeOverride ? MANAGER_ACTOR_EMAIL : ACCOUNTANT_ACTOR_EMAIL;
-    const actor = await actorId(client, email);
+    const actor = input.billId ? actingUserId("manage_parties") : actingUserId("edit_parties");
+    if (input.negativeOverride) actingUserId("approve");
     const lines = await resolveLines(client, input.lines);
     const payments = await resolvePayments(client, input.payments);
     const saved = await client.query<{ id: string }>(

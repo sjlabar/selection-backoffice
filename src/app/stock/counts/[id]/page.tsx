@@ -8,6 +8,7 @@ import { listLocations, listSkuOptions, type LocationOption, type SkuOption } fr
 import { formatQty } from "@/lib/stock-format";
 import { getCountSession, listCountLines, type CountLineRow, type CountSessionDetail } from "@/lib/stock-counts";
 
+import { CsrfField } from "@/components/csrf-field";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -114,6 +115,7 @@ export default async function OpeningCountPage({
         <section className="panel">
           <h2>Add a line</h2>
           <form className="form-grid" action={saveCountLine}>
+            <CsrfField />
             <input type="hidden" name="session_id" value={id} />
             <label>
               SKU
@@ -214,6 +216,7 @@ export default async function OpeningCountPage({
             at a counted location to opening review. Stock stays as it is.
           </p>
           <form action={submitCount}>
+            <CsrfField />
             <input type="hidden" name="session_id" value={id} />
             <button type="submit">Submit count</button>
           </form>
@@ -224,22 +227,12 @@ export default async function OpeningCountPage({
         <section className="panel">
           <h2>Approve</h2>
           <p className="muted">
-            Sign-in is not built. Approval is the manager or the owner placeholder, and it has to be
-            a different person from whoever submitted, unless they are the owner.
+            A manager or the owner approves this. It has to be a different person from whoever submitted,
+            unless they are the owner.
           </p>
           <form className="form-grid" action={approveCount}>
+            <CsrfField />
             <input type="hidden" name="session_id" value={id} />
-            <fieldset>
-              <legend>Approve as</legend>
-              <label className="choice">
-                <input type="radio" name="as_role" value="manager" defaultChecked />
-                Manager placeholder
-              </label>
-              <label className="choice">
-                <input type="radio" name="as_role" value="owner" />
-                Owner placeholder
-              </label>
-            </fieldset>
             <div className="form-actions">
               <button type="submit">Approve and post opening stock</button>
             </div>

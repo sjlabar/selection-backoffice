@@ -21,6 +21,7 @@ import {
   returnReasonLabel,
 } from "@/lib/returns-format";
 
+import { CsrfField } from "@/components/csrf-field";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -106,6 +107,7 @@ export default async function ReturnsPage({
           <p className="muted">{batchNo ? `Batch ${batchNo}` : "A batch opens on the first scan."}</p>
         </div>
         <form className="form-grid" action={scanCn}>
+          <CsrfField />
           <label>
             CN
             <input
@@ -122,6 +124,7 @@ export default async function ReturnsPage({
           </div>
         </form>
         <form action={startBatch} className="form-actions">
+          <CsrfField />
           <button className="button-secondary" type="submit">
             New batch
           </button>
@@ -144,6 +147,7 @@ export default async function ReturnsPage({
               {matches.map((match) => (
                 <li key={match.shipment_id}>
                   <form action={scanCn} className="inline-form">
+                    <CsrfField />
                     <input type="hidden" name="cn" value={cn} />
                     <input type="hidden" name="courier_id" value={match.courier_id} />
                     <button type="submit">
@@ -169,6 +173,7 @@ export default async function ReturnsPage({
 
         {showForm && draft ? (
           <form className="form-grid" action={saveReceipt}>
+            <CsrfField />
             <p className="result-ok">
               OK {orderNumbers(draft)}
               {draft.courier ? ` · ${draft.courier}` : ""}
@@ -284,6 +289,7 @@ export default async function ReturnsPage({
         ) : null}
 
         <form className="form-grid" action={findOrder}>
+          <CsrfField />
           <label>
             No CN — order number
             <input name="order_no" autoComplete="off" placeholder="#9002 or M-9001" />
@@ -379,6 +385,7 @@ export default async function ReturnsPage({
                       <div className="stack">
                         {row.shipment_exists_now ? (
                           <form action={scanCn} className="inline-form">
+                            <CsrfField />
                             <input type="hidden" name="cn" value={row.cn_norm} />
                             <button type="submit">Receive this CN</button>
                           </form>
@@ -386,11 +393,13 @@ export default async function ReturnsPage({
                           <p className="muted">No shipment yet.</p>
                         )}
                         <form action={findOrder} className="inline-form">
+                          <CsrfField />
                           <input type="hidden" name="link_id" value={row.id} />
                           <input name="order_no" aria-label={`Order for ${row.cn_norm}`} placeholder="Order #" />
                           <button type="submit">Link to order</button>
                         </form>
                         <form action={closeNotFound} className="inline-form">
+                          <CsrfField />
                           <input type="hidden" name="queue_id" value={row.id} />
                           <input name="note" aria-label={`Note for ${row.cn_norm}`} placeholder="Note" />
                           <button className="button-secondary" type="submit" name="status" value="scan_error">

@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { updateBill } from "@/app/parties/actions";
 import { BillForm, type BillAccountChoice, type BillPartyChoice } from "@/app/parties/bill-form";
 import { safeDbError } from "@/lib/db";
+import { getSession } from "@/lib/session";
 import { listMoneyAccounts } from "@/lib/expenses";
 import { isOrderId } from "@/lib/order-format";
 import { getBill, listPartyOptions, type BillDetail } from "@/lib/parties";
@@ -77,6 +78,7 @@ export default async function EditBillPage({
         parties={parties}
         accounts={accounts}
         submitLabel="Save edit"
+        csrfToken={(await getSession())?.csrfToken ?? ""}
         defaults={{
           billId: bill.id,
           billType: bill.bill_type,

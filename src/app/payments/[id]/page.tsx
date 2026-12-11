@@ -22,6 +22,7 @@ import {
   type StatementLineRow,
 } from "@/lib/settlements";
 
+import { CsrfField } from "@/components/csrf-field";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -160,6 +161,7 @@ export default async function StatementPage({
             above PKR 1 stays pending. Prepaid orders stay paid.
           </p>
           <form action={markStatementReceived}>
+            <CsrfField />
             <input type="hidden" name="settlement_id" value={statement.id} />
             <p className="form-actions">
               <button type="submit">Mark received</button>
@@ -176,6 +178,7 @@ export default async function StatementPage({
             amount is flagged.
           </p>
           <form className="form-grid" action={recordBankReceipt}>
+            <CsrfField />
             <input type="hidden" name="settlement_id" value={statement.id} />
             <p>
               <label htmlFor="money_account_id">Account</label>
@@ -235,6 +238,7 @@ export default async function StatementPage({
                   approval. COD statement charges are not entered here.
                 </p>
                 <form className="form-grid" action={recordNoncodExpense}>
+                  <CsrfField />
                   <input type="hidden" name="settlement_id" value={statement.id} />
                   <p>
                     <label htmlFor="noncod_amount">Amount</label>

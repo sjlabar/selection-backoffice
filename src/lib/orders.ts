@@ -62,6 +62,9 @@ export type OrderLineRow = {
   sku_text_raw: string | null;
   needs_review: boolean;
   removed_at: Date | null;
+  unit_cost_snapshot?: string | null;
+  line_profit?: string | null;
+  margin_pct?: string | null;
 };
 
 export type OrderShipmentRow = {
@@ -172,7 +175,7 @@ export async function listOrders(filters: OrderListFilters): Promise<OrderListRe
   return { rows: truncated ? rows.slice(0, LIST_LIMIT) : rows, truncated };
 }
 
-export async function getOrderDetail(id: string): Promise<{
+export async function getOrderDetail(id: string, includeCost = false): Promise<{
   order: OrderHeader;
   lines: OrderLineRow[];
   history: OrderHistoryRow[];
@@ -233,7 +236,34 @@ export async function getOrderDetail(id: string): Promise<{
       ORDER BY ol.line_no
       `,
       [id],
-    ),
+    ).then(async (rows) => {
+      if (!includeCost) return rows;
+      const costs = await query<{ id: string; unit_cost_snapshot: string | null; line_profit: string | null; margin_pct: string | null }>(
+        `
+        SELECT id::text,
+               unit_cost_snapshot::text,
+               CASE
+                 WHEN unit_cost_snapshot IS NULL THEN NULL
+                 ELSE (unit_price * qty - line_discount - unit_cost_snapshot * qty)::text
+               END AS line_profit,
+               CASE
+                 WHEN unit_cost_snapshot IS NULL OR (unit_price * qty - line_discount) = 0 THEN NULL
+                 ELSE round(((unit_price * qty - line_discount - unit_cost_snapshot * qty) * 100)
+                   / (unit_price * qty - line_discount), 1)::text
+               END AS margin_pct
+        FROM order_lines
+        WHERE order_id = $1::bigint
+        `,
+        [id],
+      );
+      const byId = new Map(costs.map((row) => [row.id, row]));
+      return rows.map((row) => {
+        const cost = byId.get(row.id);
+        return cost
+          ? { ...row, unit_cost_snapshot: cost.unit_cost_snapshot, line_profit: cost.line_profit, margin_pct: cost.margin_pct }
+          : row;
+      });
+    }),
     query<OrderHistoryRow>(
       `
       SELECT

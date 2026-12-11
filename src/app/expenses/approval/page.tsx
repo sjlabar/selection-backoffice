@@ -14,6 +14,7 @@ import {
   type ProductionExtraRow,
 } from "@/lib/expenses";
 
+import { CsrfField } from "@/components/csrf-field";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -62,7 +63,7 @@ export default async function ExpenseApprovalPage({
         <p className="eyebrow">Expenses</p>
         <h1>Approval queue</h1>
         <p className="lede">
-          Submitted expenses wait here. Approving is the owner placeholder until sign-in exists. The
+          Submitted expenses wait here. The Owner or a Manager approves them. The
           approver has to be a different person, unless they are the owner. SadaPay tax rows follow
           their Meta Ads row and are not approved on their own. Only approved rows count in the
           monthly totals.
@@ -81,7 +82,9 @@ export default async function ExpenseApprovalPage({
 
       <section id="pending">
         <h2>Pending approval</h2>
-        <form id="approve-batch" action={approveSelected} />
+        <form id="approve-batch" action={approveSelected}>
+          <CsrfField />
+        </form>
         <div className="table-wrap">
           <table>
             <thead>
@@ -126,6 +129,7 @@ export default async function ExpenseApprovalPage({
                         <span className="muted">Follows the Meta Ads row</span>
                       ) : (
                         <form className="inline-form" action={sendExpenseBack}>
+                          <CsrfField />
                           <input type="hidden" name="expense_id" value={row.id} />
                           <input type="hidden" name="back" value="/expenses/approval" />
                           <input name="reason" placeholder="Reason" required />
@@ -186,6 +190,7 @@ export default async function ExpenseApprovalPage({
                         <span className="muted">Follows the Meta Ads row</span>
                       ) : (
                         <form action={submitDraft}>
+                          <CsrfField />
                           <input type="hidden" name="expense_id" value={row.id} />
                           <input type="hidden" name="back" value="/expenses/approval" />
                           <button type="submit">Submit</button>

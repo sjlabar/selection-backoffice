@@ -14,8 +14,11 @@ import { safeDbError } from "@/lib/db";
 import { formatPktDate, isExampleText } from "@/lib/format";
 import { expenseStatusLabel } from "@/lib/expense-format";
 import { isOrderId } from "@/lib/order-format";
+import { hasPermission } from "@/lib/permissions";
 import { getLot, listActiveSkus, listPackingBatches, type LotDetail, type PackingBatch, type SkuOption } from "@/lib/production";
+import { getSession } from "@/lib/session";
 
+import { CsrfField } from "@/components/csrf-field";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -43,11 +46,16 @@ export default async function PackingPage({
   let batches: PackingBatch[] = [];
   let skus: SkuOption[] = [];
   let loadError: string | null = null;
+  const session = await getSession().catch(() => null);
+  const includeCost = session ? hasPermission(session.roles, "view_cost_and_profit") : false;
+  const canTypeCost = session ? hasPermission(session.roles, "edit_production") : false;
+  const canApproveCost = session ? hasPermission(session.roles, "approve") : false;
+
   try {
     const found = await getLot(id);
     lot = found;
     if (found) {
-      [batches, skus] = await Promise.all([listPackingBatches(id), listActiveSkus()]);
+      [batches, skus] = await Promise.all([listPackingBatches(id, includeCost), listActiveSkus()]);
     }
   } catch (err) {
     loadError = safeDbError(err);
@@ -73,8 +81,8 @@ export default async function PackingPage({
         </h1>
         <p className="lede">
           Stock goes into the warehouse only when the packing stage is done and the batch is marked
-          stocked. A history batch posts no movement. Typed cost is approved by the owner after
-          stock-in, and the amount stays off this screen until sign-in.
+          stocked. A history batch posts no movement. The Owner or a Manager approves typed cost after
+          stock-in. The amount is shown only to the Owner.
         </p>
       </header>
 
@@ -88,14 +96,15 @@ export default async function PackingPage({
       ) : null}
 
       <p className="muted">
-        Lot cost against typed cost times pieces is a check, not a block. Those figures stay hidden
-        until sign-in.
+        Lot cost against typed cost times pieces is a check, not a block. Those figures are shown
+        only to the Owner.
       </p>
 
       {lot.status === "open" ? (
         <section className="panel">
           <h2>New batch</h2>
           <form className="form-grid" action={createPackingBatch}>
+            <CsrfField />
             <input type="hidden" name="lot_id" value={lot.id} />
             <p>
               <label htmlFor="batch_no">Batch</label>
@@ -152,17 +161,22 @@ export default async function PackingPage({
                     <tr key={line.id}>
                       <td>{line.sku_code}</td>
                       <td>{line.qty_packed}</td>
-                      <td>{expenseStatusLabel(line.cost_status)}</td>
+                      <td>
+                        {expenseStatusLabel(line.cost_status)}
+                        {includeCost && line.unit_cost ? ` · ${line.unit_cost}` : ""}
+                      </td>
                       <td>
                         {batch.status === "draft" ? (
                           <form action={deletePackedLine} className="inline-form">
+                            <CsrfField />
                             <input type="hidden" name="lot_id" value={lot.id} />
                             <input type="hidden" name="line_id" value={line.id} />
                             <button type="submit">Remove</button>
                           </form>
                         ) : null}
-                        {line.cost_status !== "approved" && batch.status !== "voided" ? (
+                        {canTypeCost && line.cost_status !== "approved" && batch.status !== "voided" ? (
                           <form action={saveTypedCost} className="inline-form">
+                            <CsrfField />
                             <input type="hidden" name="lot_id" value={lot.id} />
                             <input type="hidden" name="line_id" value={line.id} />
                             <input name="unit_cost" inputMode="decimal" placeholder="Cost / pc" required />
@@ -174,8 +188,9 @@ export default async function PackingPage({
                             </button>
                           </form>
                         ) : null}
-                        {line.cost_status === "submitted" ? (
+                        {canApproveCost && line.cost_status === "submitted" ? (
                           <form action={approveTypedCost} className="inline-form">
+                            <CsrfField />
                             <input type="hidden" name="lot_id" value={lot.id} />
                             <input type="hidden" name="line_id" value={line.id} />
                             <button type="submit">Approve cost</button>
@@ -191,6 +206,7 @@ export default async function PackingPage({
 
           {batch.status === "draft" ? (
             <form className="inline-form" action={addPackedLine}>
+              <CsrfField />
               <input type="hidden" name="lot_id" value={lot.id} />
               <input type="hidden" name="batch_id" value={batch.id} />
               <select name="sku_id" defaultValue="" required>
@@ -208,6 +224,7 @@ export default async function PackingPage({
 
           {batch.status === "draft" && batch.stage_status !== "done" ? (
             <form action={markPackingDone}>
+              <CsrfField />
               <input type="hidden" name="lot_id" value={lot.id} />
               <input type="hidden" name="batch_id" value={batch.id} />
               <button type="submit">Mark packing complete</button>
@@ -215,6 +232,7 @@ export default async function PackingPage({
           ) : null}
           {batch.status === "draft" && batch.stage_status === "done" ? (
             <form action={markBatchStocked}>
+              <CsrfField />
               <input type="hidden" name="lot_id" value={lot.id} />
               <input type="hidden" name="batch_id" value={batch.id} />
               <button type="submit">
@@ -224,6 +242,7 @@ export default async function PackingPage({
           ) : null}
           {batch.status !== "voided" ? (
             <form className="inline-form" action={voidPackedBatch}>
+              <CsrfField />
               <input type="hidden" name="lot_id" value={lot.id} />
               <input type="hidden" name="batch_id" value={batch.id} />
               <input name="reason" placeholder="Void reason" required />

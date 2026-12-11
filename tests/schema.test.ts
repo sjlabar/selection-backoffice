@@ -76,6 +76,7 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
         "import_row_links",
         "import_runs",
         "loadsheets",
+        "login_attempts",
         "lot_charges",
         "lot_fabric_issues",
         "lot_packing_batches",
@@ -102,6 +103,7 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
         "role_permissions",
         "roles",
         "schema_migrations",
+        "sessions",
         "settlement_adjustments",
         "settlement_bank_links",
         "settlement_import_files",
@@ -121,6 +123,7 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
         "stock_movements",
         "stock_opening_review",
         "supplier_payments",
+        "user_roles",
         "users",
       ],
     );

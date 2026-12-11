@@ -1,4 +1,4 @@
-import { WAREHOUSE_ACTOR_EMAIL } from "@/lib/actors";
+import { actingUserId } from "@/lib/request-actor";
 import { query, withTransaction } from "@/lib/db";
 import type { ReturnKind, ReturnReason } from "@/lib/returns-format";
 
@@ -116,13 +116,8 @@ export function returnError(err: unknown): string {
   return "Could not save. Check the form and try again.";
 }
 
-async function actorId(): Promise<string> {
-  const rows = await query<{ id: string }>(`SELECT id::text FROM users WHERE email = $1`, [
-    WAREHOUSE_ACTOR_EMAIL,
-  ]);
-  const id = rows[0]?.id;
-  if (!id) throw new Error("The dispatch placeholder user is missing. Run migrations.");
-  return id;
+function actorId(): string {
+  return actingUserId("scan_returns");
 }
 
 export async function latestOpenBatch(): Promise<OpenReturnBatch | null> {

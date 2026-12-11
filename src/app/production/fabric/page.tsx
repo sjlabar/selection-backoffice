@@ -6,6 +6,7 @@ import { formatPktDate, formatPkr, isExampleText } from "@/lib/format";
 import { expenseStatusLabel } from "@/lib/expense-format";
 import { listFabricPurchases, listSuppliers, type FabricPurchaseRow, type PartyOption } from "@/lib/production";
 
+import { CsrfField } from "@/components/csrf-field";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -63,6 +64,7 @@ export default async function FabricPage({
       <section className="panel">
         <h2>New purchase</h2>
         <form className="form-grid" action={createFabricPurchase}>
+          <CsrfField />
           <p>
             <label htmlFor="purchase_date">Date</label>
             <input id="purchase_date" name="purchase_date" type="date" required />
@@ -112,8 +114,8 @@ export default async function FabricPage({
           </p>
         </form>
         <p className="muted">
-          Until sign-in exists, entry is the accountant placeholder. Approval is the owner
-          placeholder, and that person is not the one who entered it.
+          Entry is stored under your name. The Owner or a Manager approves it, and that person is
+          not the one who entered it unless they are the Owner.
         </p>
       </section>
 

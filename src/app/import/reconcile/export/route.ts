@@ -1,18 +1,13 @@
-import { loadCutover, viewerMaySeeCutover } from "@/lib/cutover-load";
-import { parseViewerRole, reconcileToCsv } from "@/lib/cutover";
+import { denyRequest } from "@/lib/guard";
+import { loadCutover } from "@/lib/cutover-load";
+import { reconcileToCsv } from "@/lib/cutover";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function GET(request: Request): Promise<Response> {
-  const role = parseViewerRole(new URL(request.url).searchParams.get("as") ?? undefined);
-  if (!role) {
-    return new Response("The cutover reconcile is for the Manager and the Owner.\n", { status: 403 });
-  }
-  const allowed = await viewerMaySeeCutover(role);
-  if (!allowed) {
-    return new Response("The cutover reconcile is for the Manager and the Owner.\n", { status: 403 });
-  }
+  const denied = await denyRequest(request);
+  if (denied) return denied;
   const csv = reconcileToCsv(await loadCutover());
   return new Response(csv, {
     status: 200,

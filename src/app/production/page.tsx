@@ -5,6 +5,7 @@ import { isExampleText } from "@/lib/format";
 import { hasLotFilters, parseLotFilters, stageLabel } from "@/lib/production-format";
 import { listLots, type LotListRow } from "@/lib/production";
 
+import { CsrfField } from "@/components/csrf-field";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -132,6 +133,7 @@ export default async function ProductionPage({
       <section className="panel">
         <h2>New lot</h2>
         <form className="form-grid" action={createLot}>
+          <CsrfField />
           <p>
             <label htmlFor="design_name">Design</label>
             <input id="design_name" name="design_name" required />
@@ -152,7 +154,7 @@ export default async function ProductionPage({
             <button type="submit">Save lot</button>
           </p>
         </form>
-        <p className="muted">Until sign-in exists, this is saved as the manager placeholder.</p>
+        <p className="muted">This is saved under your name. The Owner or a Manager can open a lot.</p>
       </section>
     </div>
   );

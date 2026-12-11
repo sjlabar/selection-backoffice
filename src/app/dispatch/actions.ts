@@ -1,5 +1,6 @@
 "use server";
 
+import { requireActor } from "@/lib/guard";
 import { redirect } from "next/navigation";
 import { isOrderId } from "@/lib/order-format";
 import {
@@ -54,6 +55,7 @@ function blankToNull(value: string): string | null {
 }
 
 export async function bookShipment(formData: FormData): Promise<void> {
+  await requireActor(formData, "book_dispatch");
   const orderIds = ids(formData, "order_id");
   const deliveryMethod = first(formData, "delivery_method");
   const courierId = first(formData, "courier_id");
@@ -113,6 +115,7 @@ export async function bookShipment(formData: FormData): Promise<void> {
 }
 
 export async function buildLoadsheet(formData: FormData): Promise<void> {
+  await requireActor(formData, "book_dispatch");
   const shipmentIds = ids(formData, "shipment_id");
   const target = first(formData, "target");
   const accountId = first(formData, "courier_account_id");
@@ -152,6 +155,7 @@ export async function buildLoadsheet(formData: FormData): Promise<void> {
 }
 
 export async function confirmHandover(formData: FormData): Promise<void> {
+  await requireActor(formData, "hand_over_dispatch");
   const loadsheetId = first(formData, "loadsheet_id");
   const handedTo = first(formData, "handed_over_to");
   const pickupRaw = first(formData, "pickup_at");
@@ -185,6 +189,7 @@ export async function confirmHandover(formData: FormData): Promise<void> {
 }
 
 export async function confirmHandDelivery(formData: FormData): Promise<void> {
+  await requireActor(formData, "hand_over_dispatch");
   const shipmentId = first(formData, "shipment_id");
   if (!isOrderId(shipmentId)) {
     redirectDispatch({ error: "That parcel was not found." }, "hand");
@@ -204,6 +209,7 @@ export async function confirmHandDelivery(formData: FormData): Promise<void> {
 }
 
 export async function savePendingCn(formData: FormData): Promise<void> {
+  await requireActor(formData, "book_dispatch");
   const shipmentId = first(formData, "shipment_id");
   const cn = first(formData, "cn");
   const cnOverride = formData.get("cn_override") === "1";

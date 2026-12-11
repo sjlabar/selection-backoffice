@@ -64,12 +64,14 @@ export function BillForm({
   accounts,
   defaults,
   submitLabel,
+  csrfToken,
 }: {
   action: (formData: FormData) => void | Promise<void>;
   parties: BillPartyChoice[];
   accounts: BillAccountChoice[];
   defaults: BillFormDefaults;
   submitLabel: string;
+  csrfToken: string;
 }) {
   const [billType, setBillType] = useState(defaults.billType);
   const [partyId, setPartyId] = useState(defaults.partyId);
@@ -107,6 +109,7 @@ export function BillForm({
 
   return (
     <form action={action} className="stack">
+      <input type="hidden" name="csrf" value={csrfToken} />
       {defaults.billId ? <input type="hidden" name="bill_id" value={defaults.billId} /> : null}
       <section className="panel">
         <div className="form-grid">
@@ -356,8 +359,8 @@ export function BillForm({
           <button type="submit">{submitLabel}</button>
         </p>
         <p className="muted">
-          Sign-in is not built. A new bill is stored as the accountant. An edit, a void, and a negative-stock override
-          are stored as the manager.
+          A new bill is stored under your name. An edit, a void, and a negative-stock override
+          need the Owner or a Manager, and they are stored under your name.
         </p>
       </section>
     </form>

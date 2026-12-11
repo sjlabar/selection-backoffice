@@ -1,5 +1,6 @@
 "use server";
 
+import { rethrowAuth, requireActor } from "@/lib/guard";
 import { redirect } from "next/navigation";
 import { isOrderId } from "@/lib/order-format";
 import {
@@ -34,17 +35,20 @@ function redirectReturns(values: Record<string, string | undefined>, hash?: stri
   redirect(`/returns${qs ? `?${qs}` : ""}${hash ? `#${hash}` : ""}`);
 }
 
-export async function startBatch(): Promise<void> {
+export async function startBatch(formData: FormData): Promise<void> {
+  await requireActor(formData, "scan_returns");
   let batchNo: string;
   try {
     batchNo = await openNewReturnBatch();
   } catch (err) {
+    rethrowAuth(err);
     redirectReturns({ error: returnError(err) }, "scan");
   }
   redirectReturns({ notice: `Batch ${batchNo} is open.` }, "scan");
 }
 
 export async function scanCn(formData: FormData): Promise<void> {
+  await requireActor(formData, "scan_returns");
   const cn = first(formData, "cn");
   const courierId = first(formData, "courier_id");
   if (cn.length === 0) {
@@ -57,6 +61,7 @@ export async function scanCn(formData: FormData): Promise<void> {
   try {
     outcome = await scanReturnCn(cn, courierId || null);
   } catch (err) {
+    rethrowAuth(err);
     redirectReturns({ error: returnError(err), cn }, "scan");
   }
   if (outcome.kind === "choose") {
@@ -75,6 +80,7 @@ export async function scanCn(formData: FormData): Promise<void> {
 }
 
 export async function findOrder(formData: FormData): Promise<void> {
+  await requireActor(formData, "scan_returns");
   const orderNo = first(formData, "order_no");
   const linkId = first(formData, "link_id");
   if (orderNo.length === 0) {
@@ -102,6 +108,7 @@ export async function findOrder(formData: FormData): Promise<void> {
 }
 
 export async function saveReceipt(formData: FormData): Promise<void> {
+  await requireActor(formData, "scan_returns");
   const shipmentId = first(formData, "shipment_id");
   const orderId = first(formData, "order_id");
   const scanId = first(formData, "scan_id");
@@ -207,6 +214,7 @@ export async function saveReceipt(formData: FormData): Promise<void> {
 }
 
 export async function closeNotFound(formData: FormData): Promise<void> {
+  await requireActor(formData, "scan_returns");
   const queueId = first(formData, "queue_id");
   const status = first(formData, "status");
   const note = first(formData, "note");

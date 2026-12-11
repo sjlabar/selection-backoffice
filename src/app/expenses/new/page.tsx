@@ -13,6 +13,7 @@ import {
 } from "@/lib/expenses";
 import { listLotOptions, type LotOption } from "@/lib/production";
 
+import { CsrfField } from "@/components/csrf-field";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -77,6 +78,7 @@ export default async function NewExpensePage({
       <section className="panel">
         <h2>Entry</h2>
         <form className="form-grid" action={createExpense}>
+          <CsrfField />
           <p>
             <label htmlFor="expense_date">Date</label>
             <input id="expense_date" name="expense_date" type="date" required />
@@ -136,8 +138,7 @@ export default async function NewExpensePage({
           <p className="muted">
             A lot id is only for Production/Stitching extra and Printing extra. With a lot, the
             amount is lot cost, not an operating expense. With no lot, it is production extra.
-            Personal spending from a business account uses Misc. Until sign-in exists, this is saved
-            as the accountant placeholder.
+            Personal spending from a business account uses Misc. This is saved under your name.
           </p>
           <p className="form-actions">
             <button type="submit" name="submit_now" value="0">
@@ -157,6 +158,7 @@ export default async function NewExpensePage({
           {taxRate} of the amount. The tax follows this row. The Meta Marketing API is not called.
         </p>
         <form className="form-grid" action={saveMetaSpend}>
+          <CsrfField />
           <p>
             <label htmlFor="spend_date">Date</label>
             <input id="spend_date" name="spend_date" type="date" required />
@@ -186,6 +188,7 @@ export default async function NewExpensePage({
           approval. A second generate for the same month does nothing.
         </p>
         <form className="form-grid" action={createRecurringTemplate}>
+          <CsrfField />
           <p>
             <label htmlFor="template_name">Name</label>
             <input id="template_name" name="name" required />
@@ -232,6 +235,7 @@ export default async function NewExpensePage({
           </p>
         </form>
         <form className="inline-form" action={generateDrafts}>
+          <CsrfField />
           <label>
             Month
             <input name="month" type="month" required defaultValue={month} />
@@ -268,6 +272,7 @@ export default async function NewExpensePage({
                     <td>
                       {template.is_active ? (
                         <form action={stopTemplate}>
+                          <CsrfField />
                           <input type="hidden" name="template_id" value={template.id} />
                           <button type="submit">Stop</button>
                         </form>

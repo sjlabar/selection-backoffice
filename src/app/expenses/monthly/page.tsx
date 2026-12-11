@@ -12,6 +12,7 @@ import {
   type MonthlyPnlRow,
 } from "@/lib/expenses";
 
+import { CsrfField } from "@/components/csrf-field";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -168,8 +169,8 @@ export default async function MonthlyExpensesPage({
         <h2>Categories</h2>
         <p className="muted">
           Names can change. The code and the P&amp;L group stay, so the monthly columns do not break.
-          A retired category is hidden on the entry form and kept on old rows. Until sign-in exists,
-          these changes are saved as the owner placeholder.
+          A retired category is hidden on the entry form and kept on old rows. These changes are
+          saved under your name. The Owner or a Manager can change a category.
         </p>
         <div className="table-wrap">
           <table>
@@ -194,6 +195,7 @@ export default async function MonthlyExpensesPage({
                   <td>
                     {category.is_active && !category.is_auto_only ? (
                       <form action={retireCategory}>
+                        <CsrfField />
                         <input type="hidden" name="code" value={category.code} />
                         <button type="submit">Retire</button>
                       </form>
@@ -206,6 +208,7 @@ export default async function MonthlyExpensesPage({
         </div>
         <h3>Rename</h3>
         <form className="form-grid" action={renameCategory}>
+          <CsrfField />
           <p>
             <label htmlFor="rename_code">Code</label>
             <select id="rename_code" name="code" required>
@@ -226,6 +229,7 @@ export default async function MonthlyExpensesPage({
         </form>
         <h3>Add</h3>
         <form className="form-grid" action={createCategory}>
+          <CsrfField />
           <p>
             <label htmlFor="new_code">Code</label>
             <input id="new_code" name="code" required placeholder="STAFF_BONUS" />

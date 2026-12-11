@@ -16,6 +16,7 @@ import {
   type SupplierPaymentRow,
 } from "@/lib/production";
 
+import { CsrfField } from "@/components/csrf-field";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -114,6 +115,7 @@ export default async function PayablesPage({
       <section className="panel">
         <h2>Pay a supplier</h2>
         <form className="form-grid" action={createSupplierPayment}>
+          <CsrfField />
           <input type="hidden" name="back" value="/production/payables" />
           <p>
             <label htmlFor="party_id">Supplier</label>

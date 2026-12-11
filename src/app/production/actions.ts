@@ -1,6 +1,8 @@
 "use server";
 
-import { redirect } from "next/navigation";
+import { rethrowAuth, requireActor } from "@/lib/guard";
+import { hasPermission } from "@/lib/permissions";
+import { forbidden, redirect } from "next/navigation";
 import { parseMoney } from "@/lib/import-skus";
 import { isOrderId } from "@/lib/order-format";
 import { parseWholeQty } from "@/lib/party-format";
@@ -70,6 +72,7 @@ function requireId(value: string, back: string, label: string): string {
 }
 
 export async function createLot(formData: FormData): Promise<void> {
+  await requireActor(formData, "manage_production");
   const back = "/production";
   const designName = first(formData, "design_name");
   if (designName === "") go(back, { error: "A lot needs a design name." });
@@ -86,12 +89,14 @@ export async function createLot(formData: FormData): Promise<void> {
       notes: first(formData, "notes"),
     });
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: productionError(err) });
   }
   go(`/production/${id}`, { notice: "Lot saved." });
 }
 
 export async function updateLot(formData: FormData): Promise<void> {
+  await requireActor(formData, "manage_production");
   const id = requireId(first(formData, "lot_id"), "/production", "That lot");
   const back = `/production/${id}`;
   const designName = first(formData, "design_name");
@@ -108,12 +113,14 @@ export async function updateLot(formData: FormData): Promise<void> {
       notes: first(formData, "notes"),
     });
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: productionError(err) });
   }
   go(back, { notice: "Lot saved." });
 }
 
 export async function closeOrCancelLot(formData: FormData): Promise<void> {
+  await requireActor(formData, "manage_production");
   const id = requireId(first(formData, "lot_id"), "/production", "That lot");
   const back = `/production/${id}`;
   const status = first(formData, "status");
@@ -121,12 +128,14 @@ export async function closeOrCancelLot(formData: FormData): Promise<void> {
   try {
     await setLotStatus(id, status, first(formData, "reason"));
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: productionError(err) });
   }
   go(back, { notice: status === "closed" ? "Lot closed." : "Lot cancelled." });
 }
 
 export async function createFabricPurchase(formData: FormData): Promise<void> {
+  await requireActor(formData, "edit_production");
   const back = "/production/fabric";
   const supplierId = requireId(first(formData, "supplier_id"), back, "The supplier");
   const fabricType = first(formData, "fabric_type");
@@ -144,12 +153,14 @@ export async function createFabricPurchase(formData: FormData): Promise<void> {
       submit: first(formData, "submit_now") === "1",
     });
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: productionError(err) });
   }
   go(back, { notice: "Purchase saved." });
 }
 
 export async function issueLotFabric(formData: FormData): Promise<void> {
+  await requireActor(formData, "manage_production");
   const lotId = requireId(first(formData, "lot_id"), "/production", "That lot");
   const back = `/production/${lotId}`;
   try {
@@ -160,12 +171,14 @@ export async function issueLotFabric(formData: FormData): Promise<void> {
       issuedDate: requireDate(first(formData, "issued_date"), back),
     });
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: productionError(err) });
   }
   go(back, { notice: "Fabric issued to the lot." });
 }
 
 export async function saveLotStage(formData: FormData): Promise<void> {
+  await requireActor(formData, "manage_production");
   const lotId = requireId(first(formData, "lot_id"), "/production", "That lot");
   const back = `/production/${lotId}`;
   const stage = first(formData, "stage");
@@ -196,12 +209,14 @@ export async function saveLotStage(formData: FormData): Promise<void> {
       notes: first(formData, "notes"),
     });
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: productionError(err) });
   }
   go(back, { notice: "Stage saved. Stock is not posted here." });
 }
 
 export async function createLotCharge(formData: FormData): Promise<void> {
+  await requireActor(formData, "edit_production");
   const lotId = requireId(first(formData, "lot_id"), "/production", "That lot");
   const back = `/production/${lotId}`;
   const costType = first(formData, "cost_type");
@@ -220,12 +235,14 @@ export async function createLotCharge(formData: FormData): Promise<void> {
       submit: first(formData, "submit_now") === "1",
     });
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: productionError(err) });
   }
   go(back, { notice: "Charge saved." });
 }
 
 export async function createSupplierPayment(formData: FormData): Promise<void> {
+  await requireActor(formData, "edit_production");
   const back = productionPath(first(formData, "back"), "/production/payables");
   const lot = first(formData, "lot_id");
   try {
@@ -240,19 +257,23 @@ export async function createSupplierPayment(formData: FormData): Promise<void> {
       submit: first(formData, "submit_now") === "1",
     });
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: productionError(err) });
   }
   go(back, { notice: "Supplier payment saved." });
 }
 
 export async function decideProductionDoc(formData: FormData): Promise<void> {
+  const actor = await requireActor(formData, "edit_production");
   const back = productionPath(first(formData, "back"), "/production");
   const kind = first(formData, "kind");
   const action = first(formData, "action");
   if (!isProductionDocKind(kind) || !isProductionAction(action)) go(back, { error: "That action is not available." });
+  if (action !== "submit" && !hasPermission(actor.roles, "approve")) forbidden();
   try {
     await decideDocument(kind, requireId(first(formData, "doc_id"), back, "That document"), action, first(formData, "reason"));
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: productionError(err) });
   }
   const notice =
@@ -261,6 +282,7 @@ export async function decideProductionDoc(formData: FormData): Promise<void> {
 }
 
 export async function createPackingBatch(formData: FormData): Promise<void> {
+  await requireActor(formData, "pack_production");
   const lotId = requireId(first(formData, "lot_id"), "/production", "That lot");
   const back = `/production/${lotId}/packing`;
   const batchNo = parseWholeQty(first(formData, "batch_no") || "1");
@@ -274,12 +296,14 @@ export async function createPackingBatch(formData: FormData): Promise<void> {
       notes: first(formData, "notes"),
     });
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: productionError(err) });
   }
   go(back, { notice: "Batch saved. Stock is not in yet." });
 }
 
 export async function addPackedLine(formData: FormData): Promise<void> {
+  await requireActor(formData, "pack_production");
   const lotId = requireId(first(formData, "lot_id"), "/production", "That lot");
   const back = `/production/${lotId}/packing`;
   const qty = parseWholeQty(first(formData, "qty_packed"));
@@ -287,45 +311,53 @@ export async function addPackedLine(formData: FormData): Promise<void> {
   try {
     await addPackingLine(requireId(first(formData, "batch_id"), back, "That batch"), requireId(first(formData, "sku_id"), back, "That SKU"), qty);
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: productionError(err) });
   }
   go(back, { notice: "Line saved." });
 }
 
 export async function deletePackedLine(formData: FormData): Promise<void> {
+  await requireActor(formData, "pack_production");
   const lotId = requireId(first(formData, "lot_id"), "/production", "That lot");
   const back = `/production/${lotId}/packing`;
   try {
     await removePackingLine(requireId(first(formData, "line_id"), back, "That line"));
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: productionError(err) });
   }
   go(back, { notice: "Line removed." });
 }
 
 export async function markPackingDone(formData: FormData): Promise<void> {
+  await requireActor(formData, "pack_production");
   const lotId = requireId(first(formData, "lot_id"), "/production", "That lot");
   const back = `/production/${lotId}/packing`;
   try {
     await completePacking(requireId(first(formData, "batch_id"), back, "That batch"));
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: productionError(err) });
   }
   go(back, { notice: "Packing stage is done. Stock is still not in." });
 }
 
 export async function markBatchStocked(formData: FormData): Promise<void> {
+  await requireActor(formData, "pack_production");
   const lotId = requireId(first(formData, "lot_id"), "/production", "That lot");
   const back = `/production/${lotId}/packing`;
   try {
     await stockPacking(requireId(first(formData, "batch_id"), back, "That batch"));
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: productionError(err) });
   }
   go(back, { notice: "Batch stocked at the warehouse." });
 }
 
 export async function voidPackedBatch(formData: FormData): Promise<void> {
+  await requireActor(formData, "pack_production");
   const lotId = requireId(first(formData, "lot_id"), "/production", "That lot");
   const back = `/production/${lotId}/packing`;
   try {
@@ -336,12 +368,14 @@ export async function voidPackedBatch(formData: FormData): Promise<void> {
       first(formData, "override_reason"),
     );
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: productionError(err) });
   }
   go(back, { notice: "Batch voided." });
 }
 
 export async function saveTypedCost(formData: FormData): Promise<void> {
+  await requireActor(formData, "edit_production");
   const lotId = requireId(first(formData, "lot_id"), "/production", "That lot");
   const back = `/production/${lotId}/packing`;
   try {
@@ -351,17 +385,20 @@ export async function saveTypedCost(formData: FormData): Promise<void> {
       first(formData, "submit_now") === "1",
     );
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: productionError(err) });
   }
-  go(back, { notice: "Typed cost saved. The amount stays off this screen until sign-in." });
+  go(back, { notice: "Typed cost saved. Only the Owner sees the amount on this screen." });
 }
 
 export async function approveTypedCost(formData: FormData): Promise<void> {
+  await requireActor(formData, "approve");
   const lotId = requireId(first(formData, "lot_id"), "/production", "That lot");
   const back = `/production/${lotId}/packing`;
   try {
     await approvePackingCost(requireId(first(formData, "line_id"), back, "That line"));
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: productionError(err) });
   }
   go(back, { notice: "Typed cost approved." });

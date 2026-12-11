@@ -2,6 +2,7 @@ import Link from "next/link";
 import { createBill } from "@/app/parties/actions";
 import { BillForm, type BillAccountChoice, type BillPartyChoice } from "@/app/parties/bill-form";
 import { safeDbError } from "@/lib/db";
+import { getSession } from "@/lib/session";
 import { listMoneyAccounts } from "@/lib/expenses";
 import { isPartyBillType } from "@/lib/party-format";
 import { listPartyOptions } from "@/lib/parties";
@@ -65,6 +66,7 @@ export default async function NewBillPage({
         parties={parties}
         accounts={accounts}
         submitLabel="Save bill"
+        csrfToken={(await getSession())?.csrfToken ?? ""}
         defaults={{
           billId: null,
           billType,

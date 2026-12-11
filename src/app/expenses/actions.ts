@@ -1,5 +1,6 @@
 "use server";
 
+import { rethrowAuth, requireActor } from "@/lib/guard";
 import { redirect } from "next/navigation";
 import { expenseError, expenseMetadataSha256 } from "@/lib/expense-format";
 import {
@@ -72,6 +73,7 @@ function expenseFields(formData: FormData, back: string) {
 }
 
 export async function createExpense(formData: FormData): Promise<void> {
+  await requireActor(formData, "edit_expenses");
   const back = "/expenses/new";
   const fields = expenseFields(formData, back);
   const submit = first(formData, "submit_now") === "1";
@@ -79,12 +81,14 @@ export async function createExpense(formData: FormData): Promise<void> {
   try {
     id = await saveExpense({ ...fields, settlementId: null, submit });
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: expenseError(err) });
   }
   go(`/expenses/${id}`, { notice: submit ? "Submitted for approval." : "Saved as a draft." });
 }
 
 export async function updateExpense(formData: FormData): Promise<void> {
+  await requireActor(formData, "edit_expenses");
   const id = first(formData, "expense_id");
   if (!isOrderId(id)) go("/expenses", { error: "That expense was not found." });
   const back = `/expenses/${id}`;
@@ -92,24 +96,28 @@ export async function updateExpense(formData: FormData): Promise<void> {
   try {
     await editExpense(id, fields);
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: expenseError(err) });
   }
   go(back, { notice: "Saved. An approved expense goes back to submitted." });
 }
 
 export async function submitDraft(formData: FormData): Promise<void> {
+  await requireActor(formData, "edit_expenses");
   const id = first(formData, "expense_id");
   const back = first(formData, "back") || "/expenses/approval";
   if (!isOrderId(id)) go(back, { error: "That expense was not found." });
   try {
     await submitExpense(id);
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: expenseError(err) });
   }
   go(back, { notice: "Submitted for approval." });
 }
 
 export async function approveSelected(formData: FormData): Promise<void> {
+  await requireActor(formData, "approve");
   const ids = formData
     .getAll("expense_id")
     .filter((value): value is string => typeof value === "string" && isOrderId(value));
@@ -117,12 +125,14 @@ export async function approveSelected(formData: FormData): Promise<void> {
   try {
     await approveExpenses(ids);
   } catch (err) {
+    rethrowAuth(err);
     go("/expenses/approval", { error: expenseError(err) });
   }
   go("/expenses/approval", { notice: `Approved ${ids.length}.` });
 }
 
 export async function sendExpenseBack(formData: FormData): Promise<void> {
+  await requireActor(formData, "approve");
   const id = first(formData, "expense_id");
   const back = first(formData, "back") || "/expenses/approval";
   if (!isOrderId(id)) go(back, { error: "That expense was not found." });
@@ -131,12 +141,14 @@ export async function sendExpenseBack(formData: FormData): Promise<void> {
   try {
     await sendBackExpense(id, reason);
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: expenseError(err) });
   }
   go(back, { notice: "Sent back to draft." });
 }
 
 export async function voidSelectedExpense(formData: FormData): Promise<void> {
+  await requireActor(formData, "approve");
   const id = first(formData, "expense_id");
   if (!isOrderId(id)) go("/expenses", { error: "That expense was not found." });
   const back = `/expenses/${id}`;
@@ -145,24 +157,28 @@ export async function voidSelectedExpense(formData: FormData): Promise<void> {
   try {
     await voidExpense(id, reason);
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: expenseError(err) });
   }
   go(back, { notice: "Voided. The row is kept." });
 }
 
 export async function restoreSelectedExpense(formData: FormData): Promise<void> {
+  await requireActor(formData, "approve");
   const id = first(formData, "expense_id");
   if (!isOrderId(id)) go("/expenses", { error: "That expense was not found." });
   const back = `/expenses/${id}`;
   try {
     await restoreExpense(id);
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: expenseError(err) });
   }
   go(back, { notice: "Restored to submitted. It needs approval again." });
 }
 
 export async function reverseSelectedExpense(formData: FormData): Promise<void> {
+  await requireActor(formData, "edit_expenses");
   const id = first(formData, "expense_id");
   if (!isOrderId(id)) go("/expenses", { error: "That expense was not found." });
   const back = `/expenses/${id}`;
@@ -173,12 +189,14 @@ export async function reverseSelectedExpense(formData: FormData): Promise<void> 
   try {
     created = await reverseExpense(id, expenseDate, reason);
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: expenseError(err) });
   }
   go(`/expenses/${created}`, { notice: "Reversal submitted for approval. It counts as minus once approved." });
 }
 
 export async function attachReceipt(formData: FormData): Promise<void> {
+  await requireActor(formData, "edit_expenses");
   const id = first(formData, "expense_id");
   if (!isOrderId(id)) go("/expenses", { error: "That expense was not found." });
   const back = `/expenses/${id}`;
@@ -194,12 +212,14 @@ export async function attachReceipt(formData: FormData): Promise<void> {
       sha256: expenseMetadataSha256(fileName, receiptRef),
     });
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: expenseError(err) });
   }
   go(back, { notice: "Receipt metadata saved. The file itself is not stored." });
 }
 
 export async function saveMetaSpend(formData: FormData): Promise<void> {
+  await requireActor(formData, "edit_expenses");
   const back = "/expenses/new";
   const spendDate = requireDate(first(formData, "spend_date"), back);
   const amount = requireAmount(first(formData, "amount"), back);
@@ -212,12 +232,14 @@ export async function saveMetaSpend(formData: FormData): Promise<void> {
       notes: first(formData, "notes"),
     });
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: expenseError(err) });
   }
   go(`/expenses/${id}`, { notice: "Meta spend submitted. The SadaPay tax row follows it." });
 }
 
 export async function createRecurringTemplate(formData: FormData): Promise<void> {
+  await requireActor(formData, "edit_expenses");
   const back = "/expenses/new";
   const name = first(formData, "name");
   if (name === "") go(back, { error: "A template needs a name." });
@@ -245,12 +267,14 @@ export async function createRecurringTemplate(formData: FormData): Promise<void>
       startMonth: `${startMonth}-01`,
     });
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: expenseError(err) });
   }
   go("/expenses/new", { notice: "Template saved. Generate drafts when the month starts." });
 }
 
 export async function generateDrafts(formData: FormData): Promise<void> {
+  await requireActor(formData, "edit_expenses");
   const back = "/expenses/new";
   const month = first(formData, "month");
   if (!/^\d{4}-\d{2}$/.test(month)) go(back, { error: "The month is YYYY-MM." });
@@ -258,6 +282,7 @@ export async function generateDrafts(formData: FormData): Promise<void> {
   try {
     count = await generateRecurringDrafts(`${month}-01`);
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: expenseError(err) });
   }
   go("/expenses/approval", {
@@ -266,17 +291,20 @@ export async function generateDrafts(formData: FormData): Promise<void> {
 }
 
 export async function stopTemplate(formData: FormData): Promise<void> {
+  await requireActor(formData, "edit_expenses");
   const id = first(formData, "template_id");
   if (!isOrderId(id)) go("/expenses/new", { error: "That template was not found." });
   try {
     await deactivateRecurringTemplate(id);
   } catch (err) {
+    rethrowAuth(err);
     go("/expenses/new", { error: expenseError(err) });
   }
   go("/expenses/new", { notice: "Template stopped. Drafts already created stay." });
 }
 
 export async function renameCategory(formData: FormData): Promise<void> {
+  await requireActor(formData, "approve");
   const code = first(formData, "code").toUpperCase();
   const name = first(formData, "name");
   if (!/^[A-Z][A-Z0-9_]*$/.test(code) || name === "") {
@@ -285,12 +313,14 @@ export async function renameCategory(formData: FormData): Promise<void> {
   try {
     await renameExpenseCategory(code, name);
   } catch (err) {
+    rethrowAuth(err);
     go("/expenses/monthly", { error: expenseError(err) });
   }
   go("/expenses/monthly", { notice: "Category renamed. The code and the P&L group stay." });
 }
 
 export async function createCategory(formData: FormData): Promise<void> {
+  await requireActor(formData, "approve");
   const code = first(formData, "code").toUpperCase();
   const name = first(formData, "name");
   const pnlGroup = first(formData, "pnl_group");
@@ -300,17 +330,20 @@ export async function createCategory(formData: FormData): Promise<void> {
   try {
     await addExpenseCategory(code, name, pnlGroup);
   } catch (err) {
+    rethrowAuth(err);
     go("/expenses/monthly", { error: expenseError(err) });
   }
   go("/expenses/monthly", { notice: "Category added." });
 }
 
 export async function retireCategory(formData: FormData): Promise<void> {
+  await requireActor(formData, "approve");
   const code = first(formData, "code").toUpperCase();
   if (!/^[A-Z][A-Z0-9_]*$/.test(code)) go("/expenses/monthly", { error: "That category was not found." });
   try {
     await deactivateExpenseCategory(code);
   } catch (err) {
+    rethrowAuth(err);
     go("/expenses/monthly", { error: expenseError(err) });
   }
   go("/expenses/monthly", { notice: "Category retired. Old expenses keep it." });

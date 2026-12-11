@@ -1,5 +1,5 @@
 import "server-only";
-import { ACCOUNTANT_ACTOR_EMAIL } from "@/lib/actors";
+import { actingUserId } from "@/lib/request-actor";
 import { query, withTransaction } from "@/lib/db";
 import { chargeTotal } from "@/lib/settlement-format";
 import { lineNet, toPaisa, type Amounts } from "@/lib/settlement-sheet";
@@ -478,18 +478,13 @@ export function listDuplicateReviews(): Promise<DuplicateReviewRow[]> {
   `);
 }
 
-async function accountantId(client: {
-  query: (sql: string, params?: unknown[]) => Promise<{ rows: { id: string }[] }>;
-}): Promise<string> {
-  const rows = await client.query(`SELECT id::text AS id FROM users WHERE email = $1`, [ACCOUNTANT_ACTOR_EMAIL]);
-  const id = rows.rows[0]?.id;
-  if (!id) throw new Error("The accountant placeholder user is missing. Run migrations.");
-  return id;
+function accountantId(): string {
+  return actingUserId("edit_payments");
 }
 
 export async function markReceived(settlementId: string): Promise<void> {
   await withTransaction(async (client) => {
-    const actor = await accountantId(client);
+    const actor = accountantId();
     await client.query(`SELECT mark_settlement_received($1::bigint, $2::bigint)`, [settlementId, actor]);
   });
 }
@@ -505,7 +500,7 @@ export async function linkBankReceipt(input: {
   moneyAccountId: string;
 }): Promise<void> {
   await withTransaction(async (client) => {
-    const actor = await accountantId(client);
+    const actor = accountantId();
     await client.query(
       `SELECT link_settlement_bank_receipt(
          $1::bigint, $2, $3::date, $4::numeric, $5, $6, $7::numeric, $8::bigint, $9::bigint

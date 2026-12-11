@@ -1,8 +1,8 @@
 import "server-only";
 import type { PoolClient } from "pg";
-import { MANAGER_ACTOR_EMAIL } from "@/lib/actors";
 import { query, withTransaction } from "@/lib/db";
-import { DISPATCH_ACTOR_EMAIL } from "@/lib/dispatch-format";
+import { actingUserId } from "@/lib/request-actor";
+import type { Permission } from "@/lib/permissions";
 
 export type CourierOption = {
   id: string;
@@ -120,39 +120,12 @@ export function dispatchError(err: unknown): string {
   return "Could not save. Check the form and try again.";
 }
 
-async function actorId(): Promise<string> {
-  const rows = await query<{ id: string }>(
-    `SELECT id::text FROM users WHERE email = $1`,
-    [DISPATCH_ACTOR_EMAIL],
-  );
-  const id = rows[0]?.id;
-  if (!id) {
-    throw new Error("The dispatch placeholder user is missing. Run migrations.");
-  }
-  return id;
+function actorId(permission: Permission = "book_dispatch"): string {
+  return actingUserId(permission);
 }
 
-async function managerActorId(): Promise<string> {
-  const rows = await query<{ id: string }>(`SELECT id::text FROM users WHERE email = $1`, [
-    MANAGER_ACTOR_EMAIL,
-  ]);
-  const id = rows[0]?.id;
-  if (!id) {
-    throw new Error("The manager placeholder user is missing. Run migrations.");
-  }
-  return id;
-}
-
-async function actorIdOn(client: PoolClient): Promise<string> {
-  const result = await client.query<{ id: string }>(
-    `SELECT id::text FROM users WHERE email = $1`,
-    [DISPATCH_ACTOR_EMAIL],
-  );
-  const id = result.rows[0]?.id;
-  if (!id) {
-    throw new Error("The dispatch placeholder user is missing. Run migrations.");
-  }
-  return id;
+function actorIdOn(_client: PoolClient, permission: Permission = "book_dispatch"): string {
+  return actingUserId(permission);
 }
 
 export async function cnPatternMismatch(courierId: string, cnRaw: string): Promise<boolean> {
@@ -523,8 +496,9 @@ export async function handOverSheet(input: {
   overrideReason: string | null;
 }): Promise<DispatchResult> {
   try {
-    const actor = await actorId();
-    const overrideBy = input.negativeOverride ? await managerActorId() : null;
+    const actor = actorId("hand_over_dispatch");
+    if (input.negativeOverride) actingUserId("approve");
+    const overrideBy = input.negativeOverride ? actor : null;
     await query(
       `
       SELECT hand_over_loadsheet(
@@ -559,8 +533,9 @@ export async function handOverByHand(input: {
   overrideReason: string | null;
 }): Promise<DispatchResult> {
   try {
-    const actor = await actorId();
-    const overrideBy = input.negativeOverride ? await managerActorId() : null;
+    const actor = actorId("hand_over_dispatch");
+    if (input.negativeOverride) actingUserId("approve");
+    const overrideBy = input.negativeOverride ? actor : null;
     await query(
       `SELECT hand_over_hand_delivery($1::bigint, NULL, $2::bigint, $3::boolean, $4, $5::bigint)`,
       [input.shipmentId, actor, input.negativeOverride, input.overrideReason, overrideBy],

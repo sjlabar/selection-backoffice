@@ -16,6 +16,7 @@
     "db:migrate": "tsx scripts/migrate.ts",
     "db:seed": "tsx scripts/seed.ts",
     "db:purge-example": "tsx scripts/purge-example.ts",
+    "user:create-owner": "tsx scripts/create-owner.ts",
     "import:skus": "tsx scripts/import-skus.ts",
     "import:orders": "tsx scripts/import-orders.ts",
     "import:manual-orders": "tsx scripts/import-manual-orders.ts",
@@ -26,6 +27,7 @@
     "import:parties": "tsx scripts/import-parties.ts"
   },
   "dependencies": {
+    "@node-rs/argon2": "^2.2.2",
     "next": "^16.5.1",
     "pg": "^8.23.1",
     "react": "^19.3.1",

@@ -7,6 +7,7 @@ import { isOrderId } from "@/lib/order-format";
 import { ageingBucket, ageingBucketLabel, billTypeLabel, creditLimitWarning, type AgeingBucket } from "@/lib/party-format";
 import { getParty, listBills, listLedger, listOpenItems, type BillListRow, type LedgerRow, type OpenItemRow, type PartyDetail } from "@/lib/parties";
 
+import { CsrfField } from "@/components/csrf-field";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -225,10 +226,11 @@ export default async function PartyLedgerPage({
         <h2>Opening balance</h2>
         <p className="muted">
           Now {formatPkr(party.opening_balance)}
-          {party.opening_date ? ` on ${formatPktDate(party.opening_date)}` : ""}. Only the owner placeholder can change
+          {party.opening_date ? ` on ${formatPktDate(party.opening_date)}` : ""}. Only the Owner can change
           it. The bill screens cannot.
         </p>
         <form action={updateOpening} className="form-grid">
+          <CsrfField />
           <input type="hidden" name="party_id" value={party.id} />
           <p>
             <label htmlFor="opening_balance">Balance</label>

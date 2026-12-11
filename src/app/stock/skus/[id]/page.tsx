@@ -1,8 +1,10 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { safeDbError } from "@/lib/db";
-import { formatPktDateTime, isExampleText } from "@/lib/format";
+import { formatPktDateTime, formatPkr, isExampleText } from "@/lib/format";
 import { isOrderId } from "@/lib/order-format";
+import { hasPermission } from "@/lib/permissions";
+import { getSession } from "@/lib/session";
 import { getSkuStock, listMovements, type MovementRow, type SkuStockDetail } from "@/lib/stock";
 import { formatQty, movementLabel } from "@/lib/stock-format";
 
@@ -25,8 +27,11 @@ export default async function SkuStockPage({ params }: { params: Promise<{ id: s
   let movements: MovementRow[] = [];
   let error: string | null = null;
 
+  const session = await getSession().catch(() => null);
+  const includeCost = session ? hasPermission(session.roles, "view_cost_and_profit") : false;
+
   try {
-    sku = await getSkuStock(id);
+    sku = await getSkuStock(id, includeCost);
     if (sku) movements = await listMovements(id);
   } catch (err) {
     error = safeDbError(err);
@@ -86,7 +91,9 @@ export default async function SkuStockPage({ params }: { params: Promise<{ id: s
         <h2>Movements</h2>
         <p className="muted">
           Append-only. A pending adjustment is listed here and does not count until it is approved.
-          Cost stays hidden until sign-in exists.
+          {includeCost
+            ? `SKU cost ${sku?.unit_cost ? formatPkr(sku.unit_cost) : "is not set"}.`
+            : "Cost is not on this page. Only the Owner sees SKU cost."}
         </p>
         <div className="table-wrap">
           <table>

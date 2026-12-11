@@ -1,6 +1,8 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { Client } from "pg";
+import { EXAMPLE_STAFF, EXAMPLE_USER_PASSWORD } from "../src/lib/example-users";
+import { hashPassword } from "../src/lib/password";
 import { requireDatabaseUrl } from "./load-env";
 
 async function main(): Promise<void> {
@@ -15,6 +17,36 @@ async function main(): Promise<void> {
     await client.query("BEGIN");
     try {
       await client.query(sql);
+      const passwordHash = await hashPassword(EXAMPLE_USER_PASSWORD);
+      for (const person of EXAMPLE_STAFF) {
+        const primary = person.roles[0];
+        const inserted = await client.query<{ id: string }>(
+          `
+          INSERT INTO users (
+            email, username, phone, display_name, role_id, kind, is_active, can_sign_in,
+            password_hash, must_change_password, password_changed_at, notes
+          )
+          SELECT NULL, $1, $2, $3, r.id, 'person', true, true, $4, false, now(),
+                 'EXAMPLE: synthetic staff user'
+          FROM roles AS r
+          WHERE r.code = $5
+          RETURNING id::text AS id
+          `,
+          [person.username, person.phone, person.displayName, passwordHash, primary],
+        );
+        const id = inserted.rows[0]?.id;
+        if (!id) throw new Error(`Could not insert ${person.username}.`);
+        for (const code of person.roles.slice(1)) {
+          await client.query(
+            `
+            INSERT INTO user_roles (user_id, role_id)
+            SELECT $1::bigint, id FROM roles WHERE code = $2
+            ON CONFLICT DO NOTHING
+            `,
+            [id, code],
+          );
+        }
+      }
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");

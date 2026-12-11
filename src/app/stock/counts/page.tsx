@@ -4,6 +4,7 @@ import { safeDbError } from "@/lib/db";
 import { formatPktDateTime, isExampleText } from "@/lib/format";
 import { listCountSessions, type CountSessionListRow } from "@/lib/stock-counts";
 
+import { CsrfField } from "@/components/csrf-field";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -72,6 +73,7 @@ export default async function OpeningCountsPage({
       <section className="panel">
         <h2>New draft</h2>
         <form className="form-grid" action={startCount}>
+          <CsrfField />
           <label>
             Note
             <input name="notes" autoComplete="off" placeholder="Optional. Warehouse count, cutover date." />
@@ -80,7 +82,7 @@ export default async function OpeningCountsPage({
             <button type="submit">Start a draft count</button>
           </div>
         </form>
-        <p className="muted">Sign-in is not built. The draft is stored as the warehouse placeholder.</p>
+        <p className="muted">The draft is stored under your name.</p>
       </section>
 
       <section className="panel">

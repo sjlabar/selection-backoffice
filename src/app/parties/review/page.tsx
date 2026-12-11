@@ -16,6 +16,7 @@ import {
   type TotalCheckRow,
 } from "@/lib/parties";
 
+import { CsrfField } from "@/components/csrf-field";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -118,6 +119,7 @@ export default async function PartyReviewPage({
               {formatPkr(row.suspected_amount)} ({row.suspected_lines} lines).
             </p>
             <form action={confirmDistinct} className="form-grid">
+              <CsrfField />
               <input type="hidden" name="bill_id" value={row.flagged_bill_id} />
               <p>
                 <label htmlFor={`note-${row.flagged_bill_id}`}>Note</label>
@@ -128,6 +130,7 @@ export default async function PartyReviewPage({
               </p>
             </form>
             <form action={voidDuplicate}>
+              <CsrfField />
               <input type="hidden" name="bill_id" value={row.flagged_bill_id} />
               <input type="hidden" name="void_reason" value={`Duplicate of ${row.suspected_bill_no}`} />
               <button type="submit">Void as duplicate</button>

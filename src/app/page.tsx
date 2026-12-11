@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { homeCounts, listRoles, type HomeCounts } from "@/lib/catalog";
 import { safeDbError } from "@/lib/db";
-import { HOME_GROUPS, type HomeTile } from "@/lib/nav";
+import { visibleHomeGroups, type HomeTile } from "@/lib/nav";
+import { getSession } from "@/lib/session";
 
 function liveCount(tile: HomeTile, counts: HomeCounts | null): number | null {
   if (!counts || !tile.live) return null;
@@ -70,14 +71,15 @@ export default async function HomePage() {
   let counts: HomeCounts | null = null;
   let roles: { code: string; name: string; is_placeholder: boolean }[] = [];
   let error: string | null = null;
+  let groups = visibleHomeGroups([]);
 
   try {
+    const session = await getSession();
+    groups = visibleHomeGroups(session?.roles ?? []);
     [counts, roles] = await Promise.all([homeCounts(), listRoles()]);
   } catch (err) {
     error = safeDbError(err);
   }
-
-  const placeholders = roles.length > 0 && roles.every((role) => role.is_placeholder);
 
   return (
     <div className="stack">
@@ -94,7 +96,7 @@ export default async function HomePage() {
       {error ? <p className="error">{error}</p> : null}
 
       <div className="grid">
-        {HOME_GROUPS.map((group) => (
+        {groups.map((group) => (
           <section key={group.title} className="panel">
             <h2>{group.title}</h2>
             <ul className="tile-list">
@@ -123,9 +125,8 @@ export default async function HomePage() {
       <section className="panel">
         <h2>Roles</h2>
         <p className="muted">
-          {placeholders
-            ? "These five roles are placeholders. The owner has not finalised them, so they are rows you can change."
-            : "Roles are stored in the database."}
+          A person can hold more than one of these roles. They see the queues for every role they hold.
+          Cost and profit stay with the Owner.
         </p>
         {roles.length > 0 ? (
           <ul className="roles">

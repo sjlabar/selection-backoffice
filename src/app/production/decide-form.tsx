@@ -1,5 +1,6 @@
 import { decideProductionDoc } from "@/app/production/actions";
 
+import { CsrfField } from "@/components/csrf-field";
 export function DecideForm({
   kind,
   id,
@@ -15,6 +16,7 @@ export function DecideForm({
     if (status === "approved") {
       return (
         <form action={decideProductionDoc} className="inline-form">
+          <CsrfField />
           <input type="hidden" name="kind" value={kind} />
           <input type="hidden" name="doc_id" value={id} />
           <input type="hidden" name="action" value="void" />
@@ -28,6 +30,7 @@ export function DecideForm({
   }
   return (
     <form action={decideProductionDoc} className="inline-form">
+      <CsrfField />
       <input type="hidden" name="kind" value={kind} />
       <input type="hidden" name="doc_id" value={id} />
       <input type="hidden" name="back" value={back} />

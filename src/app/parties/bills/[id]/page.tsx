@@ -7,6 +7,7 @@ import { isOrderId } from "@/lib/order-format";
 import { billStatusClass, billTypeLabel, creditLimitWarning } from "@/lib/party-format";
 import { getBill, getParty, listBillAudit, type BillAuditRow, type BillDetail } from "@/lib/parties";
 
+import { CsrfField } from "@/components/csrf-field";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -103,7 +104,7 @@ export default async function BillPage({
         </p>
         {bill.notes ? <p>{bill.notes}</p> : null}
         {bill.void_reason ? <p>Void reason: {bill.void_reason}</p> : null}
-        <p className="muted">Cost and profit stay hidden until sign-in. The owner is the only role that will see them.</p>
+        <p className="muted">Bill-line cost and margin are not on this screen. Only the Owner can see cost.</p>
       </section>
 
       {bill.lines.length > 0 ? (
@@ -166,6 +167,7 @@ export default async function BillPage({
         <section className="panel">
           <h2>Void</h2>
           <form action={voidBill} className="form-grid">
+            <CsrfField />
             <input type="hidden" name="bill_id" value={bill.id} />
             <p>
               <label htmlFor="void_reason">Reason</label>

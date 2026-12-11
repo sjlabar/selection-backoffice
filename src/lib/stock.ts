@@ -1,4 +1,5 @@
 import "server-only";
+import { omitCostFields } from "@/lib/cost-view";
 import { query } from "@/lib/db";
 import { stockSearchTerm, type StockListFilters } from "@/lib/stock-format";
 
@@ -50,6 +51,7 @@ export type SkuStockDetail = {
   qty_open_demand: number;
   qty_available: number;
   locations: { code: string; name: string; qty_on_hand: number }[];
+  unit_cost?: string | null;
 };
 
 export type PendingAdjustment = {
@@ -179,7 +181,7 @@ export function listSkuOptions(): Promise<SkuOption[]> {
   `);
 }
 
-export async function getSkuStock(skuId: string): Promise<SkuStockDetail | null> {
+export async function getSkuStock(skuId: string, includeCost = false): Promise<SkuStockDetail | null> {
   const rows = await query<Omit<SkuStockDetail, "locations">>(
     `
     SELECT
@@ -190,13 +192,14 @@ export async function getSkuStock(skuId: string): Promise<SkuStockDetail | null>
       s.notes,
       sc.qty_sellable::int AS qty_sellable,
       sc.qty_open_demand::int AS qty_open_demand,
-      sc.qty_available::int AS qty_available
+      sc.qty_available::int AS qty_available,
+      CASE WHEN $2::boolean THEN (SELECT unit_cost::text FROM sku_current_cost WHERE sku_id = s.id) ELSE NULL END AS unit_cost
     FROM skus AS s
     JOIN products AS p ON p.id = s.product_id
     JOIN stock_current AS sc ON sc.sku_id = s.id
     WHERE s.id = $1::bigint
     `,
-    [skuId],
+    [skuId, includeCost],
   );
   const sku = rows[0];
   if (!sku) return null;
@@ -210,7 +213,8 @@ export async function getSkuStock(skuId: string): Promise<SkuStockDetail | null>
     `,
     [skuId],
   );
-  return { ...sku, locations };
+  const detail = { ...sku, locations };
+  return includeCost ? detail : omitCostFields(detail, false);
 }
 
 export function listMovements(skuId: string): Promise<MovementRow[]> {

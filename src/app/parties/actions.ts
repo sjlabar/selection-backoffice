@@ -1,5 +1,6 @@
 "use server";
 
+import { rethrowAuth, requireActor } from "@/lib/guard";
 import { redirect } from "next/navigation";
 import { parseMoney } from "@/lib/import-skus";
 import { isOrderId } from "@/lib/order-format";
@@ -79,18 +80,21 @@ function partyFields(formData: FormData, back: string) {
 }
 
 export async function createParty(formData: FormData): Promise<void> {
+  await requireActor(formData, "edit_parties");
   const back = "/parties/new";
   const fields = partyFields(formData, back);
   let id = "";
   try {
     id = await saveParty({ ...fields, partyId: null });
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: partyError(err) });
   }
   go(`/parties/${id}`, { notice: "Party saved." });
 }
 
 export async function updateOpening(formData: FormData): Promise<void> {
+  await requireActor(formData, "set_party_opening");
   const partyId = first(formData, "party_id");
   const back = isOrderId(partyId) ? `/parties/${partyId}` : "/parties";
   if (!isOrderId(partyId)) go("/parties", { error: "That party was not found." });
@@ -105,6 +109,7 @@ export async function updateOpening(formData: FormData): Promise<void> {
   try {
     await setPartyOpening(partyId, opening.amount, openingDate || null, reason);
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: partyError(err) });
   }
   go(back, { notice: "Opening balance updated." });
@@ -194,18 +199,21 @@ async function billInput(formData: FormData, back: string, billId: string | null
 }
 
 export async function createBill(formData: FormData): Promise<void> {
+  await requireActor(formData, "edit_parties");
   const back = "/parties/bills/new";
   const input = await billInput(formData, back, null);
   let id = "";
   try {
     id = await savePartyBill(input);
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: partyError(err) });
   }
   go(`/parties/bills/${id}`, { notice: "Bill saved." });
 }
 
 export async function updateBill(formData: FormData): Promise<void> {
+  await requireActor(formData, "manage_parties");
   const billId = first(formData, "bill_id");
   if (!isOrderId(billId)) go("/parties", { error: "That bill was not found." });
   const back = `/parties/bills/${billId}/edit`;
@@ -213,12 +221,14 @@ export async function updateBill(formData: FormData): Promise<void> {
   try {
     await savePartyBill(input);
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: partyError(err) });
   }
   go(`/parties/bills/${billId}`, { notice: "Bill updated. Stock moved only by the difference." });
 }
 
 export async function voidBill(formData: FormData): Promise<void> {
+  await requireActor(formData, "manage_parties");
   const billId = first(formData, "bill_id");
   const back = isOrderId(billId) ? `/parties/bills/${billId}` : "/parties";
   if (!isOrderId(billId)) go("/parties", { error: "That bill was not found." });
@@ -227,29 +237,34 @@ export async function voidBill(formData: FormData): Promise<void> {
   try {
     await voidPartyBill(billId, reason, first(formData, "negative_override") === "1", first(formData, "override_reason"));
   } catch (err) {
+    rethrowAuth(err);
     go(back, { error: partyError(err) });
   }
   go(back, { notice: "Bill voided. The row is kept." });
 }
 
 export async function confirmDistinct(formData: FormData): Promise<void> {
+  await requireActor(formData, "manage_parties");
   const billId = first(formData, "bill_id");
   if (!isOrderId(billId)) go("/parties/review", { error: "That bill was not found." });
   try {
     await confirmDistinctBill(billId, first(formData, "review_note"));
   } catch (err) {
+    rethrowAuth(err);
     go("/parties/review", { error: partyError(err) });
   }
   go("/parties/review", { notice: "Marked as a separate sale. It now counts. History stock stays unposted." });
 }
 
 export async function voidDuplicate(formData: FormData): Promise<void> {
+  await requireActor(formData, "manage_parties");
   const billId = first(formData, "bill_id");
   if (!isOrderId(billId)) go("/parties/review", { error: "That bill was not found." });
   const reason = first(formData, "void_reason") || "Duplicate of another bill";
   try {
     await voidPartyBill(billId, reason, false, "");
   } catch (err) {
+    rethrowAuth(err);
     go("/parties/review", { error: partyError(err) });
   }
   go("/parties/review", { notice: "Voided as a duplicate. It does not count." });

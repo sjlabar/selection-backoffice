@@ -1,6 +1,8 @@
 import { listOpenReviews, listSkus } from "@/lib/catalog";
 import { safeDbError } from "@/lib/db";
-import { formatPktDateTime, isExampleText } from "@/lib/format";
+import { formatPktDateTime, formatPkr, isExampleText } from "@/lib/format";
+import { hasPermission } from "@/lib/permissions";
+import { getSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -16,8 +18,11 @@ export default async function ProductsPage() {
   let reviews: Awaited<ReturnType<typeof listOpenReviews>> = [];
   let error: string | null = null;
 
+  const session = await getSession().catch(() => null);
+  const includeCost = session ? hasPermission(session.roles, "view_cost_and_profit") : false;
+
   try {
-    [skus, reviews] = await Promise.all([listSkus(), listOpenReviews()]);
+    [skus, reviews] = await Promise.all([listSkus(includeCost), listOpenReviews()]);
   } catch (err) {
     error = safeDbError(err);
   }
@@ -33,7 +38,7 @@ export default async function ProductsPage() {
           <h1>SKU list</h1>
           <p className="lede">
             Read only. A product is the full code including the letter. The trailing number is the
-            colour. Cost is hidden until sign-in exists, and only the Owner is meant to see it.
+            colour. {includeCost ? "SKU cost is shown because you are the Owner." : "SKU cost is not on this page. Only the Owner can see it."}
           </p>
         </div>
         <p className="muted">
@@ -61,12 +66,13 @@ export default async function ProductsPage() {
               <th>Type</th>
               <th>Colour</th>
               <th>Status</th>
+              {includeCost ? <th>Cost</th> : null}
             </tr>
           </thead>
           <tbody>
             {skus.length === 0 ? (
               <tr>
-                <td colSpan={6}>No SKUs yet. Run pnpm db:seed for example rows, or add products later.</td>
+                <td colSpan={includeCost ? 7 : 6}>No SKUs yet. Run pnpm db:seed for example rows, or add products later.</td>
               </tr>
             ) : (
               skus.map((row) => (
@@ -87,6 +93,7 @@ export default async function ProductsPage() {
                       {row.sku_status}
                     </span>
                   </td>
+                  {includeCost ? <td>{row.unit_cost ? formatPkr(row.unit_cost) : "—"}</td> : null}
                 </tr>
               ))
             )}

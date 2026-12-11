@@ -4,6 +4,7 @@ import { safeDbError } from "@/lib/db";
 import { listMoneyAccounts, type MoneyAccountOption } from "@/lib/expenses";
 import { listPartyOptions, type PartyOption } from "@/lib/parties";
 
+import { CsrfField } from "@/components/csrf-field";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -49,6 +50,7 @@ export default async function NewPaymentPage({
       {error ? <p className="error">{error}</p> : null}
       <section className="panel">
         <form action={createBill} className="form-grid">
+          <CsrfField />
           <input type="hidden" name="bill_type" value="payment" />
           <input type="hidden" name="discount" value="0" />
           <p>
