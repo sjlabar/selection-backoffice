@@ -38,6 +38,14 @@ function liveCount(tile: HomeTile, counts: HomeCounts | null): number | null {
       return counts.bank_difference;
     case "remittedBankOpen":
       return counts.remitted_bank_open;
+    case "expensesPending":
+      return counts.expenses_pending;
+    case "expenseDrafts":
+      return counts.expense_drafts;
+    case "productionExtra":
+      return counts.production_extra;
+    case "expenseDuplicates":
+      return counts.expense_duplicates;
     default:
       return null;
   }

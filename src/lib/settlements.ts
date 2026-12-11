@@ -40,6 +40,7 @@ export type StatementDetail = {
   courier: string;
   account_no: string;
   account_name: string | null;
+  account_type: string;
   gross_cod: string;
   total_charges: string;
   total_taxes: string;
@@ -80,6 +81,7 @@ export type AdjustmentRow = {
 export type BankLinkRow = {
   received_date: string;
   bank_name: string | null;
+  money_account_name: string | null;
   amount: string;
   bank_reference: string | null;
   status: string;
@@ -231,6 +233,7 @@ export async function getStatement(id: string): Promise<StatementDetail | null> 
            c.name AS courier,
            a.account_no,
            a.account_name,
+           a.account_type::text AS account_type,
            st.gross_cod_collected::text AS gross_cod,
            st.total_charges::text AS total_charges,
            st.total_taxes::text AS total_taxes,
@@ -351,12 +354,14 @@ export function listBankLinks(id: string): Promise<BankLinkRow[]> {
   return query<BankLinkRow>(`
     SELECT br.received_date::text AS received_date,
            br.bank_name,
+           m.name AS money_account_name,
            br.amount::text AS amount,
            br.bank_reference,
            br.status::text AS status,
            bl.amount_applied::text AS amount_applied
     FROM settlement_bank_links AS bl
     JOIN bank_receipts AS br ON br.id = bl.bank_receipt_id
+    LEFT JOIN money_accounts AS m ON m.id = br.money_account_id
     WHERE bl.settlement_id = $1
     ORDER BY br.received_date, bl.id
   `, [id]);
@@ -497,12 +502,13 @@ export async function linkBankReceipt(input: {
   reference: string;
   description: string;
   amountApplied: string;
+  moneyAccountId: string;
 }): Promise<void> {
   await withTransaction(async (client) => {
     const actor = await accountantId(client);
     await client.query(
       `SELECT link_settlement_bank_receipt(
-         $1::bigint, $2, $3::date, $4::numeric, $5, $6, $7::numeric, $8::bigint
+         $1::bigint, $2, $3::date, $4::numeric, $5, $6, $7::numeric, $8::bigint, $9::bigint
        )`,
       [
         input.settlementId,
@@ -513,6 +519,7 @@ export async function linkBankReceipt(input: {
         input.description,
         input.amountApplied,
         actor,
+        input.moneyAccountId,
       ],
     );
   });

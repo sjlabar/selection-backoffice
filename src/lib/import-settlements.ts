@@ -460,13 +460,12 @@ async function runInside(
   );
   const accountRow = account.rows[0];
   if (!accountRow) {
-    const trax = input.courier === "trax" ? " Trax has no account number in the setup until you add one." : "";
     return fail(client, {
       runId,
       mode: input.mode,
       sourceName: input.sourceName,
       rowsRead: input.file.rows.length,
-      errorSummary: `No active ${input.courier} account ${input.accountNo} is stored.${trax}`,
+      errorSummary: `No active ${input.courier} account ${input.accountNo} is stored.`,
     });
   }
 

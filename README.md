@@ -18,7 +18,7 @@ pnpm db:seed
 pnpm dev
 ```
 
-Open http://localhost:3000. Products and Orders are read-only lists. Dispatch books a CN, builds a loadsheet, and hands it over. Returns scans a CN, records sellable and damaged pieces, and sets the order to Returned. Stock shows on hand and the opening-stock review. Opening count is a draft you submit, then a manager or the owner approves. Import lists runs and the review rows on a run. Payments lists courier statements, the difference lists, and COD still pending from the courier. Expenses, parties, and production are placeholders.
+Open http://localhost:3000. Products and Orders are read-only lists. Dispatch books a CN, builds a loadsheet, and hands it over. Returns scans a CN, records sellable and damaged pieces, and sets the order to Returned. Stock shows on hand and the opening-stock review. Opening count is a draft you submit, then a manager or the owner approves. Import lists runs and the review rows on a run. Payments lists courier statements, the difference lists, and COD still pending from the courier. Expenses are entered, approved, and totalled by month. Parties and production are placeholders.
 
 A SKU import reads a local export. Dry run is the default:
 
@@ -37,7 +37,7 @@ pnpm import:courier-statement -- --file examples/courier-mp.example.csv --courie
 
 `--apply` writes the rows. A dry run does not. The SKU import does not post stock movements. The orders import writes customers, orders, and lines, and does not create shipments or stock movements. Shipments and returns run after those orders are applied. They set historical statuses directly and post no stock. Opening stock `--apply` saves a submitted count and still posts no stock. A manager or the owner approves the count on the Opening count screen, and that approval is what posts opening balances. The example files are synthetic (`EXAMPLE:` rows). Remove them with `pnpm db:purge-example` before a real import.
 
-`pnpm db:seed` inserts a few SKUs in the `SEL-900x` / `S10-9001` range, a few orders numbered `#9001`, `#9002`, and `M-9001` onward, example shipments on loadsheets `LS-EX-9001` and `LS-EX-9002`, one example not-found scan in batch `R-EX-9001`, and example courier statements `EX-MP-9001`, `EX-LEO-9001`, and `EX-PX-9001`. `#9002` is marked returned by the courier and is not received in the warehouse. `#9007` is delivered COD that the courier has not paid. Every example row is marked `EXAMPLE:` or uses an `LS-EX-` / `R-EX-` / `EX-` number. They are not the stock sheet, the order sheet, or a courier portal export. Remove them before a real import:
+`pnpm db:seed` inserts a few SKUs in the `SEL-900x` / `S10-9001` range, a few orders numbered `#9001`, `#9002`, and `M-9001` onward, example shipments on loadsheets `LS-EX-9001` and `LS-EX-9002`, one example not-found scan in batch `R-EX-9001`, example courier statements `EX-MP-9001`, `EX-LEO-9001`, and `EX-PX-9001`, and example expenses (two matching transport bills, a draft, an approved rent, a printing cost with no lot, a Meta daily spend of 100 with its tax, and a recurring rent draft). `#9002` is marked returned by the courier and is not received in the warehouse. `#9007` is delivered COD that the courier has not paid. Every example row is marked `EXAMPLE:` or uses an `LS-EX-` / `R-EX-` / `EX-` number. They are not the stock sheet, the order sheet, a courier portal export, or the Expenses tab. Remove them before a real import:
 
 ```bash
 pnpm db:purge-example
@@ -109,7 +109,7 @@ The orders screen filters by status, channel, and date, and searches the order n
 
 ## Dispatch
 
-Couriers are M&P, Leopards, TCS, PostEx, Trax, and Sonic. All six are active. There is no Other. Leopards has the COD account `203628` and the Multan account `MX01`. The non-COD Leopards account number is not known, so it is not seeded. M&P account `18A675` is seeded. Charge rules and courier APIs are not in this step.
+Couriers are M&P, Leopards, TCS, PostEx, Trax, and Sonic. All six are active. There is no Other. Leopards has the COD account `203628`, the Multan account `MX01`, and the non-COD account `7001`. Trax account `002272` is seeded. M&P account `18A675` is seeded. `7001` and `002272` are the account numbers the owner gave on 10 Dec 2026. They are setup rows, so `pnpm db:purge-example` leaves them in place. Charge rules and courier APIs are not in this step.
 
 A CN is typed by hand. Booking leaves the order Confirmed. The order becomes Dispatched only when `hand_over_loadsheet` or `hand_over_hand_delivery` runs, in the same transaction as the `order_status_history` row (`change_source = courier`). Prepaid orders may be handed over with the CN still blank (`cn_pending`). COD orders need a CN before that handover. Hand delivery has no courier and no CN, and the note is required. A CN is unique per courier. The pattern on `couriers.cn_pattern` is a warning on the screen, not a database block.
 
@@ -175,7 +175,23 @@ The returns importer reads a Returns Scan export, after shipments exist. A CN th
 
 Opening stock is the physical-count import above. It runs after SKUs exist.
 
-Courier statements are a local CSV or XLSX file for M&P, Leopards, TCS, PostEx, or Trax. Dry run is the default. `--apply` writes the statement and its CN lines. The same file hash is rejected (`Yeh file pehle import ho chuki hai`). `--replace` is only while that statement is still imported: old lines are voided and kept. A second COD payment for the same CN is not imported; it stays on the duplicate review list. A CN with no shipment stays on the unmatched list. A COD difference above PKR 1 is kept and does not become Remitted. `--ibft-fee 100` records the M&P fee as an adjustment outside the printed net. `--received` marks the statement received after apply. The command does not open a courier portal. Trax has no account number in the setup, so add that account before importing a Trax file.
+Courier statements are a local CSV or XLSX file for M&P, Leopards, TCS, PostEx, or Trax. Dry run is the default. `--apply` writes the statement and its CN lines. The same file hash is rejected (`Yeh file pehle import ho chuki hai`). `--replace` is only while that statement is still imported: old lines are voided and kept. A second COD payment for the same CN is not imported; it stays on the duplicate review list. A CN with no shipment stays on the unmatched list. A COD difference above PKR 1 is kept and does not become Remitted. `--ibft-fee 100` records the M&P fee as an adjustment outside the printed net. `--received` marks the statement received after apply. The command does not open a courier portal. A Trax file uses `--courier trax --account 002272`.
+
+## Expenses
+
+An expense is draft or submitted, then approved, then voided. Only an approved row is in the monthly category and P&L views. The owner or a manager approves it, and that person is not the one who entered it, unless they are the owner. Void keeps the row and needs a reason. A refund is a new reversal row with a positive amount; once approved it counts as minus.
+
+Categories are the 16 expense-app names. The display name can change. The code and the P&L group stay. Old sheet names such as Staff Salary map through aliases. SadaPay tax is not entered by hand: a Meta Ads row creates it at the rate in `app_settings.sadapay_tax_rate` (0.09), and the tax row follows that Meta row's status. A typed daily Meta number needs approval. The Marketing API is not called.
+
+A production category with a lot id is lot cost and is left out of operating expenses. The same category with no lot is production extra and is listed for review. Charges on a COD courier statement are not expenses. A non-COD account (Leopards `7001`) can post one expense for that statement, with source key `settlement:<id>:noncod`. Personal spending from a business account is Misc. There is no personal money account.
+
+Money accounts are Cash, Bank, SadaPay, JazzCash, and Easypaisa. A new courier bank receipt has to name one of them. Receipt attachments store a file name, a reference, and a hash of that metadata. The file bytes are not stored.
+
+Recurring templates create one draft per month. Generating the same month again does not add a second draft. Drafts do not count until they are submitted and approved.
+
+`import_sheet_expense_row` can store one already-read Expenses-tab row. It does not open a spreadsheet, and it does not invent a tax row for an old Meta line. The nine real sheet rows are not loaded.
+
+Sign-in is not built. Entry and Meta spend use `accountant.placeholder@selection.pk`. Approval, void, restore, and category changes use `owner.placeholder@selection.pk`.
 
 Each of those imports records a source summary on the run: orders by status, sale and COD, shipments per courier, return scans, receipts and not-found, the physical count per SKU, and, for a courier statement, the statement net and COD. The cutover screen (`/import/reconcile`) compares that summary with the live database. A difference with no review row is highlighted. Open opening-stock review rows are listed as blocking Shopify stock sync. Other open queues are listed and can stay open. The screen is read-only: the Manager and the Owner can view it, and it does not turn the Shopify switch on. Export is a CSV from the same page.
 
@@ -190,4 +206,4 @@ Phase 1, in the order agreed in the Phase 0 summary:
 5. Returns scan and the not-found queue.
 6. Import runs for the one-time history load, then cutover. The run framework, the SKU master, orders, shipments, returns, the opening-stock count, and the cutover reconcile screen are in place.
 
-Phase 2 starts with courier payments: statements, CN lines, unmatched and difference lists, COD pending with ageing, and bank receipts. Expenses, parties, and production follow. Money accounts belong with expenses, so a bank receipt stores the bank name until that table exists. Charge rules and the return-charge link on a warehouse receipt are not in this step.
+Phase 2 starts with courier payments: statements, CN lines, unmatched and difference lists, COD pending with ageing, and bank receipts. Expenses are next: money accounts, categories, approval, monthly totals, and the link from a bank receipt to an account. Parties and production follow. Charge rules and the return-charge link on a warehouse receipt are not in this step.

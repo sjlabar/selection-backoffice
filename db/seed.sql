@@ -846,11 +846,13 @@ BEGIN
   );
 
   INSERT INTO bank_receipts (
-    bank_name, received_date, amount, bank_reference, description, status, created_by
-  ) VALUES (
-    'Faysal Bank', (now() AT TIME ZONE 'Asia/Karachi')::date, 5600, 'EXAMPLE-IBFT-9001',
-    'EXAMPLE: not a real bank credit', 'matched', v_accountant
+    money_account_id, bank_name, received_date, amount, bank_reference, description, status, created_by
   )
+  SELECT
+    m.id, 'Faysal Bank', (now() AT TIME ZONE 'Asia/Karachi')::date, 5600, 'EXAMPLE-IBFT-9001',
+    'EXAMPLE: not a real bank credit', 'matched', v_accountant
+  FROM money_accounts AS m
+  WHERE m.code = 'BANK'
   RETURNING id INTO v_receipt;
 
   INSERT INTO settlement_bank_links (settlement_id, bank_receipt_id, amount_applied, linked_by)
@@ -907,4 +909,64 @@ BEGIN
   );
 
   UPDATE orders SET payment_status = 'remitted' WHERE order_no = '#9009';
+END $$;
+
+-- Example expenses. Synthetic amounts. Not the Expenses tab and not Meta.
+-- Two identical transport bills sit on the duplicate list. One printing row has no lot.
+-- A Meta daily number of 100 creates a SadaPay tax draft-or-submitted row at 9%.
+DO $$
+DECLARE
+  v_accountant bigint;
+  v_owner bigint;
+  v_id bigint;
+  v_today date := (now() AT TIME ZONE 'Asia/Karachi')::date;
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM expenses
+    WHERE coalesce(notes, '') LIKE 'EXAMPLE:%' OR coalesce(description, '') LIKE 'EXAMPLE:%'
+  ) THEN
+    RETURN;
+  END IF;
+
+  SELECT id INTO v_accountant FROM users WHERE email = 'accountant.placeholder@selection.pk';
+  SELECT id INTO v_owner FROM users WHERE email = 'owner.placeholder@selection.pk';
+  IF v_accountant IS NULL OR v_owner IS NULL THEN
+    RAISE EXCEPTION 'placeholder users are missing';
+  END IF;
+
+  PERFORM save_expense(
+    v_today, 'TRANSPORT', 1200, 'CASH', NULL, 'EXAMPLE Rickshaw',
+    'EXAMPLE: rickshaw to the warehouse', 'EXAMPLE: not a real expense',
+    NULL, NULL, true, v_accountant
+  );
+  PERFORM save_expense(
+    v_today, 'TRANSPORT', 1200, 'CASH', NULL, 'EXAMPLE Rickshaw',
+    'EXAMPLE: second rickshaw bill, same amount', 'EXAMPLE: not a real expense',
+    NULL, NULL, true, v_accountant
+  );
+  PERFORM save_expense(
+    v_today, 'MISC', 50, 'CASH', NULL, 'EXAMPLE Shop',
+    'EXAMPLE: petty cash', 'EXAMPLE: not a real expense',
+    NULL, NULL, false, v_accountant
+  );
+
+  v_id := save_expense(
+    v_today, 'RENT', 450, 'BANK', NULL, 'EXAMPLE Landlord',
+    'EXAMPLE: office rent', 'EXAMPLE: not a real expense',
+    NULL, NULL, true, v_accountant
+  );
+  PERFORM approve_expense(v_id, v_owner);
+
+  v_id := save_expense(
+    v_today, 'PRINTING_EXTRA', 200, 'CASH', NULL, 'EXAMPLE Printer',
+    'EXAMPLE: printing with no lot', 'EXAMPLE: not a real expense',
+    NULL, NULL, true, v_accountant
+  );
+  PERFORM approve_expense(v_id, v_owner);
+
+  PERFORM record_meta_daily_spend(v_today, 'EXAMPLE-AD', 100, 'EXAMPLE: not a real Meta spend', v_accountant);
+  PERFORM save_recurring_template(
+    'EXAMPLE: Office rent', 'RENT', 45000, 'BANK', 'EXAMPLE Landlord', 5, v_today, v_accountant
+  );
+  PERFORM generate_recurring_drafts(v_today, v_accountant);
 END $$;

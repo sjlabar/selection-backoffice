@@ -16,7 +16,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/dispatch", label: "Dispatch", ready: true, screen: "Dispatch and booking" },
   { href: "/returns", label: "Returns", ready: true, screen: "Returns scan" },
   { href: "/payments", label: "Payments", ready: true, screen: "Courier payments" },
-  { href: "/expenses", label: "Expenses", ready: false, screen: "Expenses" },
+  { href: "/expenses", label: "Expenses", ready: true, screen: "Expenses" },
   { href: "/parties", label: "Parties", ready: false, screen: "Party bills and ledger" },
   { href: "/production", label: "Production", ready: false, screen: "Production lots" },
   { href: "/import", label: "Import", ready: true, screen: "Import runs" },
@@ -41,7 +41,11 @@ export type HomeTile = {
     | "paidNotDelivered"
     | "codMismatch"
     | "bankDifference"
-    | "remittedBankOpen";
+    | "remittedBankOpen"
+    | "expensesPending"
+    | "expenseDrafts"
+    | "productionExtra"
+    | "expenseDuplicates";
 };
 
 export type HomeGroup = {
@@ -89,10 +93,10 @@ export const HOME_GROUPS: readonly HomeGroup[] = [
   {
     title: "Expenses",
     tiles: [
-      { label: "Pending approval", href: "/expenses" },
-      { label: "Drafts pending", href: "/expenses" },
-      { label: "Production extra, no lot", href: "/expenses" },
-      { label: "Possible duplicates", href: "/expenses" },
+      { label: "Pending approval", href: "/expenses/approval#pending", live: "expensesPending" },
+      { label: "Drafts pending", href: "/expenses/approval#drafts", live: "expenseDrafts" },
+      { label: "Production extra, no lot", href: "/expenses/approval#production-extra", live: "productionExtra" },
+      { label: "Possible duplicates", href: "/expenses/approval#duplicates", live: "expenseDuplicates" },
     ],
   },
   {

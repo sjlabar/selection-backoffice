@@ -350,9 +350,12 @@ describe("courier statement import", { skip: databaseUrl ? false : "DATABASE_URL
     const actor = await client.query<{ id: string }>(
       `SELECT id::text AS id FROM users WHERE email = 'accountant.placeholder@selection.pk'`,
     );
+    const bankAccount = await client.query<{ id: string }>(
+      `SELECT id::text AS id FROM money_accounts WHERE code = 'BANK'`,
+    );
     await client.query(
-      `SELECT link_settlement_bank_receipt($1::bigint, 'Faysal Bank', CURRENT_DATE, 4499.99, 'TEST-BANK-1', 'test', 4499.99, $2::bigint)`,
-      [statementId, actor.rows[0]?.id],
+      `SELECT link_settlement_bank_receipt($1::bigint, 'Faysal Bank', CURRENT_DATE, 4499.99, 'TEST-BANK-1', 'test', 4499.99, $2::bigint, $3::bigint)`,
+      [statementId, actor.rows[0]?.id, bankAccount.rows[0]?.id],
     );
     const flagged = await client.query<{ bank_check: string }>(
       `SELECT bank_check FROM settlement_bank_difference WHERE settlement_id = $1`,
@@ -360,8 +363,8 @@ describe("courier statement import", { skip: databaseUrl ? false : "DATABASE_URL
     );
     assert.equal(flagged.rows[0]?.bank_check, "bank_difference_flagged");
     await client.query(
-      `SELECT link_settlement_bank_receipt($1::bigint, 'Faysal Bank', CURRENT_DATE, 0.01, 'TEST-BANK-2', 'test', 0.01, $2::bigint)`,
-      [statementId, actor.rows[0]?.id],
+      `SELECT link_settlement_bank_receipt($1::bigint, 'Faysal Bank', CURRENT_DATE, 0.01, 'TEST-BANK-2', 'test', 0.01, $2::bigint, $3::bigint)`,
+      [statementId, actor.rows[0]?.id, bankAccount.rows[0]?.id],
     );
     const matched = await client.query<{ bank_check: string; status: string }>(
       `SELECT d.bank_check, st.status::text AS status

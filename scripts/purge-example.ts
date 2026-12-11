@@ -179,6 +179,74 @@ async function main(): Promise<void> {
            OR statement_ref LIKE 'EX-%'
       `);
       await client.query(`
+        CREATE TEMP TABLE example_expense_ids ON COMMIT DROP AS
+        SELECT e.id
+        FROM expenses AS e
+        LEFT JOIN recurring_expense_templates AS t ON t.id = e.recurring_template_id
+        WHERE e.expense_no LIKE 'E-EX-%'
+           OR coalesce(e.notes, '') LIKE 'EXAMPLE:%'
+           OR coalesce(e.description, '') LIKE 'EXAMPLE:%'
+           OR coalesce(e.vendor_name, '') LIKE 'EXAMPLE:%'
+           OR coalesce(t.name, '') LIKE 'EXAMPLE:%'
+           OR e.settlement_id IN (SELECT id FROM example_settlement_ids)
+      `);
+      await client.query(`
+        INSERT INTO example_expense_ids (id)
+        SELECT e.id
+        FROM expenses AS e
+        WHERE (
+          e.parent_expense_id IN (SELECT id FROM example_expense_ids)
+          OR e.reverses_expense_id IN (SELECT id FROM example_expense_ids)
+        )
+        AND e.id NOT IN (SELECT id FROM example_expense_ids)
+      `);
+      await client.query("ALTER TABLE expense_attachments DISABLE TRIGGER expense_attachments_reject_delete");
+      await client.query("ALTER TABLE meta_ad_spend_daily DISABLE TRIGGER meta_ad_spend_daily_reject_delete");
+      await client.query("ALTER TABLE expenses DISABLE TRIGGER expenses_guard");
+      await client.query("ALTER TABLE expenses DISABLE TRIGGER expenses_reject_delete");
+      await client.query("ALTER TABLE recurring_expense_templates DISABLE TRIGGER recurring_expense_templates_reject_delete");
+      await client.query("ALTER TABLE audit_log DISABLE TRIGGER audit_log_append_only");
+      const expenseAttachments = await client.query(`
+        DELETE FROM expense_attachments
+        WHERE expense_id IN (SELECT id FROM example_expense_ids)
+      `);
+      const metaSpend = await client.query(`
+        DELETE FROM meta_ad_spend_daily
+        WHERE expense_id IN (SELECT id FROM example_expense_ids)
+           OR coalesce(import_ref, '') LIKE 'EXAMPLE:%'
+      `);
+      await client.query(`
+        UPDATE expenses
+        SET parent_expense_id = NULL,
+            reverses_expense_id = NULL,
+            recurring_template_id = NULL
+        WHERE id IN (SELECT id FROM example_expense_ids)
+      `);
+      const expenseAudit = await client.query(`
+        DELETE FROM audit_log
+        WHERE table_name = 'expenses'
+          AND row_id IN (SELECT id FROM example_expense_ids)
+      `);
+      const expensesRemoved = await client.query(`
+        DELETE FROM expenses
+        WHERE id IN (SELECT id FROM example_expense_ids)
+      `);
+      const templateAudit = await client.query(`
+        DELETE FROM audit_log
+        WHERE table_name = 'recurring_expense_templates'
+          AND row_id IN (SELECT id FROM recurring_expense_templates WHERE name LIKE 'EXAMPLE:%')
+      `);
+      const templates = await client.query(`
+        DELETE FROM recurring_expense_templates
+        WHERE name LIKE 'EXAMPLE:%'
+      `);
+      await client.query("ALTER TABLE expense_attachments ENABLE TRIGGER expense_attachments_reject_delete");
+      await client.query("ALTER TABLE meta_ad_spend_daily ENABLE TRIGGER meta_ad_spend_daily_reject_delete");
+      await client.query("ALTER TABLE expenses ENABLE TRIGGER expenses_guard");
+      await client.query("ALTER TABLE expenses ENABLE TRIGGER expenses_reject_delete");
+      await client.query("ALTER TABLE recurring_expense_templates ENABLE TRIGGER recurring_expense_templates_reject_delete");
+      await client.query("ALTER TABLE audit_log ENABLE TRIGGER audit_log_append_only");
+      await client.query(`
         UPDATE orders
         SET payment_status = 'pending'
         WHERE payment_mode = 'cod'
@@ -336,7 +404,7 @@ async function main(): Promise<void> {
       const products = await client.query(`DELETE FROM products WHERE notes LIKE 'EXAMPLE:%'`);
       await client.query("COMMIT");
       console.log(
-        `removed example rows: ${orders.rowCount ?? 0} orders, ${lines.rowCount ?? 0} lines, ${history.rowCount ?? 0} status rows, ${customers.rowCount ?? 0} customers, ${shipments.rowCount ?? 0} shipments, ${shipmentOrders.rowCount ?? 0} shipment links, ${loadsheets.rowCount ?? 0} loadsheets, ${cnReview.rowCount ?? 0} CN review rows, ${returnReceipts.rowCount ?? 0} return receipts, ${returnLines.rowCount ?? 0} return lines, ${returnScans.rowCount ?? 0} return scans, ${notFound.rowCount ?? 0} not-found rows, ${returnBatches.rowCount ?? 0} return batches, ${settlements.rowCount ?? 0} settlements, ${settlementLines.rowCount ?? 0} settlement lines, ${unmatchedSettlements.rowCount ?? 0} unmatched settlement rows, ${adjustments.rowCount ?? 0} settlement adjustments, ${settlementFiles.rowCount ?? 0} settlement files, ${bankLinks.rowCount ?? 0} bank links, ${bankReceipts.rowCount ?? 0} bank receipts, ${movements.rowCount ?? 0} stock movements, ${countSessions.rowCount ?? 0} count sessions, ${countLines.rowCount ?? 0} count lines, ${openingReview.rowCount ?? 0} opening-review rows, ${importRuns.rowCount ?? 0} import runs, ${importReviews.rowCount ?? 0} import review rows, ${importLinks.rowCount ?? 0} import links, ${products.rowCount ?? 0} products, ${skus.rowCount ?? 0} SKUs, ${costs.rowCount ?? 0} cost rows, ${aliases.rowCount ?? 0} aliases, ${reviews.rowCount ?? 0} review rows`,
+        `removed example rows: ${orders.rowCount ?? 0} orders, ${lines.rowCount ?? 0} lines, ${history.rowCount ?? 0} status rows, ${customers.rowCount ?? 0} customers, ${shipments.rowCount ?? 0} shipments, ${shipmentOrders.rowCount ?? 0} shipment links, ${loadsheets.rowCount ?? 0} loadsheets, ${cnReview.rowCount ?? 0} CN review rows, ${returnReceipts.rowCount ?? 0} return receipts, ${returnLines.rowCount ?? 0} return lines, ${returnScans.rowCount ?? 0} return scans, ${notFound.rowCount ?? 0} not-found rows, ${returnBatches.rowCount ?? 0} return batches, ${expensesRemoved.rowCount ?? 0} expenses, ${expenseAttachments.rowCount ?? 0} expense receipts, ${metaSpend.rowCount ?? 0} meta spend rows, ${templates.rowCount ?? 0} recurring templates, ${(expenseAudit.rowCount ?? 0) + (templateAudit.rowCount ?? 0)} expense audit rows, ${settlements.rowCount ?? 0} settlements, ${settlementLines.rowCount ?? 0} settlement lines, ${unmatchedSettlements.rowCount ?? 0} unmatched settlement rows, ${adjustments.rowCount ?? 0} settlement adjustments, ${settlementFiles.rowCount ?? 0} settlement files, ${bankLinks.rowCount ?? 0} bank links, ${bankReceipts.rowCount ?? 0} bank receipts, ${movements.rowCount ?? 0} stock movements, ${countSessions.rowCount ?? 0} count sessions, ${countLines.rowCount ?? 0} count lines, ${openingReview.rowCount ?? 0} opening-review rows, ${importRuns.rowCount ?? 0} import runs, ${importReviews.rowCount ?? 0} import review rows, ${importLinks.rowCount ?? 0} import links, ${products.rowCount ?? 0} products, ${skus.rowCount ?? 0} SKUs, ${costs.rowCount ?? 0} cost rows, ${aliases.rowCount ?? 0} aliases, ${reviews.rowCount ?? 0} review rows`,
       );
     } catch (error) {
       await client.query("ROLLBACK");

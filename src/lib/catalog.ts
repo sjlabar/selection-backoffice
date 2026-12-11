@@ -46,6 +46,10 @@ export type HomeCounts = {
   cod_mismatch: number;
   bank_difference: number;
   remitted_bank_open: number;
+  expenses_pending: number;
+  expense_drafts: number;
+  production_extra: number;
+  expense_duplicates: number;
 };
 
 export function listSkus(): Promise<SkuListRow[]> {
@@ -101,7 +105,11 @@ export async function homeCounts(): Promise<HomeCounts> {
       (SELECT count(*)::int FROM settlements_paid_not_delivered) AS paid_not_delivered,
       (SELECT count(*)::int FROM settlement_cod_mismatch) AS cod_mismatch,
       (SELECT count(*)::int FROM settlement_bank_difference WHERE bank_check = 'bank_difference_flagged') AS bank_difference,
-      (SELECT count(*)::int FROM orders_remitted_bank_not_matched) AS remitted_bank_open
+      (SELECT count(*)::int FROM orders_remitted_bank_not_matched) AS remitted_bank_open,
+      (SELECT count(*)::int FROM expenses_pending_approval) AS expenses_pending,
+      (SELECT count(*)::int FROM expenses_drafts_pending) AS expense_drafts,
+      (SELECT count(*)::int FROM expenses_production_extra_no_lot) AS production_extra,
+      (SELECT count(*)::int FROM expenses_possible_duplicates) AS expense_duplicates
   `);
   return (
     rows[0] ?? {
@@ -124,6 +132,10 @@ export async function homeCounts(): Promise<HomeCounts> {
       cod_mismatch: 0,
       bank_difference: 0,
       remitted_bank_open: 0,
+      expenses_pending: 0,
+      expense_drafts: 0,
+      production_extra: 0,
+      expense_duplicates: 0,
     }
   );
 }
