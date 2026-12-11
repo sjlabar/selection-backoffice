@@ -1,0 +1,7 @@
+Kind,Party Code,Party Name,Contact,City,Phone,Credit Limit,Terms Days,Opening Balance,Opening Date,Buyer,Supplier,Notes,Bill No,Bill Date,Bill Type,Walk-in Name,SKU,Qty,Rate,Discount,Account,Amount,Offset Note,Reference,Duplicate Of,Review
+party,P-EX-010,EXAMPLE Import House,Example Buyer,Multan,03009001910,,15,800,2026-11-01,yes,no,EXAMPLE: not a real party,,,,,,,,,,,,,
+party,P-EX-011,EXAMPLE Import Mill,Example Supplier,Faisalabad,,,,0,,no,yes,EXAMPLE: not a real supplier,,,,,,,,,,,,,
+bill,P-EX-010,,,,,,,,,,,EXAMPLE: credit sale,W-EX-9101,2026-11-18,credit_sale,,SEL-9001A,1,2450,0,,,,,
+bill,P-EX-010,,,,,,,,,,,EXAMPLE: part payment,W-EX-9102,2026-11-19,payment,,,,,0,CASH,300,,EX-9102,,
+bill,,,,,,,,,,,,EXAMPLE: walk-in cash,W-EX-9103,2026-11-19,cash_sale,EXAMPLE Cash customer,SEL-9001A,1,2000,0,CASH,2000,,,
+bill,,,,,,,,,,,,EXAMPLE: possible copy of the walk-in,CCS-EX-9103,2026-11-19,cash_sale,EXAMPLE Cash customer,SEL-9001A,1,2000,0,CASH,2000,,,W-EX-9103,possible_duplicate

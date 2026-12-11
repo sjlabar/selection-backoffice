@@ -970,3 +970,97 @@ BEGIN
   );
   PERFORM generate_recurring_drafts(v_today, v_accountant);
 END $$;
+
+-- Example parties and wholesale bills. Not the Parties tab and not Wholesale_Cash_Sales.
+-- Opening 1,500 + credit 2,450 − payment 500 = 3,450. The cash walk-in does not change the balance.
+-- Credit limit 2,000 is crossed on purpose: the bill is saved and the list shows the warning.
+DO $$
+DECLARE
+  v_accountant bigint;
+  v_party bigint;
+  v_sku bigint;
+  v_cash bigint;
+BEGIN
+  IF EXISTS (SELECT 1 FROM parties WHERE party_code LIKE 'P-EX-%') THEN
+    RETURN;
+  END IF;
+
+  SELECT id INTO v_accountant FROM users WHERE email = 'accountant.placeholder@selection.pk';
+  SELECT id INTO v_sku FROM skus WHERE sku_code = 'SEL-9001A';
+  SELECT id INTO v_cash FROM money_accounts WHERE code = 'CASH';
+  IF v_accountant IS NULL OR v_sku IS NULL OR v_cash IS NULL THEN
+    RAISE EXCEPTION 'party seed needs the accountant, SEL-9001A, and the cash account';
+  END IF;
+
+  v_party := save_party(
+    NULL, 'P-EX-001', 'EXAMPLE Cloth House', 'Example Contact', '03009001001',
+    'Lahore', 'EXAMPLE: Shop 9', true, false, 2000, NULL,
+    1500, DATE '2026-11-15', 'EXAMPLE: not a real party', true, v_accountant
+  );
+  PERFORM save_party(
+    NULL, 'P-EX-002', 'EXAMPLE Mill', NULL, NULL,
+    'Faisalabad', NULL, false, true, NULL, NULL,
+    0, NULL, 'EXAMPLE: not a real supplier', true, v_accountant
+  );
+
+  PERFORM save_party_bill(
+    p_bill_id => NULL,
+    p_bill_type => 'credit_sale',
+    p_bill_date => DATE '2026-11-20',
+    p_party_id => v_party,
+    p_walk_in_name => NULL,
+    p_original_bill_id => NULL,
+    p_discount => 0,
+    p_amount => NULL,
+    p_notes => 'EXAMPLE: not a real wholesale bill',
+    p_lines => jsonb_build_array(jsonb_build_object(
+      'sku_id', v_sku, 'qty', 1, 'rate', 2450,
+      'below_cost_confirmed', false, 'rate_confirmed', false
+    )),
+    p_payments => '[]'::jsonb,
+    p_actor => v_accountant,
+    p_bill_no => 'W-EX-9001',
+    p_post_stock => true
+  );
+
+  PERFORM save_party_bill(
+    p_bill_id => NULL,
+    p_bill_type => 'payment',
+    p_bill_date => DATE '2026-11-25',
+    p_party_id => v_party,
+    p_walk_in_name => NULL,
+    p_original_bill_id => NULL,
+    p_discount => 0,
+    p_amount => 500,
+    p_notes => 'EXAMPLE: not a real payment',
+    p_lines => '[]'::jsonb,
+    p_payments => jsonb_build_array(jsonb_build_object(
+      'money_account_id', v_cash, 'amount', 500, 'is_offset', false
+    )),
+    p_actor => v_accountant,
+    p_bill_no => 'W-EX-9002',
+    p_post_stock => true
+  );
+
+  PERFORM save_party_bill(
+    p_bill_id => NULL,
+    p_bill_type => 'cash_sale',
+    p_bill_date => DATE '2026-11-26',
+    p_party_id => NULL,
+    p_walk_in_name => 'EXAMPLE Walk-in',
+    p_original_bill_id => NULL,
+    p_discount => 0,
+    p_amount => NULL,
+    p_notes => 'EXAMPLE: walk-in cash sale',
+    p_lines => jsonb_build_array(jsonb_build_object(
+      'sku_id', v_sku, 'qty', 1, 'rate', 2000,
+      'below_cost_confirmed', false, 'rate_confirmed', true
+    )),
+    p_payments => jsonb_build_array(jsonb_build_object(
+      'money_account_id', v_cash, 'amount', 2000, 'is_offset', false
+    )),
+    p_actor => v_accountant,
+    p_bill_no => 'W-EX-9003',
+    p_post_stock => true
+  );
+END $$;

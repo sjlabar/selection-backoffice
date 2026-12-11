@@ -386,6 +386,77 @@ async function main(): Promise<void> {
 
       const customers = await client.query(`DELETE FROM customers WHERE notes LIKE 'EXAMPLE:%'`);
 
+      await client.query(`
+        CREATE TEMP TABLE example_party_ids ON COMMIT DROP AS
+        SELECT id FROM parties
+        WHERE coalesce(notes, '') LIKE 'EXAMPLE:%' OR party_code LIKE 'P-EX-%'
+      `);
+      await client.query(`
+        CREATE TEMP TABLE example_party_bill_ids ON COMMIT DROP AS
+        SELECT id FROM party_bills
+        WHERE coalesce(notes, '') LIKE 'EXAMPLE:%'
+           OR bill_no LIKE 'W-EX-%'
+           OR bill_no LIKE 'CCS-EX-%'
+           OR coalesce(walk_in_name, '') LIKE 'EXAMPLE:%'
+           OR party_id IN (SELECT id FROM example_party_ids)
+      `);
+      await client.query("ALTER TABLE stock_movements DISABLE TRIGGER stock_movements_before_write");
+      const partyMovements = await client.query(`
+        DELETE FROM stock_movements
+        WHERE party_bill_line_id IN (
+          SELECT id FROM party_bill_lines WHERE bill_id IN (SELECT id FROM example_party_bill_ids)
+        )
+      `);
+      await client.query("ALTER TABLE stock_movements ENABLE TRIGGER stock_movements_before_write");
+      await client.query("ALTER TABLE expenses DISABLE TRIGGER expenses_guard");
+      await client.query("ALTER TABLE expenses DISABLE TRIGGER expenses_vendor_party");
+      await client.query(`
+        UPDATE expenses SET vendor_id = NULL
+        WHERE vendor_id IN (SELECT id FROM example_party_ids)
+      `);
+      await client.query("ALTER TABLE expenses ENABLE TRIGGER expenses_vendor_party");
+      await client.query("ALTER TABLE expenses ENABLE TRIGGER expenses_guard");
+      await client.query("ALTER TABLE party_bill_lines DISABLE TRIGGER party_bill_lines_guard");
+      await client.query("ALTER TABLE party_bill_lines DISABLE TRIGGER party_bill_lines_reject_delete");
+      await client.query("ALTER TABLE party_bills DISABLE TRIGGER party_bills_guard");
+      await client.query("ALTER TABLE party_bills DISABLE TRIGGER party_bills_reject_delete");
+      await client.query("ALTER TABLE parties DISABLE TRIGGER parties_guard");
+      await client.query("ALTER TABLE parties DISABLE TRIGGER parties_reject_delete");
+      await client.query("ALTER TABLE audit_log DISABLE TRIGGER audit_log_append_only");
+      const partyPayments = await client.query(`
+        DELETE FROM party_bill_payments
+        WHERE bill_id IN (SELECT id FROM example_party_bill_ids)
+      `);
+      const partyLines = await client.query(`
+        DELETE FROM party_bill_lines
+        WHERE bill_id IN (SELECT id FROM example_party_bill_ids)
+      `);
+      await client.query(`
+        UPDATE party_bills
+        SET original_bill_id = NULL, possible_duplicate_of_id = NULL
+        WHERE id IN (SELECT id FROM example_party_bill_ids)
+           OR original_bill_id IN (SELECT id FROM example_party_bill_ids)
+           OR possible_duplicate_of_id IN (SELECT id FROM example_party_bill_ids)
+      `);
+      const partyAudit = await client.query(`
+        DELETE FROM audit_log
+        WHERE (table_name = 'party_bills' AND row_id IN (SELECT id FROM example_party_bill_ids))
+           OR (table_name = 'parties' AND row_id IN (SELECT id FROM example_party_ids))
+      `);
+      const partyBills = await client.query(`
+        DELETE FROM party_bills WHERE id IN (SELECT id FROM example_party_bill_ids)
+      `);
+      const partiesRemoved = await client.query(`
+        DELETE FROM parties WHERE id IN (SELECT id FROM example_party_ids)
+      `);
+      await client.query("ALTER TABLE audit_log ENABLE TRIGGER audit_log_append_only");
+      await client.query("ALTER TABLE parties ENABLE TRIGGER parties_reject_delete");
+      await client.query("ALTER TABLE parties ENABLE TRIGGER parties_guard");
+      await client.query("ALTER TABLE party_bills ENABLE TRIGGER party_bills_reject_delete");
+      await client.query("ALTER TABLE party_bills ENABLE TRIGGER party_bills_guard");
+      await client.query("ALTER TABLE party_bill_lines ENABLE TRIGGER party_bill_lines_reject_delete");
+      await client.query("ALTER TABLE party_bill_lines ENABLE TRIGGER party_bill_lines_guard");
+
       await client.query("ALTER TABLE sku_cost_history DISABLE TRIGGER sku_cost_history_append_only");
       const costs = await client.query(`
         DELETE FROM sku_cost_history
@@ -404,7 +475,7 @@ async function main(): Promise<void> {
       const products = await client.query(`DELETE FROM products WHERE notes LIKE 'EXAMPLE:%'`);
       await client.query("COMMIT");
       console.log(
-        `removed example rows: ${orders.rowCount ?? 0} orders, ${lines.rowCount ?? 0} lines, ${history.rowCount ?? 0} status rows, ${customers.rowCount ?? 0} customers, ${shipments.rowCount ?? 0} shipments, ${shipmentOrders.rowCount ?? 0} shipment links, ${loadsheets.rowCount ?? 0} loadsheets, ${cnReview.rowCount ?? 0} CN review rows, ${returnReceipts.rowCount ?? 0} return receipts, ${returnLines.rowCount ?? 0} return lines, ${returnScans.rowCount ?? 0} return scans, ${notFound.rowCount ?? 0} not-found rows, ${returnBatches.rowCount ?? 0} return batches, ${expensesRemoved.rowCount ?? 0} expenses, ${expenseAttachments.rowCount ?? 0} expense receipts, ${metaSpend.rowCount ?? 0} meta spend rows, ${templates.rowCount ?? 0} recurring templates, ${(expenseAudit.rowCount ?? 0) + (templateAudit.rowCount ?? 0)} expense audit rows, ${settlements.rowCount ?? 0} settlements, ${settlementLines.rowCount ?? 0} settlement lines, ${unmatchedSettlements.rowCount ?? 0} unmatched settlement rows, ${adjustments.rowCount ?? 0} settlement adjustments, ${settlementFiles.rowCount ?? 0} settlement files, ${bankLinks.rowCount ?? 0} bank links, ${bankReceipts.rowCount ?? 0} bank receipts, ${movements.rowCount ?? 0} stock movements, ${countSessions.rowCount ?? 0} count sessions, ${countLines.rowCount ?? 0} count lines, ${openingReview.rowCount ?? 0} opening-review rows, ${importRuns.rowCount ?? 0} import runs, ${importReviews.rowCount ?? 0} import review rows, ${importLinks.rowCount ?? 0} import links, ${products.rowCount ?? 0} products, ${skus.rowCount ?? 0} SKUs, ${costs.rowCount ?? 0} cost rows, ${aliases.rowCount ?? 0} aliases, ${reviews.rowCount ?? 0} review rows`,
+        `removed example rows: ${partiesRemoved.rowCount ?? 0} parties, ${partyBills.rowCount ?? 0} party bills, ${partyLines.rowCount ?? 0} party lines, ${partyPayments.rowCount ?? 0} party payments, ${partyMovements.rowCount ?? 0} party stock rows, ${partyAudit.rowCount ?? 0} party audit rows, ${orders.rowCount ?? 0} orders, ${lines.rowCount ?? 0} lines, ${history.rowCount ?? 0} status rows, ${customers.rowCount ?? 0} customers, ${shipments.rowCount ?? 0} shipments, ${shipmentOrders.rowCount ?? 0} shipment links, ${loadsheets.rowCount ?? 0} loadsheets, ${cnReview.rowCount ?? 0} CN review rows, ${returnReceipts.rowCount ?? 0} return receipts, ${returnLines.rowCount ?? 0} return lines, ${returnScans.rowCount ?? 0} return scans, ${notFound.rowCount ?? 0} not-found rows, ${returnBatches.rowCount ?? 0} return batches, ${expensesRemoved.rowCount ?? 0} expenses, ${expenseAttachments.rowCount ?? 0} expense receipts, ${metaSpend.rowCount ?? 0} meta spend rows, ${templates.rowCount ?? 0} recurring templates, ${(expenseAudit.rowCount ?? 0) + (templateAudit.rowCount ?? 0)} expense audit rows, ${settlements.rowCount ?? 0} settlements, ${settlementLines.rowCount ?? 0} settlement lines, ${unmatchedSettlements.rowCount ?? 0} unmatched settlement rows, ${adjustments.rowCount ?? 0} settlement adjustments, ${settlementFiles.rowCount ?? 0} settlement files, ${bankLinks.rowCount ?? 0} bank links, ${bankReceipts.rowCount ?? 0} bank receipts, ${movements.rowCount ?? 0} stock movements, ${countSessions.rowCount ?? 0} count sessions, ${countLines.rowCount ?? 0} count lines, ${openingReview.rowCount ?? 0} opening-review rows, ${importRuns.rowCount ?? 0} import runs, ${importReviews.rowCount ?? 0} import review rows, ${importLinks.rowCount ?? 0} import links, ${products.rowCount ?? 0} products, ${skus.rowCount ?? 0} SKUs, ${costs.rowCount ?? 0} cost rows, ${aliases.rowCount ?? 0} aliases, ${reviews.rowCount ?? 0} review rows`,
       );
     } catch (error) {
       await client.query("ROLLBACK");

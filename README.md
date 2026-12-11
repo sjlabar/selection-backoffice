@@ -18,7 +18,7 @@ pnpm db:seed
 pnpm dev
 ```
 
-Open http://localhost:3000. Products and Orders are read-only lists. Dispatch books a CN, builds a loadsheet, and hands it over. Returns scans a CN, records sellable and damaged pieces, and sets the order to Returned. Stock shows on hand and the opening-stock review. Opening count is a draft you submit, then a manager or the owner approves. Import lists runs and the review rows on a run. Payments lists courier statements, the difference lists, and COD still pending from the courier. Expenses are entered, approved, and totalled by month. Parties and production are placeholders.
+Open http://localhost:3000. Products and Orders are read-only lists. Dispatch books a CN, builds a loadsheet, and hands it over. Returns scans a CN, records sellable and damaged pieces, and sets the order to Returned. Stock shows on hand and the opening-stock review. Opening count is a draft you submit, then a manager or the owner approves. Import lists runs and the review rows on a run. Payments lists courier statements, the difference lists, and COD still pending from the courier. Expenses are entered, approved, and totalled by month. Parties show balances, a ledger, wholesale bills, and payments received. Production is still a placeholder.
 
 A SKU import reads a local export. Dry run is the default:
 
@@ -33,6 +33,8 @@ pnpm import:returns -- --file examples/returns-scan.example.csv
 pnpm import:opening-stock -- --file examples/opening-stock.example.csv
 pnpm import:opening-stock -- --file examples/opening-stock.example.csv --apply
 pnpm import:courier-statement -- --file examples/courier-mp.example.csv --courier mnp --account 18A675 --statement-ref EX-MP-FILE-9001
+pnpm import:parties -- --file examples/parties.example.csv
+pnpm import:parties -- --file examples/parties.example.csv --apply
 ```
 
 `--apply` writes the rows. A dry run does not. The SKU import does not post stock movements. The orders import writes customers, orders, and lines, and does not create shipments or stock movements. Shipments and returns run after those orders are applied. They set historical statuses directly and post no stock. Opening stock `--apply` saves a submitted count and still posts no stock. A manager or the owner approves the count on the Opening count screen, and that approval is what posts opening balances. The example files are synthetic (`EXAMPLE:` rows). Remove them with `pnpm db:purge-example` before a real import.
@@ -193,6 +195,18 @@ Recurring templates create one draft per month. Generating the same month again 
 
 Sign-in is not built. Entry and Meta spend use `accountant.placeholder@selection.pk`. Approval, void, restore, and category changes use `owner.placeholder@selection.pk`.
 
+## Parties
+
+Wholesale buyers and suppliers live in `parties`, not in retail `customers`. A balance is calculated. It is not stored on the bill. Positive means the party owes us. Cash sales do not change it. Opening balances sit on the party. Credit over the limit is a warning and the bill is still saved. Due dates use the party's terms, or 15 days.
+
+A bill is a credit sale, a cash sale, a return, a payment received, or an adjustment. Sale and return lines are real SKUs. A payment can be split across money accounts. An offset row is a note, not money into an account. Saving, editing, or voiding posts only the stock difference through `stock_movements`. A history import (`source_key` starting `sheet_`) posts no stock. A bill flagged as a possible duplicate does not count until a manager confirms it or voids it. Void keeps the row and needs a reason. Every save writes `audit_log`.
+
+`expenses.vendor_id` points at a supplier party. Production lots are not built yet, so fabric purchases, lot charges, and supplier payments are not in the ledger yet.
+
+`pnpm import:parties` reads a local CSV or XLSX. Dry run is the default. It does not open Google Sheets. The example file is synthetic.
+
+Sign-in is not built. A new party or bill uses `accountant.placeholder@selection.pk`. An edit, a void, and duplicate review use `manager.placeholder@selection.pk`. An opening-balance change uses `owner.placeholder@selection.pk`. Cost on a line stays off the screen until sign-in exists.
+
 Each of those imports records a source summary on the run: orders by status, sale and COD, shipments per courier, return scans, receipts and not-found, the physical count per SKU, and, for a courier statement, the statement net and COD. The cutover screen (`/import/reconcile`) compares that summary with the live database. A difference with no review row is highlighted. Open opening-stock review rows are listed as blocking Shopify stock sync. Other open queues are listed and can stay open. The screen is read-only: the Manager and the Owner can view it, and it does not turn the Shopify switch on. Export is a CSV from the same page.
 
 ## ROADMAP
@@ -206,4 +220,4 @@ Phase 1, in the order agreed in the Phase 0 summary:
 5. Returns scan and the not-found queue.
 6. Import runs for the one-time history load, then cutover. The run framework, the SKU master, orders, shipments, returns, the opening-stock count, and the cutover reconcile screen are in place.
 
-Phase 2 starts with courier payments: statements, CN lines, unmatched and difference lists, COD pending with ageing, and bank receipts. Expenses are next: money accounts, categories, approval, monthly totals, and the link from a bank receipt to an account. Parties and production follow. Charge rules and the return-charge link on a warehouse receipt are not in this step.
+Phase 2 starts with courier payments: statements, CN lines, unmatched and difference lists, COD pending with ageing, and bank receipts. Expenses are in: money accounts, categories, approval, monthly totals, and the link from a bank receipt to an account. Parties are in: balances, the ledger, wholesale bills, payments received, and a local parties import. Production lots are next: fabric purchases, lot stages, packing, and supplier payments. Charge rules and the return-charge link on a warehouse receipt are not in this step.

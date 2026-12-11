@@ -46,6 +46,12 @@ function liveCount(tile: HomeTile, counts: HomeCounts | null): number | null {
       return counts.production_extra;
     case "expenseDuplicates":
       return counts.expense_duplicates;
+    case "partiesOverdue":
+      return counts.parties_overdue;
+    case "partiesImportReview":
+      return counts.parties_import_review;
+    case "partiesTotalMismatch":
+      return counts.parties_total_mismatch;
     default:
       return null;
   }

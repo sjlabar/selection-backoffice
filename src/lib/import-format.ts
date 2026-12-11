@@ -5,6 +5,7 @@ export function areaLabel(area: string): string {
   if (area === "returns") return "Returns";
   if (area === "opening_stock") return "Opening stock";
   if (area === "courier_payments") return "Courier payments";
+  if (area === "parties_bills") return "Parties and bills";
   return area.replaceAll("_", " ");
 }
 
