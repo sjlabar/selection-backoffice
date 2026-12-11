@@ -22,7 +22,8 @@
     "import:shipments": "tsx scripts/import-shipments.ts",
     "import:returns": "tsx scripts/import-returns.ts",
     "import:opening-stock": "tsx scripts/import-opening-stock.ts",
-    "import:courier-statement": "tsx scripts/import-courier-statement.ts"
+    "import:courier-statement": "tsx scripts/import-courier-statement.ts",
+    "import:parties": "tsx scripts/import-parties.ts"
   },
   "dependencies": {
     "next": "^16.5.1",

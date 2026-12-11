@@ -6,7 +6,7 @@ export type NavItem = {
 };
 
 // Top-level screens from the Phase 0 wireframes (11).
-// Products, Orders, Dispatch, Stock, Returns, Payments, and Import are working. The rest are placeholders.
+// Products, Orders, Dispatch, Stock, Returns, Payments, Expenses, Parties, and Import are working. Production is still a placeholder.
 export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/", label: "Home", ready: true, screen: "Home / queues" },
   { href: "/orders", label: "Orders", ready: true, screen: "Order list and detail" },
@@ -17,7 +17,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/returns", label: "Returns", ready: true, screen: "Returns scan" },
   { href: "/payments", label: "Payments", ready: true, screen: "Courier payments" },
   { href: "/expenses", label: "Expenses", ready: true, screen: "Expenses" },
-  { href: "/parties", label: "Parties", ready: false, screen: "Party bills and ledger" },
+  { href: "/parties", label: "Parties", ready: true, screen: "Party bills and ledger" },
   { href: "/production", label: "Production", ready: false, screen: "Production lots" },
   { href: "/import", label: "Import", ready: true, screen: "Import runs" },
 ];
@@ -45,7 +45,10 @@ export type HomeTile = {
     | "expensesPending"
     | "expenseDrafts"
     | "productionExtra"
-    | "expenseDuplicates";
+    | "expenseDuplicates"
+    | "partiesOverdue"
+    | "partiesImportReview"
+    | "partiesTotalMismatch";
 };
 
 export type HomeGroup = {
@@ -102,9 +105,9 @@ export const HOME_GROUPS: readonly HomeGroup[] = [
   {
     title: "Parties",
     tiles: [
-      { label: "Overdue (15 d)", href: "/parties" },
-      { label: "Import duplicate review", href: "/parties" },
-      { label: "Bill total mismatch", href: "/parties" },
+      { label: "Overdue (15 d)", href: "/parties/review#overdue", live: "partiesOverdue" },
+      { label: "Import duplicate review", href: "/parties/review#import-duplicates", live: "partiesImportReview" },
+      { label: "Bill total mismatch", href: "/parties/review#totals", live: "partiesTotalMismatch" },
     ],
   },
   {

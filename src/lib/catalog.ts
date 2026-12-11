@@ -50,6 +50,9 @@ export type HomeCounts = {
   expense_drafts: number;
   production_extra: number;
   expense_duplicates: number;
+  parties_overdue: number;
+  parties_import_review: number;
+  parties_total_mismatch: number;
 };
 
 export function listSkus(): Promise<SkuListRow[]> {
@@ -109,7 +112,10 @@ export async function homeCounts(): Promise<HomeCounts> {
       (SELECT count(*)::int FROM expenses_pending_approval) AS expenses_pending,
       (SELECT count(*)::int FROM expenses_drafts_pending) AS expense_drafts,
       (SELECT count(*)::int FROM expenses_production_extra_no_lot) AS production_extra,
-      (SELECT count(*)::int FROM expenses_possible_duplicates) AS expense_duplicates
+      (SELECT count(*)::int FROM expenses_possible_duplicates) AS expense_duplicates,
+      (SELECT count(*)::int FROM party_open_items WHERE is_overdue) AS parties_overdue,
+      (SELECT count(*)::int FROM party_bills_import_review) AS parties_import_review,
+      (SELECT count(*)::int FROM party_bills_total_check) AS parties_total_mismatch
   `);
   return (
     rows[0] ?? {
@@ -136,6 +142,9 @@ export async function homeCounts(): Promise<HomeCounts> {
       expense_drafts: 0,
       production_extra: 0,
       expense_duplicates: 0,
+      parties_overdue: 0,
+      parties_import_review: 0,
+      parties_total_mismatch: 0,
     }
   );
 }
