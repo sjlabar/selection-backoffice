@@ -6,7 +6,7 @@ export type NavItem = {
 };
 
 // Top-level screens from the Phase 0 wireframes (11).
-// Products, Orders, Dispatch, Stock, Returns, Payments, Expenses, Parties, and Import are working. Production is still a placeholder.
+// Products, Orders, Dispatch, Stock, Returns, Payments, Expenses, Parties, Production, and Import are working.
 export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/", label: "Home", ready: true, screen: "Home / queues" },
   { href: "/orders", label: "Orders", ready: true, screen: "Order list and detail" },
@@ -18,7 +18,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/payments", label: "Payments", ready: true, screen: "Courier payments" },
   { href: "/expenses", label: "Expenses", ready: true, screen: "Expenses" },
   { href: "/parties", label: "Parties", ready: true, screen: "Party bills and ledger" },
-  { href: "/production", label: "Production", ready: false, screen: "Production lots" },
+  { href: "/production", label: "Production", ready: true, screen: "Production lots" },
   { href: "/import", label: "Import", ready: true, screen: "Import runs" },
 ];
 
@@ -48,7 +48,10 @@ export type HomeTile = {
     | "expenseDuplicates"
     | "partiesOverdue"
     | "partiesImportReview"
-    | "partiesTotalMismatch";
+    | "partiesTotalMismatch"
+    | "lotsLate"
+    | "costsWaiting"
+    | "wastageHigh";
 };
 
 export type HomeGroup = {
@@ -120,9 +123,9 @@ export const HOME_GROUPS: readonly HomeGroup[] = [
   {
     title: "Production",
     tiles: [
-      { label: "Lots late at a stage", href: "/production" },
-      { label: "Typed SKU cost awaiting approval", href: "/production" },
-      { label: "Wastage HIGH", href: "/production" },
+      { label: "Lots late at a stage", href: "/production?late=1", live: "lotsLate" },
+      { label: "Typed SKU cost awaiting approval", href: "/production?cost=1", live: "costsWaiting" },
+      { label: "Wastage HIGH", href: "/production?wastage=1", live: "wastageHigh" },
     ],
   },
   {

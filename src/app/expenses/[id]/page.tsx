@@ -31,6 +31,7 @@ import {
   type ExpenseDetail,
   type MoneyAccountOption,
 } from "@/lib/expenses";
+import { listLotOptions, type LotOption } from "@/lib/production";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -65,15 +66,17 @@ export default async function ExpenseDetailPage({
   let audit: ExpenseAuditRow[] = [];
   let categories: ExpenseCategoryOption[] = [];
   let accounts: MoneyAccountOption[] = [];
+  let lots: LotOption[] = [];
   let loadError: string | null = null;
   try {
     expense = await getExpense(id);
     if (expense) {
-      [attachments, audit, categories, accounts] = await Promise.all([
+      [attachments, audit, categories, accounts, lots] = await Promise.all([
         listExpenseAttachments(id),
         listExpenseAudit(id),
         listExpenseCategories(false),
         listMoneyAccounts(),
+        listLotOptions(),
       ]);
     }
   } catch (err) {
@@ -136,7 +139,15 @@ export default async function ExpenseDetailPage({
             <dt>Entered by</dt>
             <dd>{expense.entered_by_name ?? "—"}</dd>
             <dt>Production lot</dt>
-            <dd>{expense.production_lot_id ?? "—"}</dd>
+            <dd>
+              {expense.production_lot_id ? (
+                <Link href={`/production/${expense.production_lot_id}`}>
+                  {expense.production_lot_no ?? expense.production_lot_id}
+                </Link>
+              ) : (
+                "—"
+              )}
+            </dd>
             <dt>Follows</dt>
             <dd>
               {expense.parent_expense_no ? (
@@ -252,13 +263,15 @@ export default async function ExpenseDetailPage({
               <input id="notes" name="notes" defaultValue={expense.notes ?? ""} />
             </p>
             <p>
-              <label htmlFor="production_lot_id">Production lot id</label>
-              <input
-                id="production_lot_id"
-                name="production_lot_id"
-                inputMode="numeric"
-                defaultValue={expense.production_lot_id ?? ""}
-              />
+              <label htmlFor="production_lot_id">Production lot</label>
+              <select id="production_lot_id" name="production_lot_id" defaultValue={expense.production_lot_id ?? ""}>
+                <option value="">No lot</option>
+                {lots.map((lot) => (
+                  <option key={lot.id} value={lot.id}>
+                    {lot.lot_no} {lot.design_name}
+                  </option>
+                ))}
+              </select>
             </p>
             <p className="form-actions">
               <button type="submit">Save</button>

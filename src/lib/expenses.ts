@@ -39,6 +39,7 @@ export type ExpenseListRow = {
 };
 
 export type ExpenseDetail = ExpenseListRow & {
+  production_lot_no: string | null;
   payment_reference: string | null;
   rejection_reason: string | null;
   void_reason: string | null;
@@ -241,6 +242,7 @@ export async function getExpense(id: string): Promise<ExpenseDetail | null> {
            m.name AS paid_from_name,
            u.display_name AS entered_by_name,
            e.production_lot_id::text AS production_lot_id,
+           lot.lot_no AS production_lot_no,
            e.payment_reference,
            e.rejection_reason,
            e.void_reason,
@@ -257,6 +259,7 @@ export async function getExpense(id: string): Promise<ExpenseDetail | null> {
     LEFT JOIN users AS u ON u.id = e.entered_by
     LEFT JOIN expenses AS p ON p.id = e.parent_expense_id
     LEFT JOIN expenses AS r ON r.id = e.reverses_expense_id
+    LEFT JOIN production_lots AS lot ON lot.id = e.production_lot_id
     WHERE e.id = $1
   `,
     [id],

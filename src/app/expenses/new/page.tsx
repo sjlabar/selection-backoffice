@@ -11,6 +11,7 @@ import {
   type MoneyAccountOption,
   type RecurringTemplateRow,
 } from "@/lib/expenses";
+import { listLotOptions, type LotOption } from "@/lib/production";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -34,14 +35,16 @@ export default async function NewExpensePage({
   let categories: ExpenseCategoryOption[] = [];
   let accounts: MoneyAccountOption[] = [];
   let templates: RecurringTemplateRow[] = [];
+  let lots: LotOption[] = [];
   let taxRate = "0.09";
   let loadError: string | null = null;
   try {
-    [categories, accounts, templates, taxRate] = await Promise.all([
+    [categories, accounts, templates, taxRate, lots] = await Promise.all([
       listExpenseCategories(true),
       listMoneyAccounts(),
       listRecurringTemplates(),
       sadapayTaxRate(),
+      listLotOptions(),
     ]);
   } catch (err) {
     loadError = safeDbError(err);
@@ -120,8 +123,15 @@ export default async function NewExpensePage({
             <input id="notes" name="notes" />
           </p>
           <p>
-            <label htmlFor="production_lot_id">Production lot id</label>
-            <input id="production_lot_id" name="production_lot_id" inputMode="numeric" />
+            <label htmlFor="production_lot_id">Production lot</label>
+            <select id="production_lot_id" name="production_lot_id" defaultValue="">
+              <option value="">No lot</option>
+              {lots.map((lot) => (
+                <option key={lot.id} value={lot.id}>
+                  {lot.lot_no} {lot.design_name}
+                </option>
+              ))}
+            </select>
           </p>
           <p className="muted">
             A lot id is only for Production/Stitching extra and Printing extra. With a lot, the

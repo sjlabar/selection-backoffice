@@ -23,7 +23,7 @@ describe("navigation", () => {
     );
   });
 
-  it("marks Home, Orders, Products, Stock, Dispatch, Returns, Payments, Expenses, Parties, and Import as built", () => {
+  it("marks Home, Orders, Products, Stock, Dispatch, Returns, Payments, Expenses, Parties, Production, and Import as built", () => {
     const ready = NAV_ITEMS.filter((item) => item.ready).map((item) => item.href);
     assert.deepEqual(ready, [
       "/",
@@ -35,6 +35,7 @@ describe("navigation", () => {
       "/payments",
       "/expenses",
       "/parties",
+      "/production",
       "/import",
     ]);
   });

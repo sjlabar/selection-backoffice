@@ -53,6 +53,9 @@ export type HomeCounts = {
   parties_overdue: number;
   parties_import_review: number;
   parties_total_mismatch: number;
+  lots_late: number;
+  costs_waiting: number;
+  wastage_high: number;
 };
 
 export function listSkus(): Promise<SkuListRow[]> {
@@ -115,7 +118,17 @@ export async function homeCounts(): Promise<HomeCounts> {
       (SELECT count(*)::int FROM expenses_possible_duplicates) AS expense_duplicates,
       (SELECT count(*)::int FROM party_open_items WHERE is_overdue) AS parties_overdue,
       (SELECT count(*)::int FROM party_bills_import_review) AS parties_import_review,
-      (SELECT count(*)::int FROM party_bills_total_check) AS parties_total_mismatch
+      (SELECT count(*)::int FROM party_bills_total_check) AS parties_total_mismatch,
+      (SELECT count(*)::int FROM lot_stages_late) AS lots_late,
+      (
+        SELECT coalesce(sum(lines_awaiting_approval), 0)::int
+        FROM lot_cost_vs_typed_sku_cost
+      ) AS costs_waiting,
+      (
+        SELECT count(*)::int
+        FROM lot_wastage AS w
+        WHERE w.wastage_pct > (SELECT value::numeric FROM app_settings WHERE key = 'lot_wastage_high_pct')
+      ) AS wastage_high
   `);
   return (
     rows[0] ?? {
@@ -145,6 +158,9 @@ export async function homeCounts(): Promise<HomeCounts> {
       parties_overdue: 0,
       parties_import_review: 0,
       parties_total_mismatch: 0,
+      lots_late: 0,
+      costs_waiting: 0,
+      wastage_high: 0,
     }
   );
 }
