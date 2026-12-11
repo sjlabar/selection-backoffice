@@ -400,6 +400,148 @@ async function main(): Promise<void> {
            OR coalesce(walk_in_name, '') LIKE 'EXAMPLE:%'
            OR party_id IN (SELECT id FROM example_party_ids)
       `);
+      await client.query(`
+        CREATE TEMP TABLE example_lot_ids ON COMMIT DROP AS
+        SELECT id FROM production_lots
+        WHERE lot_no LIKE 'L-EX-%' OR coalesce(notes, '') LIKE 'EXAMPLE:%'
+      `);
+      await client.query(`
+        CREATE TEMP TABLE example_fabric_ids ON COMMIT DROP AS
+        SELECT id FROM fabric_purchases
+        WHERE purchase_no LIKE 'P-EX-%'
+           OR coalesce(notes, '') LIKE 'EXAMPLE:%'
+           OR supplier_party_id IN (SELECT id FROM example_party_ids)
+      `);
+      await client.query(`
+        CREATE TEMP TABLE example_batch_ids ON COMMIT DROP AS
+        SELECT id FROM lot_packing_batches
+        WHERE lot_id IN (SELECT id FROM example_lot_ids)
+           OR coalesce(notes, '') LIKE 'EXAMPLE:%'
+      `);
+      await client.query(`
+        CREATE TEMP TABLE example_charge_ids ON COMMIT DROP AS
+        SELECT id FROM lot_charges
+        WHERE lot_id IN (SELECT id FROM example_lot_ids)
+           OR vendor_party_id IN (SELECT id FROM example_party_ids)
+           OR coalesce(description, '') LIKE 'EXAMPLE:%'
+      `);
+      await client.query(`
+        CREATE TEMP TABLE example_supplier_payment_ids ON COMMIT DROP AS
+        SELECT id FROM supplier_payments
+        WHERE party_id IN (SELECT id FROM example_party_ids)
+           OR lot_id IN (SELECT id FROM example_lot_ids)
+           OR coalesce(notes, '') LIKE 'EXAMPLE:%'
+      `);
+      await client.query(`
+        CREATE TEMP TABLE example_stage_ids ON COMMIT DROP AS
+        SELECT id FROM lot_stages WHERE lot_id IN (SELECT id FROM example_lot_ids)
+      `);
+      await client.query(`
+        CREATE TEMP TABLE example_issue_ids ON COMMIT DROP AS
+        SELECT id FROM lot_fabric_issues
+        WHERE lot_id IN (SELECT id FROM example_lot_ids)
+           OR fabric_purchase_id IN (SELECT id FROM example_fabric_ids)
+      `);
+      await client.query(`
+        CREATE TEMP TABLE example_packing_line_ids ON COMMIT DROP AS
+        SELECT id FROM lot_packing_lines WHERE batch_id IN (SELECT id FROM example_batch_ids)
+      `);
+      await client.query("ALTER TABLE stock_movements DISABLE TRIGGER stock_movements_before_write");
+      const lotMovements = await client.query(`
+        DELETE FROM stock_movements
+        WHERE production_lot_id IN (SELECT id FROM example_lot_ids)
+      `);
+      await client.query("ALTER TABLE stock_movements ENABLE TRIGGER stock_movements_before_write");
+      await client.query("ALTER TABLE sku_cost_history DISABLE TRIGGER sku_cost_history_append_only");
+      const lotCosts = await client.query(`
+        DELETE FROM sku_cost_history
+        WHERE production_lot_id IN (SELECT id FROM example_lot_ids)
+      `);
+      await client.query("ALTER TABLE sku_cost_history ENABLE TRIGGER sku_cost_history_append_only");
+      await client.query("ALTER TABLE expenses DISABLE TRIGGER expenses_guard");
+      await client.query("ALTER TABLE expenses DISABLE TRIGGER expenses_production_lot");
+      await client.query(`
+        UPDATE expenses SET production_lot_id = NULL
+        WHERE production_lot_id IN (SELECT id FROM example_lot_ids)
+      `);
+      await client.query("ALTER TABLE expenses ENABLE TRIGGER expenses_production_lot");
+      await client.query("ALTER TABLE expenses ENABLE TRIGGER expenses_guard");
+      await client.query("ALTER TABLE production_lots DISABLE TRIGGER production_lots_reject_delete");
+      await client.query("ALTER TABLE production_lots DISABLE TRIGGER production_lots_write_guard");
+      await client.query("ALTER TABLE fabric_purchases DISABLE TRIGGER fabric_purchases_reject_delete");
+      await client.query("ALTER TABLE fabric_purchases DISABLE TRIGGER fabric_purchases_write_guard");
+      await client.query("ALTER TABLE lot_fabric_issues DISABLE TRIGGER lot_fabric_issues_reject_delete");
+      await client.query("ALTER TABLE lot_fabric_issues DISABLE TRIGGER lot_fabric_issues_write_guard");
+      await client.query("ALTER TABLE lot_stages DISABLE TRIGGER lot_stages_reject_delete");
+      await client.query("ALTER TABLE lot_stages DISABLE TRIGGER lot_stages_write_guard");
+      await client.query("ALTER TABLE lot_packing_batches DISABLE TRIGGER lot_packing_batches_reject_delete");
+      await client.query("ALTER TABLE lot_packing_batches DISABLE TRIGGER lot_packing_batches_write_guard");
+      await client.query("ALTER TABLE lot_packing_lines DISABLE TRIGGER lot_packing_lines_guard");
+      await client.query("ALTER TABLE lot_charges DISABLE TRIGGER lot_charges_reject_delete");
+      await client.query("ALTER TABLE lot_charges DISABLE TRIGGER lot_charges_write_guard");
+      await client.query("ALTER TABLE supplier_payments DISABLE TRIGGER supplier_payments_reject_delete");
+      await client.query("ALTER TABLE supplier_payments DISABLE TRIGGER supplier_payments_write_guard");
+      await client.query("ALTER TABLE audit_log DISABLE TRIGGER audit_log_append_only");
+      const packingLines = await client.query(`
+        DELETE FROM lot_packing_lines
+        WHERE batch_id IN (SELECT id FROM example_batch_ids)
+      `);
+      const packingBatches = await client.query(`
+        DELETE FROM lot_packing_batches
+        WHERE id IN (SELECT id FROM example_batch_ids)
+      `);
+      const lotCharges = await client.query(`
+        DELETE FROM lot_charges WHERE id IN (SELECT id FROM example_charge_ids)
+      `);
+      const supplierPayments = await client.query(`
+        DELETE FROM supplier_payments WHERE id IN (SELECT id FROM example_supplier_payment_ids)
+      `);
+      await client.query(`
+        UPDATE lot_stages SET vendor_party_id = NULL
+        WHERE vendor_party_id IN (SELECT id FROM example_party_ids)
+          AND lot_id NOT IN (SELECT id FROM example_lot_ids)
+      `);
+      const lotStages = await client.query(`
+        DELETE FROM lot_stages WHERE lot_id IN (SELECT id FROM example_lot_ids)
+      `);
+      const fabricIssues = await client.query(`
+        DELETE FROM lot_fabric_issues
+        WHERE lot_id IN (SELECT id FROM example_lot_ids)
+           OR fabric_purchase_id IN (SELECT id FROM example_fabric_ids)
+      `);
+      const fabricPurchases = await client.query(`
+        DELETE FROM fabric_purchases WHERE id IN (SELECT id FROM example_fabric_ids)
+      `);
+      const productionLots = await client.query(`
+        DELETE FROM production_lots WHERE id IN (SELECT id FROM example_lot_ids)
+      `);
+      const productionAudit = await client.query(`
+        DELETE FROM audit_log
+        WHERE (table_name = 'production_lots' AND row_id IN (SELECT id FROM example_lot_ids))
+           OR (table_name = 'fabric_purchases' AND row_id IN (SELECT id FROM example_fabric_ids))
+           OR (table_name = 'lot_fabric_issues' AND row_id IN (SELECT id FROM example_issue_ids))
+           OR (table_name = 'lot_stages' AND row_id IN (SELECT id FROM example_stage_ids))
+           OR (table_name = 'lot_charges' AND row_id IN (SELECT id FROM example_charge_ids))
+           OR (table_name = 'supplier_payments' AND row_id IN (SELECT id FROM example_supplier_payment_ids))
+           OR (table_name = 'lot_packing_batches' AND row_id IN (SELECT id FROM example_batch_ids))
+           OR (table_name = 'lot_packing_lines' AND row_id IN (SELECT id FROM example_packing_line_ids))
+      `);
+      await client.query("ALTER TABLE audit_log ENABLE TRIGGER audit_log_append_only");
+      await client.query("ALTER TABLE supplier_payments ENABLE TRIGGER supplier_payments_write_guard");
+      await client.query("ALTER TABLE supplier_payments ENABLE TRIGGER supplier_payments_reject_delete");
+      await client.query("ALTER TABLE lot_charges ENABLE TRIGGER lot_charges_write_guard");
+      await client.query("ALTER TABLE lot_charges ENABLE TRIGGER lot_charges_reject_delete");
+      await client.query("ALTER TABLE lot_packing_lines ENABLE TRIGGER lot_packing_lines_guard");
+      await client.query("ALTER TABLE lot_packing_batches ENABLE TRIGGER lot_packing_batches_write_guard");
+      await client.query("ALTER TABLE lot_packing_batches ENABLE TRIGGER lot_packing_batches_reject_delete");
+      await client.query("ALTER TABLE lot_stages ENABLE TRIGGER lot_stages_write_guard");
+      await client.query("ALTER TABLE lot_stages ENABLE TRIGGER lot_stages_reject_delete");
+      await client.query("ALTER TABLE lot_fabric_issues ENABLE TRIGGER lot_fabric_issues_write_guard");
+      await client.query("ALTER TABLE lot_fabric_issues ENABLE TRIGGER lot_fabric_issues_reject_delete");
+      await client.query("ALTER TABLE fabric_purchases ENABLE TRIGGER fabric_purchases_write_guard");
+      await client.query("ALTER TABLE fabric_purchases ENABLE TRIGGER fabric_purchases_reject_delete");
+      await client.query("ALTER TABLE production_lots ENABLE TRIGGER production_lots_write_guard");
+      await client.query("ALTER TABLE production_lots ENABLE TRIGGER production_lots_reject_delete");
       await client.query("ALTER TABLE stock_movements DISABLE TRIGGER stock_movements_before_write");
       const partyMovements = await client.query(`
         DELETE FROM stock_movements
@@ -475,7 +617,7 @@ async function main(): Promise<void> {
       const products = await client.query(`DELETE FROM products WHERE notes LIKE 'EXAMPLE:%'`);
       await client.query("COMMIT");
       console.log(
-        `removed example rows: ${partiesRemoved.rowCount ?? 0} parties, ${partyBills.rowCount ?? 0} party bills, ${partyLines.rowCount ?? 0} party lines, ${partyPayments.rowCount ?? 0} party payments, ${partyMovements.rowCount ?? 0} party stock rows, ${partyAudit.rowCount ?? 0} party audit rows, ${orders.rowCount ?? 0} orders, ${lines.rowCount ?? 0} lines, ${history.rowCount ?? 0} status rows, ${customers.rowCount ?? 0} customers, ${shipments.rowCount ?? 0} shipments, ${shipmentOrders.rowCount ?? 0} shipment links, ${loadsheets.rowCount ?? 0} loadsheets, ${cnReview.rowCount ?? 0} CN review rows, ${returnReceipts.rowCount ?? 0} return receipts, ${returnLines.rowCount ?? 0} return lines, ${returnScans.rowCount ?? 0} return scans, ${notFound.rowCount ?? 0} not-found rows, ${returnBatches.rowCount ?? 0} return batches, ${expensesRemoved.rowCount ?? 0} expenses, ${expenseAttachments.rowCount ?? 0} expense receipts, ${metaSpend.rowCount ?? 0} meta spend rows, ${templates.rowCount ?? 0} recurring templates, ${(expenseAudit.rowCount ?? 0) + (templateAudit.rowCount ?? 0)} expense audit rows, ${settlements.rowCount ?? 0} settlements, ${settlementLines.rowCount ?? 0} settlement lines, ${unmatchedSettlements.rowCount ?? 0} unmatched settlement rows, ${adjustments.rowCount ?? 0} settlement adjustments, ${settlementFiles.rowCount ?? 0} settlement files, ${bankLinks.rowCount ?? 0} bank links, ${bankReceipts.rowCount ?? 0} bank receipts, ${movements.rowCount ?? 0} stock movements, ${countSessions.rowCount ?? 0} count sessions, ${countLines.rowCount ?? 0} count lines, ${openingReview.rowCount ?? 0} opening-review rows, ${importRuns.rowCount ?? 0} import runs, ${importReviews.rowCount ?? 0} import review rows, ${importLinks.rowCount ?? 0} import links, ${products.rowCount ?? 0} products, ${skus.rowCount ?? 0} SKUs, ${costs.rowCount ?? 0} cost rows, ${aliases.rowCount ?? 0} aliases, ${reviews.rowCount ?? 0} review rows`,
+        `removed example rows: ${productionLots.rowCount ?? 0} lots, ${fabricPurchases.rowCount ?? 0} fabric purchases, ${fabricIssues.rowCount ?? 0} fabric issues, ${lotStages.rowCount ?? 0} stages, ${lotCharges.rowCount ?? 0} lot charges, ${supplierPayments.rowCount ?? 0} supplier payments, ${packingBatches.rowCount ?? 0} packing batches, ${packingLines.rowCount ?? 0} packing lines, ${lotMovements.rowCount ?? 0} lot stock rows, ${lotCosts.rowCount ?? 0} lot cost rows, ${productionAudit.rowCount ?? 0} production audit rows, ${partiesRemoved.rowCount ?? 0} parties, ${partyBills.rowCount ?? 0} party bills, ${partyLines.rowCount ?? 0} party lines, ${partyPayments.rowCount ?? 0} party payments, ${partyMovements.rowCount ?? 0} party stock rows, ${partyAudit.rowCount ?? 0} party audit rows, ${orders.rowCount ?? 0} orders, ${lines.rowCount ?? 0} lines, ${history.rowCount ?? 0} status rows, ${customers.rowCount ?? 0} customers, ${shipments.rowCount ?? 0} shipments, ${shipmentOrders.rowCount ?? 0} shipment links, ${loadsheets.rowCount ?? 0} loadsheets, ${cnReview.rowCount ?? 0} CN review rows, ${returnReceipts.rowCount ?? 0} return receipts, ${returnLines.rowCount ?? 0} return lines, ${returnScans.rowCount ?? 0} return scans, ${notFound.rowCount ?? 0} not-found rows, ${returnBatches.rowCount ?? 0} return batches, ${expensesRemoved.rowCount ?? 0} expenses, ${expenseAttachments.rowCount ?? 0} expense receipts, ${metaSpend.rowCount ?? 0} meta spend rows, ${templates.rowCount ?? 0} recurring templates, ${(expenseAudit.rowCount ?? 0) + (templateAudit.rowCount ?? 0)} expense audit rows, ${settlements.rowCount ?? 0} settlements, ${settlementLines.rowCount ?? 0} settlement lines, ${unmatchedSettlements.rowCount ?? 0} unmatched settlement rows, ${adjustments.rowCount ?? 0} settlement adjustments, ${settlementFiles.rowCount ?? 0} settlement files, ${bankLinks.rowCount ?? 0} bank links, ${bankReceipts.rowCount ?? 0} bank receipts, ${movements.rowCount ?? 0} stock movements, ${countSessions.rowCount ?? 0} count sessions, ${countLines.rowCount ?? 0} count lines, ${openingReview.rowCount ?? 0} opening-review rows, ${importRuns.rowCount ?? 0} import runs, ${importReviews.rowCount ?? 0} import review rows, ${importLinks.rowCount ?? 0} import links, ${products.rowCount ?? 0} products, ${skus.rowCount ?? 0} SKUs, ${costs.rowCount ?? 0} cost rows, ${aliases.rowCount ?? 0} aliases, ${reviews.rowCount ?? 0} review rows`,
       );
     } catch (error) {
       await client.query("ROLLBACK");

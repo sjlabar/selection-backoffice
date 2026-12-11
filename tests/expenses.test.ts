@@ -257,9 +257,14 @@ describe("expenses", { skip: databaseUrl ? false : "DATABASE_URL is not set", co
   it("splits lot cost from production extra and maps an old category name", async () => {
     const accountant = await userId("accountant.placeholder@selection.pk");
     const owner = await userId("owner.placeholder@selection.pk");
+    const manager = await userId("manager.placeholder@selection.pk");
+    const createdLot = await client.query<{ id: string }>(
+      `SELECT save_production_lot(NULL, 'Expense link', NULL, NULL, NULL, NULL, $1, 'L-TEST-EXP')::text AS id`,
+      [manager],
+    );
     const lot = await client.query<{ id: string }>(
-      `SELECT save_expense(CURRENT_DATE, 'PRINTING_EXTRA', 300, 'CASH', NULL, 'Printer', NULL, NULL, 42, NULL, true, $1)::text AS id`,
-      [accountant],
+      `SELECT save_expense(CURRENT_DATE, 'PRINTING_EXTRA', 300, 'CASH', NULL, 'Printer', NULL, NULL, $2::bigint, NULL, true, $1)::text AS id`,
+      [accountant, createdLot.rows[0]?.id],
     );
     const extra = await client.query<{ id: string }>(
       `SELECT save_expense(CURRENT_DATE, 'PRINTING_EXTRA', 40, 'CASH', NULL, 'Printer extra', NULL, NULL, NULL, NULL, true, $1)::text AS id`,

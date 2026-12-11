@@ -1064,3 +1064,94 @@ BEGIN
     p_post_stock => true
   );
 END $$;
+
+-- Example production. Not the production tracker. L-EX-001 is late at printing.
+-- L-EX-002 is packed: 2 of 10 pieces, typed cost submitted and not approved.
+DO $$
+DECLARE
+  v_accountant bigint;
+  v_manager bigint;
+  v_owner bigint;
+  v_supplier bigint;
+  v_cash bigint;
+  v_ak bigint;
+  v_sku bigint;
+  v_purchase bigint;
+  v_lot bigint;
+  v_lot2 bigint;
+  v_charge bigint;
+  v_payment bigint;
+  v_batch bigint;
+  v_line bigint;
+  v_expense bigint;
+BEGIN
+  IF EXISTS (SELECT 1 FROM production_lots WHERE lot_no IN ('L-EX-001', 'L-EX-002')) THEN
+    RETURN;
+  END IF;
+
+  SELECT id INTO v_accountant FROM users WHERE email = 'accountant.placeholder@selection.pk';
+  SELECT id INTO v_manager FROM users WHERE email = 'manager.placeholder@selection.pk';
+  SELECT id INTO v_owner FROM users WHERE email = 'owner.placeholder@selection.pk';
+  SELECT id INTO v_supplier FROM parties WHERE party_code = 'P-EX-002';
+  SELECT id INTO v_cash FROM money_accounts WHERE code = 'CASH';
+  SELECT id INTO v_ak FROM stock_locations WHERE code = 'AK-PRINT';
+  SELECT id INTO v_sku FROM skus WHERE sku_code = 'SEL-9001A';
+  IF v_accountant IS NULL OR v_manager IS NULL OR v_owner IS NULL
+     OR v_supplier IS NULL OR v_cash IS NULL OR v_ak IS NULL OR v_sku IS NULL
+  THEN
+    RAISE EXCEPTION 'production seed needs the placeholders, EXAMPLE Mill, cash, AK-PRINT, and SEL-9001A';
+  END IF;
+
+  v_purchase := save_fabric_purchase(
+    NULL, DATE '2026-11-12', v_supplier, 'EXAMPLE Wool', 'EXAMPLE Print',
+    100, 50, 'EXAMPLE-INV-1', 'EXAMPLE: not a real fabric purchase', true, v_accountant, 'P-EX-001'
+  );
+  PERFORM production_decide('fabric_purchase', v_purchase, 'approve', NULL, v_owner);
+
+  v_lot := save_production_lot(
+    NULL, 'EXAMPLE Print', NULL, 'EXAMPLE Wool', NULL,
+    'EXAMPLE: not a real production lot', v_manager, 'L-EX-001'
+  );
+  PERFORM issue_lot_fabric(v_lot, v_purchase, 100, DATE '2026-11-12', v_manager);
+  PERFORM save_lot_stage(
+    v_lot, 'printing'::lot_stage, 1::smallint, v_supplier, v_ak,
+    'meters'::lot_qty_unit, 100::numeric, CURRENT_DATE - 20,
+    'meters'::lot_qty_unit, NULL::numeric, NULL::date,
+    false, 'EXAMPLE: still at printing', v_manager
+  );
+
+  v_charge := save_lot_charge(
+    NULL, v_lot, NULL::bigint, 'printing'::lot_cost_type, v_supplier, CURRENT_DATE,
+    NULL::numeric, NULL::numeric, 800, 'EXAMPLE-CH-1', 'EXAMPLE: printing charge', true, v_accountant
+  );
+  PERFORM production_decide('lot_charge', v_charge, 'approve', NULL, v_owner);
+  PERFORM save_lot_charge(
+    NULL, v_lot, NULL::bigint, 'embroidery'::lot_cost_type, v_supplier, CURRENT_DATE,
+    NULL::numeric, NULL::numeric, 50, NULL, 'EXAMPLE: draft embroidery charge', false, v_accountant
+  );
+
+  v_payment := save_supplier_payment(
+    NULL, v_supplier, CURRENT_DATE, 1000, v_cash, NULL, v_lot,
+    'EXAMPLE: not a real supplier payment', true, v_accountant
+  );
+  PERFORM production_decide('supplier_payment', v_payment, 'approve', NULL, v_owner);
+
+  v_expense := save_expense(
+    CURRENT_DATE, 'PRINTING_EXTRA', 75, 'CASH', NULL, 'EXAMPLE Mill',
+    'EXAMPLE: printing on example lot', 'EXAMPLE: not a real expense',
+    v_lot, NULL, true, v_accountant
+  );
+  PERFORM approve_expense(v_expense, v_owner);
+
+  v_lot2 := save_production_lot(
+    NULL, 'EXAMPLE Packed', NULL, NULL, 10,
+    'EXAMPLE: packed batch', v_manager, 'L-EX-002'
+  );
+  v_batch := save_packing_batch(
+    NULL::bigint, v_lot2, 1::smallint, CURRENT_DATE, false, 'EXAMPLE: not a real packing batch', v_manager
+  );
+  v_line := add_packing_line(v_batch, v_sku, 2, v_manager);
+  PERFORM set_packing_line_cost(v_line, 2250, true, v_accountant);
+  PERFORM complete_packing_stage(v_batch, v_manager);
+  PERFORM stock_packing_batch(v_batch, v_manager);
+END $$;

@@ -18,7 +18,7 @@ pnpm db:seed
 pnpm dev
 ```
 
-Open http://localhost:3000. Products and Orders are read-only lists. Dispatch books a CN, builds a loadsheet, and hands it over. Returns scans a CN, records sellable and damaged pieces, and sets the order to Returned. Stock shows on hand and the opening-stock review. Opening count is a draft you submit, then a manager or the owner approves. Import lists runs and the review rows on a run. Payments lists courier statements, the difference lists, and COD still pending from the courier. Expenses are entered, approved, and totalled by month. Parties show balances, a ledger, wholesale bills, and payments received. Production is still a placeholder.
+Open http://localhost:3000. Products and Orders are read-only lists. Dispatch books a CN, builds a loadsheet, and hands it over. Returns scans a CN, records sellable and damaged pieces, and sets the order to Returned. Stock shows on hand and the opening-stock review. Opening count is a draft you submit, then a manager or the owner approves. Import lists runs and the review rows on a run. Payments lists courier statements, the difference lists, and COD still pending from the courier. Expenses are entered, approved, and totalled by month. Parties show balances, a ledger, wholesale bills, and payments received. Production follows lots from fabric through packing, and stock enters the warehouse only when a packing batch is complete.
 
 A SKU import reads a local export. Dry run is the default:
 
@@ -39,7 +39,7 @@ pnpm import:parties -- --file examples/parties.example.csv --apply
 
 `--apply` writes the rows. A dry run does not. The SKU import does not post stock movements. The orders import writes customers, orders, and lines, and does not create shipments or stock movements. Shipments and returns run after those orders are applied. They set historical statuses directly and post no stock. Opening stock `--apply` saves a submitted count and still posts no stock. A manager or the owner approves the count on the Opening count screen, and that approval is what posts opening balances. The example files are synthetic (`EXAMPLE:` rows). Remove them with `pnpm db:purge-example` before a real import.
 
-`pnpm db:seed` inserts a few SKUs in the `SEL-900x` / `S10-9001` range, a few orders numbered `#9001`, `#9002`, and `M-9001` onward, example shipments on loadsheets `LS-EX-9001` and `LS-EX-9002`, one example not-found scan in batch `R-EX-9001`, example courier statements `EX-MP-9001`, `EX-LEO-9001`, and `EX-PX-9001`, and example expenses (two matching transport bills, a draft, an approved rent, a printing cost with no lot, a Meta daily spend of 100 with its tax, and a recurring rent draft). `#9002` is marked returned by the courier and is not received in the warehouse. `#9007` is delivered COD that the courier has not paid. Every example row is marked `EXAMPLE:` or uses an `LS-EX-` / `R-EX-` / `EX-` number. They are not the stock sheet, the order sheet, a courier portal export, or the Expenses tab. Remove them before a real import:
+`pnpm db:seed` inserts a few SKUs in the `SEL-900x` / `S10-9001` range, a few orders numbered `#9001`, `#9002`, and `M-9001` onward, example shipments on loadsheets `LS-EX-9001` and `LS-EX-9002`, one example not-found scan in batch `R-EX-9001`, example courier statements `EX-MP-9001`, `EX-LEO-9001`, and `EX-PX-9001`, and example expenses (two matching transport bills, a draft, an approved rent, a printing cost with no lot, a Meta daily spend of 100 with its tax, a recurring rent draft, and a printing cost on example lot `L-EX-001`). Example lots are `L-EX-001` (late at printing) and `L-EX-002` (packed, typed cost waiting). `#9002` is marked returned by the courier and is not received in the warehouse. `#9007` is delivered COD that the courier has not paid. Every example row is marked `EXAMPLE:` or uses an `LS-EX-` / `R-EX-` / `EX-` number. They are not the stock sheet, the order sheet, a courier portal export, or the Expenses tab. Remove them before a real import:
 
 ```bash
 pnpm db:purge-example
@@ -99,7 +99,7 @@ Roles are rows, not an enum. The five placeholders are Owner, Manager, Accountan
 
 `app_settings` is the only settings table. The Shopify stock-push keys live there, and the global switch is off.
 
-`sku_review_order_lines` lists live order lines that still have no SKU and whose text matches the review queue. The match uses the same normalisation as SKU aliases. `sku_cost_history.production_lot_id` has no foreign key until production lots exist.
+`sku_review_order_lines` lists live order lines that still have no SKU and whose text matches the review queue. The match uses the same normalisation as SKU aliases. `sku_cost_history.production_lot_id` points at `production_lots` when the owner approves a typed packing cost.
 
 ## Orders
 
@@ -201,11 +201,25 @@ Wholesale buyers and suppliers live in `parties`, not in retail `customers`. A b
 
 A bill is a credit sale, a cash sale, a return, a payment received, or an adjustment. Sale and return lines are real SKUs. A payment can be split across money accounts. An offset row is a note, not money into an account. Saving, editing, or voiding posts only the stock difference through `stock_movements`. A history import (`source_key` starting `sheet_`) posts no stock. A bill flagged as a possible duplicate does not count until a manager confirms it or voids it. Void keeps the row and needs a reason. Every save writes `audit_log`.
 
-`expenses.vendor_id` points at a supplier party. Production lots are not built yet, so fabric purchases, lot charges, and supplier payments are not in the ledger yet.
+`expenses.vendor_id` points at a supplier party. `expenses.production_lot_id` points at a production lot. Approved fabric purchases, lot charges, and supplier payments are in the same derived ledger.
 
 `pnpm import:parties` reads a local CSV or XLSX. Dry run is the default. It does not open Google Sheets. The example file is synthetic.
 
 Sign-in is not built. A new party or bill uses `accountant.placeholder@selection.pk`. An edit, a void, and duplicate review use `manager.placeholder@selection.pk`. An opening-balance change uses `owner.placeholder@selection.pk`. Cost on a line stays off the screen until sign-in exists.
+
+## Production
+
+A lot moves through fabric, printing, embroidery, cutting, dhobi, suiting, and packing. The order is not enforced. Those stages are not SKU stock. Places are the existing non-sellable locations: AK Printing, Abdul Waleed Printing, ATT Printing, embroidery, cutting, and dhobi.
+
+Fabric is bought in meters from a supplier party. An approved purchase is a negative ledger entry. Meters issued to a lot cannot exceed the meters bought. A lot charge is a vendor bill for printing or a later stage. A supplier payment comes out of a money account and is not an expense. Draft, submitted, approved, and voided follow the expense approval rules. Only approved rows change the balance or the lot cost.
+
+Stock enters the warehouse when a packing batch is marked stocked and its packing stage is done. The source key is `lot:<lot id>:b<batch no>:<sku id>`. A history batch posts no movement. Voiding a stocked batch posts a reversing row. Going below zero needs a manager or the owner and a reason.
+
+The cost per piece is typed on the packing line. The owner approves it into `sku_cost_history`. Stock-in does not wait for that. Lot cost (fabric issued, approved charges, and approved expenses linked to the lot) is compared with typed cost times pieces. The difference is a check, not a block. Those figures stay off the screen until sign-in, the same way bill-line cost does. A production-category expense with a lot is lot cost. The same category with no lot stays production extra.
+
+The spec maps today's tracker rows. It does not define a file importer, so there is no production import command. Example lots `L-EX-001` and `L-EX-002` are synthetic. Remove them with `pnpm db:purge-example`.
+
+Sign-in is not built. Fabric, charges, payments, and typed cost use `accountant.placeholder@selection.pk`. Stages, packing, and stock-in use `manager.placeholder@selection.pk`. Approval uses `owner.placeholder@selection.pk`. The approver is a different person, unless they are the owner. Typed SKU cost is approved only by the owner.
 
 Each of those imports records a source summary on the run: orders by status, sale and COD, shipments per courier, return scans, receipts and not-found, the physical count per SKU, and, for a courier statement, the statement net and COD. The cutover screen (`/import/reconcile`) compares that summary with the live database. A difference with no review row is highlighted. Open opening-stock review rows are listed as blocking Shopify stock sync. Other open queues are listed and can stay open. The screen is read-only: the Manager and the Owner can view it, and it does not turn the Shopify switch on. Export is a CSV from the same page.
 
@@ -220,4 +234,4 @@ Phase 1, in the order agreed in the Phase 0 summary:
 5. Returns scan and the not-found queue.
 6. Import runs for the one-time history load, then cutover. The run framework, the SKU master, orders, shipments, returns, the opening-stock count, and the cutover reconcile screen are in place.
 
-Phase 2 starts with courier payments: statements, CN lines, unmatched and difference lists, COD pending with ageing, and bank receipts. Expenses are in: money accounts, categories, approval, monthly totals, and the link from a bank receipt to an account. Parties are in: balances, the ledger, wholesale bills, payments received, and a local parties import. Production lots are next: fabric purchases, lot stages, packing, and supplier payments. Charge rules and the return-charge link on a warehouse receipt are not in this step.
+Phase 2 starts with courier payments: statements, CN lines, unmatched and difference lists, COD pending with ageing, and bank receipts. Expenses are in: money accounts, categories, approval, monthly totals, and the link from a bank receipt to an account. Parties are in: balances, the ledger, wholesale bills, payments received, and a local parties import. Production lots are in: fabric purchases, the stage chain, packing batches that stock the warehouse, lot charges, and supplier payments. Charge rules and the return-charge link on a warehouse receipt are not in this step.
