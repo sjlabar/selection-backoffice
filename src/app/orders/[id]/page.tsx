@@ -12,7 +12,10 @@ import {
   statusLabel,
 } from "@/lib/order-format";
 import { shipmentStatusLabel } from "@/lib/dispatch-format";
+import { omitCostFields } from "@/lib/cost-view";
 import { getOrderDetail } from "@/lib/orders";
+import { hasPermission } from "@/lib/permissions";
+import { getSession } from "@/lib/session";
 import { listOrderReturnLines, type OrderReturnLine } from "@/lib/returns";
 import { returnKindLabel, returnReasonLabel } from "@/lib/returns-format";
 
@@ -29,9 +32,15 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   let returnLines: OrderReturnLine[] = [];
   let error: string | null = null;
 
+  const session = await getSession().catch(() => null);
+  const includeCost = session ? hasPermission(session.roles, "view_cost_and_profit") : false;
+
   try {
-    detail = await getOrderDetail(id);
-    if (detail) returnLines = await listOrderReturnLines(id);
+    detail = await getOrderDetail(id, includeCost);
+    if (detail) {
+      detail = { ...detail, lines: detail.lines.map((line) => omitCostFields(line, includeCost)) };
+      returnLines = await listOrderReturnLines(id);
+    }
   } catch (err) {
     error = safeDbError(err);
   }
@@ -124,7 +133,9 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               <h2>Lines</h2>
             </div>
             <p className="muted">
-              Cost and profit stay hidden until sign-in exists. Only the Owner is meant to see them.
+              {includeCost
+                ? "Cost and profit are visible because you are the Owner."
+                : "Cost and profit are not on this page. Only the Owner can see them."}{" "}
               A line with no SKU stays on the review queue.
             </p>
             <div className="table-wrap">
@@ -136,12 +147,15 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                     <th>Qty</th>
                     <th>Price</th>
                     <th>Discount</th>
+                    {includeCost ? <th>Cost</th> : null}
+                    {includeCost ? <th>Profit</th> : null}
+                    {includeCost ? <th>Margin</th> : null}
                   </tr>
                 </thead>
                 <tbody>
                   {lines.length === 0 ? (
                     <tr>
-                      <td colSpan={5}>No lines.</td>
+                      <td colSpan={includeCost ? 8 : 5}>No lines.</td>
                     </tr>
                   ) : (
                     lines.map((line) => (
@@ -159,6 +173,9 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                         <td>{line.qty}</td>
                         <td>{formatPkr(line.unit_price)}</td>
                         <td>{formatPkr(line.line_discount)}</td>
+                        {includeCost ? <td>{formatPkr(line.unit_cost_snapshot ?? "")}</td> : null}
+                        {includeCost ? <td>{formatPkr(line.line_profit ?? "")}</td> : null}
+                        {includeCost ? <td>{line.margin_pct ? `${line.margin_pct}%` : "—"}</td> : null}
                       </tr>
                     ))
                   )}

@@ -615,9 +615,43 @@ async function main(): Promise<void> {
       `);
       const skus = await client.query(`DELETE FROM skus WHERE notes LIKE 'EXAMPLE:%'`);
       const products = await client.query(`DELETE FROM products WHERE notes LIKE 'EXAMPLE:%'`);
+
+      await client.query("SELECT set_config('selection.allow_empty_roles', '1', true)");
+      await client.query("ALTER TABLE user_roles DISABLE TRIGGER user_roles_reject_last_delete");
+      await client.query("ALTER TABLE user_roles DISABLE TRIGGER user_roles_sync_primary");
+      await client.query("ALTER TABLE audit_log DISABLE TRIGGER audit_log_append_only");
+      const staffAudit = await client.query(`
+        DELETE FROM audit_log
+        WHERE changed_by IN (SELECT id FROM users WHERE coalesce(notes, '') LIKE 'EXAMPLE: synthetic staff%')
+           OR (table_name = 'users' AND row_id IN (SELECT id FROM users WHERE coalesce(notes, '') LIKE 'EXAMPLE: synthetic staff%'))
+      `);
+      await client.query("ALTER TABLE audit_log ENABLE TRIGGER audit_log_append_only");
+      const sessions = await client.query(`
+        DELETE FROM sessions
+        WHERE user_id IN (SELECT id FROM users WHERE coalesce(notes, '') LIKE 'EXAMPLE: synthetic staff%')
+      `);
+      const attempts = await client.query(`
+        DELETE FROM login_attempts
+        WHERE identifier IN (
+          SELECT username FROM users WHERE coalesce(notes, '') LIKE 'EXAMPLE: synthetic staff%'
+          UNION
+          SELECT phone FROM users
+          WHERE coalesce(notes, '') LIKE 'EXAMPLE: synthetic staff%' AND phone IS NOT NULL
+        )
+      `);
+      await client.query(`
+        DELETE FROM user_roles
+        WHERE user_id IN (SELECT id FROM users WHERE coalesce(notes, '') LIKE 'EXAMPLE: synthetic staff%')
+      `);
+      const staff = await client.query(`
+        DELETE FROM users WHERE coalesce(notes, '') LIKE 'EXAMPLE: synthetic staff%'
+      `);
+      await client.query("ALTER TABLE user_roles ENABLE TRIGGER user_roles_reject_last_delete");
+      await client.query("ALTER TABLE user_roles ENABLE TRIGGER user_roles_sync_primary");
+
       await client.query("COMMIT");
       console.log(
-        `removed example rows: ${productionLots.rowCount ?? 0} lots, ${fabricPurchases.rowCount ?? 0} fabric purchases, ${fabricIssues.rowCount ?? 0} fabric issues, ${lotStages.rowCount ?? 0} stages, ${lotCharges.rowCount ?? 0} lot charges, ${supplierPayments.rowCount ?? 0} supplier payments, ${packingBatches.rowCount ?? 0} packing batches, ${packingLines.rowCount ?? 0} packing lines, ${lotMovements.rowCount ?? 0} lot stock rows, ${lotCosts.rowCount ?? 0} lot cost rows, ${productionAudit.rowCount ?? 0} production audit rows, ${partiesRemoved.rowCount ?? 0} parties, ${partyBills.rowCount ?? 0} party bills, ${partyLines.rowCount ?? 0} party lines, ${partyPayments.rowCount ?? 0} party payments, ${partyMovements.rowCount ?? 0} party stock rows, ${partyAudit.rowCount ?? 0} party audit rows, ${orders.rowCount ?? 0} orders, ${lines.rowCount ?? 0} lines, ${history.rowCount ?? 0} status rows, ${customers.rowCount ?? 0} customers, ${shipments.rowCount ?? 0} shipments, ${shipmentOrders.rowCount ?? 0} shipment links, ${loadsheets.rowCount ?? 0} loadsheets, ${cnReview.rowCount ?? 0} CN review rows, ${returnReceipts.rowCount ?? 0} return receipts, ${returnLines.rowCount ?? 0} return lines, ${returnScans.rowCount ?? 0} return scans, ${notFound.rowCount ?? 0} not-found rows, ${returnBatches.rowCount ?? 0} return batches, ${expensesRemoved.rowCount ?? 0} expenses, ${expenseAttachments.rowCount ?? 0} expense receipts, ${metaSpend.rowCount ?? 0} meta spend rows, ${templates.rowCount ?? 0} recurring templates, ${(expenseAudit.rowCount ?? 0) + (templateAudit.rowCount ?? 0)} expense audit rows, ${settlements.rowCount ?? 0} settlements, ${settlementLines.rowCount ?? 0} settlement lines, ${unmatchedSettlements.rowCount ?? 0} unmatched settlement rows, ${adjustments.rowCount ?? 0} settlement adjustments, ${settlementFiles.rowCount ?? 0} settlement files, ${bankLinks.rowCount ?? 0} bank links, ${bankReceipts.rowCount ?? 0} bank receipts, ${movements.rowCount ?? 0} stock movements, ${countSessions.rowCount ?? 0} count sessions, ${countLines.rowCount ?? 0} count lines, ${openingReview.rowCount ?? 0} opening-review rows, ${importRuns.rowCount ?? 0} import runs, ${importReviews.rowCount ?? 0} import review rows, ${importLinks.rowCount ?? 0} import links, ${products.rowCount ?? 0} products, ${skus.rowCount ?? 0} SKUs, ${costs.rowCount ?? 0} cost rows, ${aliases.rowCount ?? 0} aliases, ${reviews.rowCount ?? 0} review rows`,
+        `removed example rows: ${productionLots.rowCount ?? 0} lots, ${fabricPurchases.rowCount ?? 0} fabric purchases, ${fabricIssues.rowCount ?? 0} fabric issues, ${lotStages.rowCount ?? 0} stages, ${lotCharges.rowCount ?? 0} lot charges, ${supplierPayments.rowCount ?? 0} supplier payments, ${packingBatches.rowCount ?? 0} packing batches, ${packingLines.rowCount ?? 0} packing lines, ${lotMovements.rowCount ?? 0} lot stock rows, ${lotCosts.rowCount ?? 0} lot cost rows, ${productionAudit.rowCount ?? 0} production audit rows, ${partiesRemoved.rowCount ?? 0} parties, ${partyBills.rowCount ?? 0} party bills, ${partyLines.rowCount ?? 0} party lines, ${partyPayments.rowCount ?? 0} party payments, ${partyMovements.rowCount ?? 0} party stock rows, ${partyAudit.rowCount ?? 0} party audit rows, ${orders.rowCount ?? 0} orders, ${lines.rowCount ?? 0} lines, ${history.rowCount ?? 0} status rows, ${customers.rowCount ?? 0} customers, ${shipments.rowCount ?? 0} shipments, ${shipmentOrders.rowCount ?? 0} shipment links, ${loadsheets.rowCount ?? 0} loadsheets, ${cnReview.rowCount ?? 0} CN review rows, ${returnReceipts.rowCount ?? 0} return receipts, ${returnLines.rowCount ?? 0} return lines, ${returnScans.rowCount ?? 0} return scans, ${notFound.rowCount ?? 0} not-found rows, ${returnBatches.rowCount ?? 0} return batches, ${expensesRemoved.rowCount ?? 0} expenses, ${expenseAttachments.rowCount ?? 0} expense receipts, ${metaSpend.rowCount ?? 0} meta spend rows, ${templates.rowCount ?? 0} recurring templates, ${(expenseAudit.rowCount ?? 0) + (templateAudit.rowCount ?? 0)} expense audit rows, ${settlements.rowCount ?? 0} settlements, ${settlementLines.rowCount ?? 0} settlement lines, ${unmatchedSettlements.rowCount ?? 0} unmatched settlement rows, ${adjustments.rowCount ?? 0} settlement adjustments, ${settlementFiles.rowCount ?? 0} settlement files, ${bankLinks.rowCount ?? 0} bank links, ${bankReceipts.rowCount ?? 0} bank receipts, ${movements.rowCount ?? 0} stock movements, ${countSessions.rowCount ?? 0} count sessions, ${countLines.rowCount ?? 0} count lines, ${openingReview.rowCount ?? 0} opening-review rows, ${importRuns.rowCount ?? 0} import runs, ${importReviews.rowCount ?? 0} import review rows, ${importLinks.rowCount ?? 0} import links, ${products.rowCount ?? 0} products, ${skus.rowCount ?? 0} SKUs, ${costs.rowCount ?? 0} cost rows, ${aliases.rowCount ?? 0} aliases, ${reviews.rowCount ?? 0} review rows, ${staff.rowCount ?? 0} example staff, ${sessions.rowCount ?? 0} sessions, ${attempts.rowCount ?? 0} login attempts, ${staffAudit.rowCount ?? 0} staff audit rows`,
       );
     } catch (error) {
       await client.query("ROLLBACK");

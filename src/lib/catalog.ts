@@ -1,3 +1,4 @@
+import { omitCostFields } from "@/lib/cost-view";
 import { query } from "@/lib/db";
 
 export type SkuListRow = {
@@ -10,6 +11,7 @@ export type SkuListRow = {
   sku_status: string;
   is_legacy_code: boolean;
   notes: string | null;
+  unit_cost?: string | null;
 };
 
 export type ReviewListRow = {
@@ -58,8 +60,8 @@ export type HomeCounts = {
   wastage_high: number;
 };
 
-export function listSkus(): Promise<SkuListRow[]> {
-  return query<SkuListRow>(`
+export async function listSkus(includeCost = false): Promise<SkuListRow[]> {
+  const rows = await query<SkuListRow>(`
     SELECT
       p.product_code,
       p.product_type,
@@ -69,11 +71,14 @@ export function listSkus(): Promise<SkuListRow[]> {
       s.colour_no,
       s.status::text AS sku_status,
       s.is_legacy_code,
-      s.notes
+      s.notes,
+      CASE WHEN $1::boolean THEN c.unit_cost::text ELSE NULL END AS unit_cost
     FROM products AS p
     JOIN skus AS s ON s.product_id = p.id
+    LEFT JOIN sku_current_cost AS c ON c.sku_id = s.id AND $1::boolean
     ORDER BY p.product_code, s.colour_no NULLS FIRST, s.sku_code
-  `);
+  `, [includeCost]);
+  return includeCost ? rows : rows.map((row) => omitCostFields(row, false));
 }
 
 export function listOpenReviews(): Promise<ReviewListRow[]> {

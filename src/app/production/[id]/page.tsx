@@ -31,6 +31,7 @@ import {
   type PartyOption,
 } from "@/lib/production";
 
+import { CsrfField } from "@/components/csrf-field";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -114,8 +115,8 @@ export default async function LotPage({
           <code>lot_wastage_high_pct</code>.
         </p>
         <p className="muted">
-          Lot cost per piece, typed SKU cost, and the difference stay hidden until sign-in. The owner
-          is the only role that will see them. The difference is a check, not a block.
+          Lot cost totals stay off this screen. Typed SKU cost on the packing screen is shown only to the Owner.
+          The difference is a check, not a block.
         </p>
         {lot.notes ? <p>{lot.notes}</p> : null}
       </section>
@@ -124,6 +125,7 @@ export default async function LotPage({
         <section className="panel">
           <h2>Lot</h2>
           <form className="form-grid" action={updateLot}>
+            <CsrfField />
             <input type="hidden" name="lot_id" value={lot.id} />
             <p>
               <label htmlFor="design_name">Design</label>
@@ -151,6 +153,7 @@ export default async function LotPage({
             </p>
           </form>
           <form className="inline-form" action={closeOrCancelLot}>
+            <CsrfField />
             <input type="hidden" name="lot_id" value={lot.id} />
             <input name="reason" placeholder="Reason, required to cancel" />
             <button type="submit" name="status" value="closed">
@@ -213,6 +216,7 @@ export default async function LotPage({
         <section className="panel">
           <h2>Record a stage</h2>
           <form className="form-grid" action={saveLotStage}>
+            <CsrfField />
             <input type="hidden" name="lot_id" value={lot.id} />
             <p>
               <label htmlFor="stage">Stage</label>
@@ -339,6 +343,7 @@ export default async function LotPage({
         </div>
         {open && fabric.length > 0 ? (
           <form className="form-grid" action={issueLotFabric}>
+            <CsrfField />
             <input type="hidden" name="lot_id" value={lot.id} />
             <p>
               <label htmlFor="fabric_purchase_id">Approved purchase</label>
@@ -409,6 +414,7 @@ export default async function LotPage({
         </div>
         {open ? (
           <form className="form-grid" action={createLotCharge}>
+            <CsrfField />
             <input type="hidden" name="lot_id" value={lot.id} />
             <p>
               <label htmlFor="cost_type">Type</label>

@@ -15,6 +15,7 @@ import {
   type SkuOption,
 } from "@/lib/stock";
 
+import { CsrfField } from "@/components/csrf-field";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -83,6 +84,7 @@ export default async function AdjustmentsPage({
       <section className="panel">
         <h2>Request</h2>
         <form className="form-grid" action={requestAdjustment}>
+          <CsrfField />
           <label>
             SKU
             <select name="sku_id" defaultValue={isOrderId(presetSku) ? presetSku : ""}>
@@ -117,9 +119,7 @@ export default async function AdjustmentsPage({
             <button type="submit">Submit for approval</button>
           </div>
         </form>
-        <p className="muted">
-          Sign-in is not built. The request is stored as the warehouse placeholder.
-        </p>
+        <p className="muted">The request is stored under your name. A manager or the owner approves it.</p>
       </section>
 
       <section className="panel">
@@ -132,6 +132,7 @@ export default async function AdjustmentsPage({
               const wouldGoNegative = row.qty < 0 && row.qty_on_hand + row.qty < 0;
               return (
                 <form key={row.id} className="form-grid" action={decideAdjustment}>
+                  <CsrfField />
                   <input type="hidden" name="movement_id" value={row.id} />
                   <p>
                     <Link href={`/stock/skus/${row.sku_id}`}>
@@ -156,17 +157,6 @@ export default async function AdjustmentsPage({
                     <input type="checkbox" name="negative_override" value="1" />
                     Allow stock below 0
                   </label>
-                  <fieldset>
-                    <legend>Decide as</legend>
-                    <label className="choice">
-                      <input type="radio" name="as_role" value="manager" defaultChecked />
-                      Manager placeholder
-                    </label>
-                    <label className="choice">
-                      <input type="radio" name="as_role" value="owner" />
-                      Owner placeholder
-                    </label>
-                  </fieldset>
                   <div className="form-actions">
                     <button type="submit" name="decision" value="approved">
                       Approve

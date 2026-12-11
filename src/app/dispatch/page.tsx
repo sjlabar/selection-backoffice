@@ -12,6 +12,7 @@ import { formatWaiting, shipmentStatusLabel } from "@/lib/dispatch-format";
 import { formatPktDateTime, formatPkr, isExampleText } from "@/lib/format";
 import { paymentModeLabel } from "@/lib/order-format";
 
+import { CsrfField } from "@/components/csrf-field";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -108,6 +109,7 @@ export default async function DispatchPage({
           <p className="muted">No confirmed orders are waiting for a CN.</p>
         ) : (
           <form className="form-grid" action={bookShipment}>
+            <CsrfField />
             <fieldset>
               <legend>Orders</legend>
               <ul className="choice-list">
@@ -222,6 +224,7 @@ export default async function DispatchPage({
           <p className="muted">Nothing is booked and waiting.</p>
         ) : (
           <form action={buildLoadsheet}>
+            <CsrfField />
             <div className="table-wrap">
               <table>
                 <thead>
@@ -329,6 +332,7 @@ export default async function DispatchPage({
               .filter((parcel) => parcel.delivery_method === "hand_delivered")
               .map((parcel) => (
                 <form key={parcel.shipment_id} className="panel inline-form" action={confirmHandDelivery}>
+                  <CsrfField />
                   <input type="hidden" name="shipment_id" value={parcel.shipment_id} />
                   <p>
                     {parcel.order_nos.join(", ")} · {parcel.hand_delivered_note}
@@ -367,6 +371,7 @@ export default async function DispatchPage({
                 </div>
                 <ParcelTable parcels={board?.parcelsBySheet.get(sheet.id) ?? []} />
                 <form className="form-grid" action={confirmHandover}>
+                  <CsrfField />
                   <input type="hidden" name="loadsheet_id" value={sheet.id} />
                   <label>
                     Handed over to
@@ -471,6 +476,7 @@ export default async function DispatchPage({
                     <td>{shipmentStatusLabel(row.shipment_status)}</td>
                     <td>
                       <form className="inline-form" action={savePendingCn}>
+                        <CsrfField />
                         <input type="hidden" name="shipment_id" value={row.shipment_id} />
                         <input type="hidden" name="courier_id" value={row.courier_id} />
                         <input name="cn" aria-label={`CN for ${row.order_nos.join(", ")}`} autoComplete="off" />
@@ -486,8 +492,8 @@ export default async function DispatchPage({
       </section>
 
       <p className="muted">
-        Sign-in is not built, so handover is stored as the dispatch placeholder user. A
-        negative-stock override is stored as the manager placeholder and written to the audit log.
+        Handover is stored under your name. A negative-stock override is allowed only if you can
+        approve, and it is written to the audit log.
         Courier parcels use a loadsheet. A returned-by-courier flag does not put stock back.
       </p>
     </div>
@@ -503,6 +509,7 @@ function PatternWarning({
 }) {
   return (
     <form className="panel" action={action}>
+      <CsrfField />
       <p>
         <strong>CN is courier ke format se match nahi karta, check kar lein.</strong> You can continue
         anyway. Formats change, and the check is only a warning.

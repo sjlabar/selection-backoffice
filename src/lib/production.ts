@@ -5,13 +5,20 @@ import {
 } from "@/lib/actors";
 import { query, withTransaction } from "@/lib/db";
 import type { LotListFilters, ProductionAction, ProductionDocKind } from "@/lib/production-format";
+import { actingUserId } from "@/lib/request-actor";
 import type { PoolClient } from "pg";
 
-async function actorId(client: PoolClient, email: string): Promise<string> {
-  const found = await client.query<{ id: string }>(`SELECT id::text AS id FROM users WHERE email = $1`, [email]);
-  const id = found.rows[0]?.id;
-  if (!id) throw new Error("The placeholder user is missing. Run migrations.");
-  return id;
+function actorId(_client: PoolClient, email: string): string {
+  if (email === OWNER_ACTOR_EMAIL) return actingUserId("approve");
+  if (email === MANAGER_ACTOR_EMAIL) return actingUserId("manage_production");
+  if (email === ACCOUNTANT_ACTOR_EMAIL) return actingUserId("edit_production");
+  throw new Error("Sign in is required.");
+}
+
+async function packActor(client: PoolClient, override = false): Promise<string> {
+  await client.query("SELECT set_config('selection.pack_write', '1', true)");
+  if (override) actingUserId("approve");
+  return actingUserId("pack_production");
 }
 
 export type LotOption = {
@@ -150,6 +157,7 @@ export type PackingLineRow = {
   sku_code: string;
   qty_packed: number;
   cost_status: string;
+  unit_cost?: string | null;
 };
 
 export type PackingBatch = BatchHeader & { lines: PackingLineRow[] };
@@ -435,7 +443,7 @@ export function listSupplierPayments(): Promise<SupplierPaymentRow[]> {
   `);
 }
 
-export async function listPackingBatches(lotId: string): Promise<PackingBatch[]> {
+export async function listPackingBatches(lotId: string, includeCost = false): Promise<PackingBatch[]> {
   const headers = await query<BatchHeader>(
     `
     SELECT b.id::text AS id,
@@ -459,25 +467,30 @@ export async function listPackingBatches(lotId: string): Promise<PackingBatch[]>
            pl.id::text AS id,
            s.sku_code,
            pl.qty_packed,
-           pl.cost_status::text AS cost_status
+           pl.cost_status::text AS cost_status,
+           CASE WHEN $2::boolean THEN pl.unit_cost::text ELSE NULL END AS unit_cost
     FROM lot_packing_lines AS pl
     JOIN skus AS s ON s.id = pl.sku_id
     JOIN lot_packing_batches AS b ON b.id = pl.batch_id
     WHERE b.lot_id = $1
     ORDER BY s.sku_code
     `,
-    [lotId],
+    [lotId, includeCost],
   );
   return headers.map((header) => ({
     ...header,
     lines: lines
       .filter((line) => line.batch_id === header.id)
-      .map((line) => ({
-        id: line.id,
-        sku_code: line.sku_code,
-        qty_packed: line.qty_packed,
-        cost_status: line.cost_status,
-      })),
+      .map((line) => {
+        const row = {
+          id: line.id,
+          sku_code: line.sku_code,
+          qty_packed: line.qty_packed,
+          cost_status: line.cost_status,
+          ...(includeCost ? { unit_cost: line.unit_cost } : {}),
+        };
+        return row;
+      }),
   }));
 }
 
@@ -700,7 +713,7 @@ export async function savePackingBatch(input: {
   notes: string;
 }): Promise<string> {
   return withTransaction(async (client) => {
-    const actor = await actorId(client, MANAGER_ACTOR_EMAIL);
+    const actor = await packActor(client);
     const result = await client.query<{ id: string }>(
       `SELECT save_packing_batch(NULL, $1::bigint, $2::smallint, $3::date, $4, $5, $6::bigint)::text AS id`,
       [input.lotId, input.batchNo, input.packedDate, input.history, input.notes || null, actor],
@@ -713,7 +726,7 @@ export async function savePackingBatch(input: {
 
 export async function addPackingLine(batchId: string, skuId: string, qty: number): Promise<void> {
   await withTransaction(async (client) => {
-    const actor = await actorId(client, MANAGER_ACTOR_EMAIL);
+    const actor = await packActor(client);
     await client.query(`SELECT add_packing_line($1::bigint, $2::bigint, $3, $4::bigint)`, [
       batchId,
       skuId,
@@ -725,28 +738,28 @@ export async function addPackingLine(batchId: string, skuId: string, qty: number
 
 export async function removePackingLine(lineId: string): Promise<void> {
   await withTransaction(async (client) => {
-    const actor = await actorId(client, MANAGER_ACTOR_EMAIL);
+    const actor = await packActor(client);
     await client.query(`SELECT remove_packing_line($1::bigint, $2::bigint)`, [lineId, actor]);
   });
 }
 
 export async function completePacking(batchId: string): Promise<void> {
   await withTransaction(async (client) => {
-    const actor = await actorId(client, MANAGER_ACTOR_EMAIL);
+    const actor = await packActor(client);
     await client.query(`SELECT complete_packing_stage($1::bigint, $2::bigint)`, [batchId, actor]);
   });
 }
 
 export async function stockPacking(batchId: string): Promise<void> {
   await withTransaction(async (client) => {
-    const actor = await actorId(client, MANAGER_ACTOR_EMAIL);
+    const actor = await packActor(client);
     await client.query(`SELECT stock_packing_batch($1::bigint, $2::bigint)`, [batchId, actor]);
   });
 }
 
 export async function voidPacking(batchId: string, reason: string, override: boolean, overrideReason: string): Promise<void> {
   await withTransaction(async (client) => {
-    const actor = await actorId(client, MANAGER_ACTOR_EMAIL);
+    const actor = await packActor(client, override);
     await client.query(`SELECT void_packing_batch($1::bigint, $2, $3, $4, $5::bigint)`, [
       batchId,
       reason,

@@ -1,4 +1,5 @@
 import { ACCOUNTANT_ACTOR_EMAIL, OWNER_ACTOR_EMAIL } from "@/lib/actors";
+import { actingUserId } from "@/lib/request-actor";
 import { query, withTransaction } from "@/lib/db";
 import type { ExpenseListFilters } from "@/lib/expense-format";
 import type { PoolClient } from "pg";
@@ -153,13 +154,10 @@ export type LinkedExpenseRow = {
   amount: string;
 };
 
-async function actorId(client: PoolClient, email: string): Promise<string> {
-  const found = await client.query<{ id: string }>(`SELECT id::text AS id FROM users WHERE email = $1`, [
-    email,
-  ]);
-  const id = found.rows[0]?.id;
-  if (!id) throw new Error("The placeholder user is missing. Run migrations.");
-  return id;
+function actorId(_client: PoolClient, email: string): string {
+  if (email === OWNER_ACTOR_EMAIL) return actingUserId("approve");
+  if (email === ACCOUNTANT_ACTOR_EMAIL) return actingUserId("edit_expenses");
+  throw new Error("Sign in is required.");
 }
 
 export function listMoneyAccounts(): Promise<MoneyAccountOption[]> {
@@ -629,7 +627,7 @@ export async function postCourierNoncodExpense(input: {
   notes: string;
 }): Promise<string> {
   return withTransaction(async (client) => {
-    const actor = await actorId(client, ACCOUNTANT_ACTOR_EMAIL);
+    const actor = actingUserId("edit_payments");
     const result = await client.query<{ id: string }>(
       `SELECT post_courier_noncod_expense($1::bigint, $2::numeric, $3, $4, $5::bigint)::text AS id`,
       [input.settlementId, input.amount, input.paidFromCode || null, input.notes || null, actor],

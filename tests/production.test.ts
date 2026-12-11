@@ -347,12 +347,12 @@ describe("production lots", { skip: databaseUrl ? false : "DATABASE_URL is not s
       [lotId],
     );
     assert.equal(waiting.rows[0]?.lines_awaiting_approval, "1");
+    await client.query(`SELECT approve_packing_line_cost($1::bigint, $2::bigint)`, [lineId, manager]);
     await expectDbError(
       `SELECT approve_packing_line_cost($1::bigint, $2::bigint)`,
-      [lineId, manager],
-      /only the owner can approve a typed SKU cost/,
+      [lineId, owner],
+      /only a submitted SKU cost can be approved/,
     );
-    await client.query(`SELECT approve_packing_line_cost($1::bigint, $2::bigint)`, [lineId, owner]);
     const history = await client.query<{ source: string; unit_cost: string }>(
       `SELECT source, unit_cost::text AS unit_cost
        FROM sku_cost_history

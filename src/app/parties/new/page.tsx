@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { createParty } from "@/app/parties/actions";
 
+import { CsrfField } from "@/components/csrf-field";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -35,6 +36,7 @@ export default async function NewPartyPage({
       {error ? <p className="error">{error}</p> : null}
       <section className="panel">
         <form action={createParty} className="form-grid">
+          <CsrfField />
           <p>
             <label htmlFor="party_code">Code</label>
             <input id="party_code" name="party_code" required placeholder="P-EX-020" />

@@ -33,6 +33,7 @@ import {
 } from "@/lib/expenses";
 import { listLotOptions, type LotOption } from "@/lib/production";
 
+import { CsrfField } from "@/components/csrf-field";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -181,6 +182,7 @@ export default async function ExpenseDetailPage({
         <section className="panel">
           <h2>Submit</h2>
           <form action={submitDraft}>
+            <CsrfField />
             <input type="hidden" name="expense_id" value={expense.id} />
             <input type="hidden" name="back" value={`/expenses/${expense.id}`} />
             <p className="form-actions">
@@ -193,14 +195,16 @@ export default async function ExpenseDetailPage({
       {expense && expense.status === "submitted" && expense.source !== "auto_tax" ? (
         <section className="panel">
           <h2>Approval</h2>
-          <p className="muted">Saved as the owner placeholder until sign-in exists.</p>
+          <p className="muted">This is saved under your name. Approval needs the Owner or a Manager.</p>
           <form action={approveSelected}>
+            <CsrfField />
             <input type="hidden" name="expense_id" value={expense.id} />
             <p className="form-actions">
               <button type="submit">Approve</button>
             </p>
           </form>
           <form className="inline-form" action={sendExpenseBack}>
+            <CsrfField />
             <input type="hidden" name="expense_id" value={expense.id} />
             <input type="hidden" name="back" value={`/expenses/${expense.id}`} />
             <input name="reason" placeholder="Reason" required />
@@ -216,6 +220,7 @@ export default async function ExpenseDetailPage({
             The number does not change. Editing an approved expense sends it back to submitted.
           </p>
           <form className="form-grid" action={updateExpense}>
+            <CsrfField />
             <input type="hidden" name="expense_id" value={expense.id} />
             <p>
               <label htmlFor="expense_date">Date</label>
@@ -288,6 +293,7 @@ export default async function ExpenseDetailPage({
             The original row stays.
           </p>
           <form className="form-grid" action={reverseSelectedExpense}>
+            <CsrfField />
             <input type="hidden" name="expense_id" value={expense.id} />
             <p>
               <label htmlFor="reversal_date">Date</label>
@@ -309,6 +315,7 @@ export default async function ExpenseDetailPage({
           <h2>Void</h2>
           <p className="muted">The row stays. A reason is required. A Meta Ads void also voids its tax row.</p>
           <form className="inline-form" action={voidSelectedExpense}>
+            <CsrfField />
             <input type="hidden" name="expense_id" value={expense.id} />
             <input name="reason" placeholder="Reason" required />
             <button type="submit">Void</button>
@@ -320,6 +327,7 @@ export default async function ExpenseDetailPage({
         <section className="panel">
           <h2>Restore</h2>
           <form action={restoreSelectedExpense}>
+            <CsrfField />
             <input type="hidden" name="expense_id" value={expense.id} />
             <p className="form-actions">
               <button type="submit">Restore to submitted</button>
@@ -333,6 +341,7 @@ export default async function ExpenseDetailPage({
           <h2>Receipt</h2>
           <p className="muted">Metadata only. The file bytes are not stored.</p>
           <form className="form-grid" action={attachReceipt}>
+            <CsrfField />
             <input type="hidden" name="expense_id" value={expense.id} />
             <p>
               <label htmlFor="file_name">File name</label>
