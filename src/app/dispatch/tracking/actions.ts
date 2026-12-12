@@ -1,6 +1,7 @@
 "use server";
 
 import { rethrowAuth, requireActor } from "@/lib/guard";
+import { setBookingApiEnabled } from "@/lib/courier-booking";
 import { mapUnknownCourierStatus, setCourierApiEnabled } from "@/lib/courier-sync";
 import { withTransaction } from "@/lib/db";
 import { isOrderId } from "@/lib/order-format";
@@ -43,6 +44,32 @@ export async function setAccountTracking(formData: FormData): Promise<void> {
     rethrowAuth(err);
     const message = err instanceof Error ? err.message : "Could not update that account.";
     redirectTracking({ error: message }, "accounts");
+  }
+}
+
+export async function setAccountBooking(formData: FormData): Promise<void> {
+  const session = await requireActor(formData, "edit_courier_tracking");
+  const accountId = first(formData, "account_id");
+  const enabled = first(formData, "enabled") === "true";
+  const credentialRef = first(formData, "credential_ref");
+  if (!isOrderId(accountId)) redirectTracking({ error: "Pick a courier account." }, "booking");
+  try {
+    await withTransaction((client) =>
+      setBookingApiEnabled(client, {
+        accountId,
+        enabled,
+        credentialRef: credentialRef || null,
+        actorId: session.id,
+      }),
+    );
+    redirectTracking(
+      { notice: enabled ? "Booking API is on for that account." : "Booking API is off for that account." },
+      "booking",
+    );
+  } catch (err) {
+    rethrowAuth(err);
+    const message = err instanceof Error ? err.message : "Could not update that account.";
+    redirectTracking({ error: message }, "booking");
   }
 }
 

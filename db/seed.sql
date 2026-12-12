@@ -1736,3 +1736,21 @@ WHERE r.notes = 'EXAMPLE: tracking sync did not call a courier'
   AND NOT EXISTS (
     SELECT 1 FROM courier_tracking_sync_accounts AS s WHERE s.run_id = r.id
   );
+
+INSERT INTO courier_api_calls (
+  courier_account_id, action, request_summary, response_summary, ok, called_by
+)
+SELECT
+  a.id,
+  'book',
+  'EXAMPLE: POST courier.test/book order=#9001 cod=0.00. No courier was called.',
+  'EXAMPLE: not a live response',
+  false,
+  u.id
+FROM courier_accounts AS a
+JOIN couriers AS c ON c.id = a.courier_id AND c.code = 'leopards' AND a.account_no = '203628'
+JOIN users AS u ON u.email = 'dispatch.placeholder@selection.pk'
+WHERE NOT EXISTS (
+  SELECT 1 FROM courier_api_calls
+  WHERE request_summary = 'EXAMPLE: POST courier.test/book order=#9001 cod=0.00. No courier was called.'
+);

@@ -64,6 +64,7 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
         "audit_log",
         "bank_receipts",
         "courier_accounts",
+        "courier_api_calls",
         "courier_settlements",
         "courier_status_map",
         "courier_status_reviews",

@@ -2,7 +2,7 @@ import { CourierHttpError, type TrackContext } from "@/lib/couriers/types";
 
 export type CourierRequest = {
   url: string;
-  method: "GET" | "POST";
+  method: "GET" | "POST" | "PUT";
   headers: Record<string, string>;
   body?: string;
 };
@@ -20,6 +20,7 @@ function retryable(status: number): boolean {
 // Retries 429 and 5xx with backoff. Other HTTP statuses are returned to the adapter.
 // Redirects are refused. The error text is a status, not the URL, so a query secret is not logged.
 export async function courierFetch(ctx: TrackContext, request: CourierRequest): Promise<CourierResponse> {
+  const label = ctx.callLabel ?? "tracking";
   let lastError = "The courier did not respond.";
   for (let attempt = 1; attempt <= ctx.maxAttempts; attempt += 1) {
     if (attempt > 1) {
@@ -38,12 +39,12 @@ export async function courierFetch(ctx: TrackContext, request: CourierRequest): 
       });
       const text = await response.text();
       if (retryable(response.status)) {
-        lastError = `Courier tracking returned HTTP ${response.status}.`;
+        lastError = `Courier ${label} returned HTTP ${response.status}.`;
         continue;
       }
       return { status: response.status, text, attempts: attempt };
     } catch {
-      lastError = "Courier tracking request failed.";
+      lastError = `Courier ${label} request failed.`;
     } finally {
       clearTimeout(timer);
     }

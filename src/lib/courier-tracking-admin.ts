@@ -9,6 +9,7 @@ export type TrackingAccountRow = {
   account_type: string;
   is_active: boolean;
   api_enabled: boolean;
+  booking_api_enabled: boolean;
   api_credential_ref: string | null;
   last_status: string | null;
   last_finished_at: Date | null;
@@ -54,6 +55,7 @@ export function listTrackingAccounts(): Promise<TrackingAccountRow[]> {
       a.account_type::text AS account_type,
       a.is_active,
       a.api_enabled,
+      a.booking_api_enabled,
       a.api_credential_ref,
       s.status AS last_status,
       s.finished_at AS last_finished_at,
@@ -110,5 +112,40 @@ export function listTrackingRuns(): Promise<TrackingRunRow[]> {
     FROM courier_tracking_sync_runs
     ORDER BY started_at DESC, id DESC
     LIMIT 15
+  `);
+}
+
+export type ApiCallRow = {
+  id: string;
+  called_at: Date;
+  courier_name: string;
+  account_no: string;
+  action: string;
+  ok: boolean;
+  http_status: number | null;
+  request_summary: string;
+  response_summary: string;
+  called_by: string;
+};
+
+export function listRecentApiCalls(): Promise<ApiCallRow[]> {
+  return query<ApiCallRow>(`
+    SELECT
+      c.id::text AS id,
+      c.called_at,
+      r.name AS courier_name,
+      a.account_no,
+      c.action,
+      c.ok,
+      c.http_status,
+      c.request_summary,
+      c.response_summary,
+      u.display_name AS called_by
+    FROM courier_api_calls AS c
+    JOIN courier_accounts AS a ON a.id = c.courier_account_id
+    JOIN couriers AS r ON r.id = a.courier_id
+    JOIN users AS u ON u.id = c.called_by
+    ORDER BY c.called_at DESC, c.id DESC
+    LIMIT 20
   `);
 }

@@ -1,6 +1,13 @@
 "use server";
 
-import { requireActor } from "@/lib/guard";
+import {
+  bookOrdersViaApi,
+  cancelApiBooking,
+  generateApiLoadsheet,
+  type ApiBookMode,
+} from "@/lib/courier-booking";
+import { withTransaction } from "@/lib/db";
+import { requireActor, rethrowAuth } from "@/lib/guard";
 import { redirect } from "next/navigation";
 import { isOrderId } from "@/lib/order-format";
 import {
@@ -52,6 +59,32 @@ function redirectDispatch(values: Record<string, string | undefined>, hash?: str
 
 function blankToNull(value: string): string | null {
   return value.length > 0 ? value : null;
+}
+
+function piecesOf(raw: string): number | null {
+  if (!/^[1-9][0-9]?$/.test(raw)) return null;
+  const value = Number(raw);
+  return value >= 1 && value <= 50 ? value : null;
+}
+
+function weightOf(raw: string): number | null {
+  if (!/^[1-9][0-9]{0,5}$/.test(raw)) return null;
+  const value = Number(raw);
+  return value >= 1 && value <= 100_000 ? value : null;
+}
+
+function bookMode(raw: string): ApiBookMode | null {
+  if (raw === "one" || raw === "each") return raw;
+  return null;
+}
+
+function shortError(message: string): string {
+  const clean = message.replace(/\s+/g, " ").trim();
+  return clean.length > 300 ? `${clean.slice(0, 297)}...` : clean;
+}
+
+function bookingContext() {
+  return { fetch: globalThis.fetch, env: process.env };
 }
 
 export async function bookShipment(formData: FormData): Promise<void> {
@@ -112,6 +145,114 @@ export async function bookShipment(formData: FormData): Promise<void> {
   });
   if (!result.ok) redirectDispatch({ error: result.error, ...bookRestore(formData) }, "book");
   redirectDispatch({ notice: "Parcel booked. The order stays Confirmed until handover." }, "booked");
+}
+
+export async function reviewApiBooking(formData: FormData): Promise<void> {
+  await requireActor(formData, "book_dispatch");
+  const orderIds = ids(formData, "order_id");
+  const accountId = first(formData, "courier_account_id");
+  const mode = bookMode(first(formData, "api_mode") || "one");
+  const pieces = piecesOf(first(formData, "pieces") || "1");
+  const weight = weightOf(first(formData, "weight_grams") || "500");
+  if (orderIds.length === 0 || orderIds.some((id) => !isOrderId(id))) {
+    redirectDispatch({ error: "Pick a confirmed order." }, "book");
+  }
+  if (!isOrderId(accountId)) {
+    redirectDispatch({ error: "Pick a courier account." }, "book");
+  }
+  if (!mode) redirectDispatch({ error: "Pick one parcel or one CN each." }, "book");
+  if (!pieces || !weight) redirectDispatch({ error: "Pieces or weight is not valid." }, "book");
+  redirectDispatch(
+    {
+      api: "confirm",
+      orders: orderIds.join(","),
+      account: accountId,
+      mode,
+      pieces: String(pieces),
+      weight: String(weight),
+    },
+    "api-book",
+  );
+}
+
+export async function confirmApiBooking(formData: FormData): Promise<void> {
+  const session = await requireActor(formData, "book_dispatch");
+  const orderIds = ids(formData, "order_id");
+  const accountId = first(formData, "courier_account_id");
+  const mode = bookMode(first(formData, "api_mode"));
+  const pieces = piecesOf(first(formData, "pieces"));
+  const weight = weightOf(first(formData, "weight_grams"));
+  if (!mode || !pieces || !weight || !isOrderId(accountId) || orderIds.some((id) => !isOrderId(id))) {
+    redirectDispatch({ error: "Review the booking again." }, "book");
+  }
+  const expectedCod: Record<string, string> = {};
+  for (const orderId of orderIds) expectedCod[orderId] = first(formData, `cod_${orderId}`);
+  try {
+    const outcome = await withTransaction((client) =>
+      bookOrdersViaApi(
+        client,
+        {
+          orderIds,
+          accountId,
+          mode: mode ?? "one",
+          pieces: pieces ?? 1,
+          weightGrams: weight ?? 500,
+          actorId: session.id,
+          expectedCod,
+        },
+        bookingContext(),
+      ),
+    );
+    const notice =
+      outcome.booked.length > 0
+        ? `Booked ${outcome.booked.map((row) => `${row.cn} for ${row.orderNos.join(", ")}`).join("; ")}. The order stays Confirmed.`
+        : undefined;
+    const error =
+      outcome.failed.length > 0
+        ? shortError(outcome.failed.map((row) => row.error).join(" "))
+        : undefined;
+    redirectDispatch({ notice, error }, outcome.booked.length > 0 ? "booked" : "api-book");
+  } catch (err) {
+    rethrowAuth(err);
+    redirectDispatch({ error: "Could not book via the courier. The order was not booked." }, "api-book");
+  }
+}
+
+export async function cancelApiParcel(formData: FormData): Promise<void> {
+  const session = await requireActor(formData, "book_dispatch");
+  const shipmentId = first(formData, "shipment_id");
+  if (!isOrderId(shipmentId)) redirectDispatch({ error: "That parcel was not found." }, "booked");
+  try {
+    const result = await withTransaction((client) =>
+      cancelApiBooking(client, { shipmentId, actorId: session.id }, bookingContext()),
+    );
+    if (!result.ok) redirectDispatch({ error: shortError(result.error) }, "booked");
+    redirectDispatch({ notice: "API booking cancelled. The order stays Confirmed." }, "booked");
+  } catch (err) {
+    rethrowAuth(err);
+    redirectDispatch({ error: "Could not cancel that booking." }, "booked");
+  }
+}
+
+export async function generateCourierLoadsheet(formData: FormData): Promise<void> {
+  const session = await requireActor(formData, "book_dispatch");
+  const shipmentIds = ids(formData, "shipment_id");
+  if (shipmentIds.length === 0 || shipmentIds.some((id) => !isOrderId(id))) {
+    redirectDispatch({ error: "Pick a booked parcel." }, "booked");
+  }
+  try {
+    const result = await withTransaction((client) =>
+      generateApiLoadsheet(client, { shipmentIds, actorId: session.id }, bookingContext()),
+    );
+    if (!result.ok) redirectDispatch({ error: shortError(result.error) }, "booked");
+    redirectDispatch(
+      { notice: "Courier loadsheet saved. Hand it over to dispatch the orders." },
+      "loadsheets",
+    );
+  } catch (err) {
+    rethrowAuth(err);
+    redirectDispatch({ error: "Could not generate the courier loadsheet." }, "booked");
+  }
 }
 
 export async function buildLoadsheet(formData: FormData): Promise<void> {

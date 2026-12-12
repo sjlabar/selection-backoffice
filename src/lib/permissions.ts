@@ -36,7 +36,7 @@
 // | view_shopify_sync     | Y | Y |   |   |   |
 // | edit_shopify_sync     | Y | Y |   |   |   |  map a variant or line; resolve a cancel review; stock push switch
 // | view_courier_tracking | Y | Y |   |   |   |  last sync, errors, unknown statuses
-// | edit_courier_tracking | Y | Y |   |   |   |  api_enabled toggle; map an unknown status
+// | edit_courier_tracking | Y | Y |   |   |   |  tracking and booking toggles; map an unknown status
 //
 // Approvals (expenses, stock adjustments, opening counts, SKU cost, duplicates)
 // are Owner and Manager. A person cannot approve their own row unless they hold
