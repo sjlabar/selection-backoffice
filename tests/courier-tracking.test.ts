@@ -1,0 +1,810 @@
+import assert from "node:assert/strict";
+import { after, afterEach, before, describe, it } from "node:test";
+import { Client } from "pg";
+import { loadLocalEnv } from "../scripts/load-env";
+import { mapUnknownCourierStatus, syncCourierTracking } from "../src/lib/courier-sync";
+import { readCourierCredentials } from "../src/lib/couriers/credentials";
+import { courierFetch } from "../src/lib/couriers/http";
+import { leopardsAdapter, LEOPARDS_TRACK_URL } from "../src/lib/couriers/leopards";
+import { mnpAdapter, MNP_TRACK_URL } from "../src/lib/couriers/mnp";
+import { postexAdapter, POSTEX_TRACK_URL } from "../src/lib/couriers/postex";
+import { tcsAdapter, TCS_AUTH_URL, TCS_TRACK_URL } from "../src/lib/couriers/tcs";
+import { traxAdapter, TRAX_TRACK_URL } from "../src/lib/couriers/trax";
+import { parsePktTimestamp } from "../src/lib/couriers/time";
+import type { CourierSecrets, TrackContext } from "../src/lib/couriers/types";
+
+loadLocalEnv();
+const databaseUrl = process.env.DATABASE_URL;
+
+type Call = { url: string; method: string; headers: Record<string, string>; body: string | null };
+
+function headerMap(headers: HeadersInit | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!headers) return out;
+  if (headers instanceof Headers) {
+    headers.forEach((value, key) => {
+      out[key.toLowerCase()] = value;
+    });
+    return out;
+  }
+  if (Array.isArray(headers)) {
+    for (const [key, value] of headers) out[key.toLowerCase()] = value;
+    return out;
+  }
+  for (const [key, value] of Object.entries(headers)) out[key.toLowerCase()] = value;
+  return out;
+}
+
+function createFetch(respond: (call: Call, index: number) => { status: number; body: string }) {
+  const calls: Call[] = [];
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const call: Call = {
+      url: String(input),
+      method: init?.method ?? "GET",
+      headers: headerMap(init?.headers),
+      body: typeof init?.body === "string" ? init.body : null,
+    };
+    calls.push(call);
+    const result = respond(call, calls.length);
+    return new Response(result.body, { status: result.status, headers: { "content-type": "application/json" } });
+  };
+  return { fetchImpl, calls };
+}
+
+function testEnv(values: Record<string, string> = {}): NodeJS.ProcessEnv {
+  return { ...process.env, ...values };
+}
+
+function ctx(fetchImpl: typeof fetch, env: NodeJS.ProcessEnv = process.env): TrackContext {
+  return {
+    fetch: fetchImpl,
+    sleep: async () => {},
+    timeoutMs: 1000,
+    maxAttempts: 3,
+    backoffMs: 5,
+    gapMs: 0,
+    env,
+  };
+}
+
+function secrets(values: Record<string, string>): CourierSecrets {
+  return { ref: "FIXTURE", values, secretValues: Object.values(values) };
+}
+
+function assertTrackingRead(url: string): void {
+  const path = new URL(url).pathname.toLowerCase();
+  assert.match(path, /track/);
+  assert.doesNotMatch(path, /cancel|create-order|insertbooking|generateloadsheet|payment-status/);
+}
+
+describe("courier tracking adapters", () => {
+  it("reads a Karachi timestamp when the courier omits the zone", () => {
+    const parsed = parsePktTimestamp("2026-11-12 18:05:00");
+    assert.equal(parsed?.toISOString(), "2026-11-12T13:05:00.000Z");
+    assert.equal(parsePktTimestamp("Thursday Oct 17, 2024 12:58")?.toISOString(), "2024-10-17T07:58:00.000Z");
+    assert.equal(parsePktTimestamp("not a time"), null);
+  });
+
+  it("retries 429 and does not retry a 400", async () => {
+    const waits: number[] = [];
+    const { fetchImpl, calls } = createFetch((_call, index) =>
+      index === 1 ? { status: 429, body: "{}" } : { status: 200, body: '{"ok":true}' },
+    );
+    const response = await courierFetch(
+      { ...ctx(fetchImpl), sleep: async (ms) => { waits.push(ms); }, backoffMs: 25 },
+      { url: "https://courier.test/leopards/track", method: "POST", headers: {} },
+    );
+    assert.equal(response.status, 200);
+    assert.equal(calls.length, 2);
+    assert.deepEqual(waits, [25]);
+
+    const once = createFetch(() => ({ status: 400, body: '{"no":true}' }));
+    const denied = await courierFetch(ctx(once.fetchImpl), {
+      url: "https://courier.test/leopards/track",
+      method: "POST",
+      headers: {},
+    });
+    assert.equal(denied.status, 400);
+    assert.equal(once.calls.length, 1);
+  });
+
+  it("names a missing variable and does not read a secret into the error", () => {
+    const missing = readCourierCredentials("leopards", "LEOPARDS_EX", testEnv({ LEOPARDS_EX_API_KEY: "fixture-key" }));
+    assert.equal(missing.ok, false);
+    if (!missing.ok) assert.deepEqual(missing.missing, ["LEOPARDS_EX_API_PASSWORD"]);
+  });
+
+  it("tracks Leopards packets and does not book", async () => {
+    const { fetchImpl, calls } = createFetch(() => ({
+      status: 200,
+      body: JSON.stringify({
+        status: 1,
+        error: 0,
+        packet_list: [
+          {
+            track_number: "MX7591000091",
+            booked_packet_status: "In Transit",
+            booking_date: "2026-11-12",
+            "Tracking Detail": [
+              { Status: "Picked Up", Activity_Date: "2026-11-12", Activity_Time: "18:05:00", Location: "Lahore" },
+              { Status: "In Transit", Activity_Date: "2026-11-13", Activity_Time: "09:40:00", Location: "Multan" },
+            ],
+          },
+        ],
+      }),
+    }));
+    const results = await leopardsAdapter.trackShipments(
+      ["MX7591000091"],
+      secrets({ API_KEY: "fixture-leo-key", API_PASSWORD: "fixture-leo-password" }),
+      ctx(fetchImpl),
+    );
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.method, "POST");
+    assert.equal(calls[0]?.url, LEOPARDS_TRACK_URL);
+    assertTrackingRead(calls[0]?.url ?? "");
+    assert.match(calls[0]?.body ?? "", /track_numbers=MX7591000091/);
+    assert.equal(results[0]?.error, null);
+    assert.deepEqual(
+      results[0]?.events.map((event) => event.courierStatusRaw),
+      ["Picked Up", "In Transit"],
+    );
+    assert.equal(results[0]?.events[0]?.eventAt.toISOString(), "2026-11-12T13:05:00.000Z");
+    assert.equal(results[0]?.events[0]?.location, "Lahore");
+  });
+
+  it("tracks a PostEx bulk response and redacts the token", async () => {
+    const token = "fixture-postex-token-9001";
+    const { fetchImpl, calls } = createFetch((call) => {
+      if (call.url.includes("bad")) {
+        return { status: 200, body: JSON.stringify({ statusCode: "401", statusMessage: `rejected ${token}` }) };
+      }
+      return {
+        status: 200,
+        body: JSON.stringify({
+          statusCode: "200",
+          statusMessage: "SUCCESSFULLY OPERATED",
+          dist: [
+            {
+              trackingNumber: "21623000000901",
+              transactionStatusHistory: [
+                {
+                  transactionStatusMessage: "Delivered",
+                  transactionStatusMessageCode: "0005",
+                  updatedAt: "2026-11-13T16:20:00",
+                },
+              ],
+            },
+          ],
+        }),
+      };
+    });
+    const ok = await postexAdapter.trackShipments(
+      ["21623000000901"],
+      secrets({ TOKEN: token }),
+      ctx(fetchImpl, testEnv({ POSTEX_TRACK_URL: "https://courier.test/postex/track-bulk-order" })),
+    );
+    assert.equal(calls[0]?.method, "GET");
+    assert.match(calls[0]?.url ?? "", /TrackingNumbers=21623000000901/);
+    assert.equal(calls[0]?.headers.token, token);
+    assertTrackingRead(calls[0]?.url ?? "");
+    assert.equal(ok[0]?.events[0]?.courierStatusRaw, "Delivered");
+    assert.equal(ok[0]?.events[0]?.eventAt.toISOString(), "2026-11-13T11:20:00.000Z");
+
+    const bad = await postexAdapter.trackShipments(
+      ["21623000000902"],
+      secrets({ TOKEN: token }),
+      ctx(fetchImpl, testEnv({ POSTEX_TRACK_URL: "https://courier.test/postex/bad" })),
+    );
+    assert.equal(bad[0]?.events.length, 0);
+    assert.match(bad[0]?.error ?? "", /rejected/);
+    assert.doesNotMatch(bad[0]?.error ?? "", /fixture-postex-token-9001/);
+    assert.equal(POSTEX_TRACK_URL.includes("track-bulk-order"), true);
+  });
+
+  it("tracks Trax one CN at a time", async () => {
+    const { fetchImpl, calls } = createFetch(() => ({
+      status: 200,
+      body: JSON.stringify({
+        status: 0,
+        message: "Success",
+        details: {
+          tracking_number: "12345678901234",
+          tracking_history: [
+            { status: "Shipment - Booked", date_time: "2026-11-12 10:00:00", location: "Lahore" },
+          ],
+        },
+      }),
+    }));
+    const results = await traxAdapter.trackShipments(
+      ["12345678901234"],
+      secrets({ API_KEY: "fixture-trax-key" }),
+      ctx(fetchImpl, testEnv({ TRAX_TRACK_URL: "https://courier.test/trax/shipment/track" })),
+    );
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.headers.authorization, "fixture-trax-key");
+    assert.match(calls[0]?.url ?? "", /tracking_number=12345678901234/);
+    assert.match(calls[0]?.url ?? "", /type=0/);
+    assertTrackingRead(calls[0]?.url ?? "");
+    assert.equal(results[0]?.events[0]?.courierStatusRaw, "Shipment - Booked");
+    assert.equal(TRAX_TRACK_URL, "https://sonic.pk/api/shipment/track");
+  });
+
+  it("tracks TCS checkpoints after the auth call", async () => {
+    const { fetchImpl, calls } = createFetch((call) => {
+      if (call.url.includes("/auth/")) {
+        return { status: 200, body: JSON.stringify({ status: true, code: "0200", result: { accessToken: "fixture-tcs-bearer" } }) };
+      }
+      return {
+        status: 200,
+        body: JSON.stringify({
+          message: "SUCCESS",
+          deliveryinfo: [{ consignmentno: "100000000901", datetime: "Thursday Oct 17, 2024 12:58", station: "BAGH", status: "Delivered" }],
+          checkpoints: [
+            { consignmentno: "100000000901", datetime: "Thursday Oct 17, 2024 09:35", status: "Out For Delivery" },
+            { consignmentno: "100000000901", datetime: "Thursday Oct 17, 2024 12:58", status: "Shipment Delivered", recievedby: "IMROOZ" },
+          ],
+        }),
+      };
+    });
+    const results = await tcsAdapter.trackShipments(
+      ["100000000901"],
+      secrets({ CLIENT_ID: "fixture-tcs-id", CLIENT_SECRET: "fixture-tcs-secret" }),
+      ctx(fetchImpl, testEnv({
+        TCS_AUTH_URL: "https://courier.test/tcs/auth/api/auth",
+        TCS_TRACK_URL: "https://courier.test/tcs/tracking/GetDynamicTrackDetail",
+      })),
+    );
+    assert.equal(calls.length, 2);
+    assert.match(calls[0]?.url ?? "", /clientsecret=fixture-tcs-secret/);
+    assert.equal(calls[1]?.method, "GET");
+    assert.match(calls[1]?.body ?? "", /100000000901/);
+    assert.equal(calls[1]?.headers.authorization, "Bearer fixture-tcs-bearer");
+    assertTrackingRead(calls[1]?.url ?? "");
+    assert.deepEqual(
+      results[0]?.events.map((event) => [event.courierStatusRaw, event.location]),
+      [
+        ["Out For Delivery", null],
+        ["Shipment Delivered", "BAGH"],
+      ],
+    );
+    assert.equal(TCS_AUTH_URL.includes("ociconnect.tcscourier.com"), true);
+    assert.equal(TCS_TRACK_URL.includes("GetDynamicTrackDetail"), true);
+  });
+
+  it("tracks an M&P history list", async () => {
+    const { fetchImpl, calls } = createFetch(() => ({
+      status: 200,
+      body: JSON.stringify({
+        message: "Success",
+        shipment: {
+          originCity: "Lahore",
+          destinationCity: "Karachi",
+          trackingHistory: [
+            { trackingStatus: "Delivered", dateTime: "2026-11-13 15:00:00", location: "Karachi" },
+          ],
+        },
+      }),
+    }));
+    const results = await mnpAdapter.trackShipments(
+      ["564152690000091"],
+      secrets({ USERNAME: "fixture-mnp-user", PASSWORD: "fixture-mnp-password" }),
+      ctx(fetchImpl, testEnv({ MNP_TRACK_URL: "https://courier.test/mnp/Tracking/ConsignmentTracking" })),
+    );
+    assert.equal(calls[0]?.method, "POST");
+    assert.match(calls[0]?.body ?? "", /564152690000091/);
+    assert.doesNotMatch(calls[0]?.body ?? "", /book/i);
+    assertTrackingRead(calls[0]?.url ?? "");
+    assert.equal(results[0]?.events[0]?.courierStatusRaw, "Delivered");
+    assert.equal(results[0]?.events[0]?.location, "Karachi");
+    assert.equal(MNP_TRACK_URL.includes("ConsignmentTracking"), true);
+  });
+});
+
+describe("courier tracking sync", { skip: databaseUrl ? false : "DATABASE_URL is not set", concurrency: false }, () => {
+  const client = new Client({ connectionString: databaseUrl, application_name: "selection-courier-tracking-test" });
+
+  before(async () => {
+    await client.connect();
+    await client.query("SET TIME ZONE 'Asia/Karachi'");
+    await client.query("BEGIN");
+    await client.query("SAVEPOINT clean");
+  });
+
+  afterEach(async () => {
+    await client.query("ROLLBACK TO SAVEPOINT clean");
+  });
+
+  after(async () => {
+    await client.query("ROLLBACK");
+    await client.end();
+  });
+
+  async function actor(): Promise<string> {
+    const result = await client.query<{ id: string }>(
+      `SELECT id::text AS id FROM users WHERE email = 'dispatch.placeholder@selection.pk'`,
+    );
+    const id = result.rows[0]?.id;
+    assert.ok(id);
+    return id;
+  }
+
+  async function courier(code: string): Promise<string> {
+    const result = await client.query<{ id: string }>(`SELECT id::text AS id FROM couriers WHERE code = $1`, [code]);
+    const id = result.rows[0]?.id;
+    assert.ok(id);
+    return id;
+  }
+
+  async function silenceOtherAccounts(): Promise<void> {
+    await client.query(`UPDATE courier_accounts SET api_enabled = false`);
+  }
+
+  async function openAccount(code: string, accountNo: string, ref: string): Promise<string> {
+    const courierId = await courier(code);
+    const result = await client.query<{ id: string }>(
+      `
+      INSERT INTO courier_accounts (
+        courier_id, account_no, account_type, api_enabled, api_credential_ref, notes
+      ) VALUES ($1::bigint, $2, 'cod', true, $3, 'EXAMPLE: tracking test')
+      RETURNING id::text AS id
+      `,
+      [courierId, accountNo, ref],
+    );
+    const id = result.rows[0]?.id;
+    assert.ok(id);
+    return id;
+  }
+
+  async function confirmedOrder(orderNo: string, phone: string): Promise<string> {
+    const customer = await client.query<{ id: string }>(
+      `INSERT INTO customers (phone_norm, name) VALUES ($1, 'Tracking test') RETURNING id::text AS id`,
+      [phone],
+    );
+    const order = await client.query<{ id: string }>(
+      `
+      INSERT INTO orders (
+        order_no, channel, customer_id, order_date, status, payment_mode, payment_status, sale_amount, advance_received, notes
+      ) VALUES (
+        $1, 'manual', $2::bigint, DATE '2026-11-12', 'confirmed', 'cod', 'remitted', 1500, 0, 'EXAMPLE: tracking test'
+      )
+      RETURNING id::text AS id
+      `,
+      [orderNo, customer.rows[0]?.id],
+    );
+    const id = order.rows[0]?.id;
+    assert.ok(id);
+    await client.query(
+      `INSERT INTO order_status_history (order_id, from_status, to_status, change_source)
+       VALUES ($1::bigint, NULL, 'confirmed', 'user')`,
+      [id],
+    );
+    return id;
+  }
+
+  async function book(orderId: string, accountId: string, cn: string, skuId?: string): Promise<string> {
+    const user = await actor();
+    if (skuId) {
+      await client.query(
+        `INSERT INTO order_lines (order_id, line_no, qty, sku_id) VALUES ($1::bigint, 1, 1, $2::bigint)`,
+        [orderId, skuId],
+      );
+    } else {
+      await client.query(
+        `INSERT INTO order_lines (order_id, line_no, qty, sku_text_raw) VALUES ($1::bigint, 1, 1, 'EXAMPLE: tracking line')`,
+        [orderId],
+      );
+    }
+    const courierId = await client.query<{ id: string }>(
+      `SELECT courier_id::text AS id FROM courier_accounts WHERE id = $1::bigint`,
+      [accountId],
+    );
+    const shipment = await client.query<{ id: string }>(
+      `
+      SELECT book_shipment(
+        ARRAY[$1::bigint], 'courier'::delivery_method, $2::bigint, $3::bigint, $4, false, NULL, $5::bigint
+      )::text AS id
+      `,
+      [orderId, courierId.rows[0]?.id, accountId, cn, user],
+    );
+    const id = shipment.rows[0]?.id;
+    assert.ok(id);
+    return id;
+  }
+
+  function leopardFetch(payloads: Record<string, unknown>) {
+    return createFetch((call) => {
+      assert.equal(new URL(call.url).host, "courier.test");
+      const body = call.body ?? "";
+      const cn = Object.keys(payloads).find((key) => body.includes(key));
+      const packet = cn ? payloads[cn] : null;
+      return {
+        status: 200,
+        body: JSON.stringify({
+          status: 1,
+          error: 0,
+          packet_list: packet ? [packet] : [],
+        }),
+      };
+    });
+  }
+
+  async function run(fetchImpl: typeof fetch, env: Record<string, string>) {
+    return syncCourierTracking(client, {
+      fetch: fetchImpl,
+      trigger: "app",
+      isolate: false,
+      env: testEnv({
+        LEOPARDS_TRACK_URL: "https://courier.test/leopards/trackBookedPacket/format/json/",
+        POSTEX_TRACK_URL: "https://courier.test/postex/track-bulk-order",
+        ...env,
+      }),
+      sleep: async () => {},
+      gapMs: 0,
+      backoffMs: 1,
+      timeoutMs: 1000,
+    });
+  }
+
+  async function orderState(orderId: string) {
+    const result = await client.query<{ status: string; payment_status: string; flagged: boolean }>(
+      `
+      SELECT status::text AS status, payment_status::text AS payment_status,
+             courier_returned_at IS NOT NULL AS flagged
+      FROM orders WHERE id = $1::bigint
+      `,
+      [orderId],
+    );
+    return result.rows[0];
+  }
+
+  it("maps only verified wordings, including the spec prefixes", async () => {
+    const leo = await courier("leopards");
+    const rows = await client.query<{ raw: string; mapped: string | null }>(
+      `
+      SELECT raw, map_courier_status($1::bigint, raw)::text AS mapped
+      FROM unnest($2::text[]) AS raw
+      `,
+      [
+        leo,
+        [
+          "Delivered",
+          "Arrived at Station in PESHAWAR",
+          "Dispatched to Karachi",
+          "Dispatched",
+          "Hub scan pending review",
+        ],
+      ],
+    );
+    assert.deepEqual(rows.rows, [
+      { raw: "Delivered", mapped: "delivered" },
+      { raw: "Arrived at Station in PESHAWAR", mapped: "in_transit" },
+      { raw: "Dispatched to Karachi", mapped: "in_transit" },
+      { raw: "Dispatched", mapped: null },
+      { raw: "Hub scan pending review", mapped: null },
+    ]);
+  });
+
+  it("dispatches from a pickup scan, delivers, and does not change payment status", async () => {
+    await silenceOtherAccounts();
+    const accountId = await openAccount("leopards", "EX-TRACK-101", "LEOPARDS_EX_101");
+    const orderId = await confirmedOrder("#919101", "03009191001");
+    const shipmentId = await book(orderId, accountId, "MX7591000101");
+    const { fetchImpl, calls } = leopardFetch({
+      MX7591000101: {
+        track_number: "MX7591000101",
+        booking_date: "2026-11-12",
+        "Tracking Detail": [
+          { Status: "Delivered", Activity_Date: "2026-11-14", Activity_Time: "16:00:00", Location: "Karachi" },
+          { Status: "In Transit", Activity_Date: "2026-11-15", Activity_Time: "09:00:00", Location: "Hyderabad" },
+        ],
+      },
+    });
+    const summary = await run(fetchImpl, {
+      LEOPARDS_EX_101_API_KEY: "fixture-key",
+      LEOPARDS_EX_101_API_PASSWORD: "fixture-password",
+    });
+    assert.equal(calls.length, 1);
+    assert.equal(summary.eventsInserted, 2);
+    assert.match(summary.errorSummary ?? "", /did not move the shipment/);
+    const shipment = await client.query<{ status: string; delivered: boolean }>(
+      `SELECT status::text AS status, delivered_at IS NOT NULL AS delivered FROM shipments WHERE id = $1::bigint`,
+      [shipmentId],
+    );
+    assert.equal(shipment.rows[0]?.status, "delivered");
+    assert.equal(shipment.rows[0]?.delivered, true);
+    const order = await orderState(orderId);
+    assert.equal(order?.status, "delivered");
+    assert.equal(order?.payment_status, "remitted");
+    assert.equal(order?.flagged, false);
+    const history = await client.query<{ to_status: string; change_source: string }>(
+      `
+      SELECT to_status::text, change_source
+      FROM order_status_history
+      WHERE order_id = $1::bigint AND from_status IS NOT NULL
+      ORDER BY id
+      `,
+      [orderId],
+    );
+    assert.deepEqual(history.rows, [
+      { to_status: "dispatched", change_source: "courier" },
+      { to_status: "delivered", change_source: "courier" },
+    ]);
+    const stock = await client.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM stock_movements WHERE source_key LIKE 'order_line:%:dispatch' AND source_ref LIKE '%MX7591000101%'`,
+    );
+    assert.equal(stock.rows[0]?.n, 0);
+
+    const stored = await client.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM shipment_tracking_events WHERE shipment_id = $1::bigint`,
+      [shipmentId],
+    );
+    assert.equal(stored.rows[0]?.n, 2);
+    const again = leopardFetch({
+      MX7591000101: {
+        track_number: "MX7591000101",
+        "Tracking Detail": [
+          { Status: "Delivered", Activity_Date: "2026-11-14", Activity_Time: "16:00:00", Location: "Karachi" },
+        ],
+      },
+    });
+    const second = await run(again.fetchImpl, {
+      LEOPARDS_EX_101_API_KEY: "fixture-key",
+      LEOPARDS_EX_101_API_PASSWORD: "fixture-password",
+    });
+    assert.equal(second.shipmentsConsidered, 0);
+    assert.equal(again.calls.length, 0);
+    assert.equal((await orderState(orderId))?.status, "delivered");
+  });
+
+  it("sets returned by courier without receiving the parcel or changing payment", async () => {
+    await silenceOtherAccounts();
+    const accountId = await openAccount("leopards", "EX-TRACK-102", "LEOPARDS_EX_102");
+    const orderId = await confirmedOrder("#919102", "03009191002");
+    const shipmentId = await book(orderId, accountId, "MX7591000102");
+    const { fetchImpl } = leopardFetch({
+      MX7591000102: {
+        track_number: "MX7591000102",
+        "Tracking Detail": [
+          { Status: "Picked Up", Activity_Date: "2026-11-12", Activity_Time: "18:00:00" },
+          { Status: "Returned", Activity_Date: "2026-11-18", Activity_Time: "11:00:00", Location: "Lahore" },
+        ],
+      },
+    });
+    await run(fetchImpl, {
+      LEOPARDS_EX_102_API_KEY: "fixture-key",
+      LEOPARDS_EX_102_API_PASSWORD: "fixture-password",
+    });
+    const shipment = await client.query<{ status: string }>(
+      `SELECT status::text AS status FROM shipments WHERE id = $1::bigint`,
+      [shipmentId],
+    );
+    assert.equal(shipment.rows[0]?.status, "returned");
+    const order = await orderState(orderId);
+    assert.equal(order?.status, "dispatched");
+    assert.equal(order?.flagged, true);
+    assert.equal(order?.payment_status, "remitted");
+    const listed = await client.query(
+      `SELECT 1 FROM returns_courier_returned_not_received WHERE shipment_id = $1::bigint`,
+      [shipmentId],
+    );
+    assert.equal(listed.rowCount, 1);
+    const receipts = await client.query(
+      `SELECT 1 FROM return_receipts WHERE shipment_id = $1::bigint`,
+      [shipmentId],
+    );
+    assert.equal(receipts.rowCount, 0);
+  });
+
+  it("keeps an unknown wording on the review list and applies it only after a map", async () => {
+    await silenceOtherAccounts();
+    const accountId = await openAccount("leopards", "EX-TRACK-103", "LEOPARDS_EX_103");
+    const orderId = await confirmedOrder("#919103", "03009191003");
+    const shipmentId = await book(orderId, accountId, "MX7591000103");
+    const payload = {
+      MX7591000103: {
+        track_number: "MX7591000103",
+        "Tracking Detail": [
+          { Status: "Fixture hub scan 919103", Activity_Date: "2026-11-13", Activity_Time: "08:15:00", Location: "Lahore" },
+        ],
+      },
+    };
+    const first = leopardFetch(payload);
+    const summary = await run(first.fetchImpl, {
+      LEOPARDS_EX_103_API_KEY: "fixture-key",
+      LEOPARDS_EX_103_API_PASSWORD: "fixture-password",
+    });
+    assert.equal(summary.unknownStatuses, 1);
+    const shipment = await client.query<{ status: string; mapped: string | null }>(
+      `
+      SELECT s.status::text AS status, e.mapped_status::text AS mapped
+      FROM shipments AS s
+      JOIN shipment_tracking_events AS e ON e.shipment_id = s.id
+      WHERE s.id = $1::bigint
+      `,
+      [shipmentId],
+    );
+    assert.equal(shipment.rows[0]?.status, "booked");
+    assert.equal(shipment.rows[0]?.mapped, null);
+    assert.equal((await orderState(orderId))?.status, "confirmed");
+
+    const review = await client.query<{ id: string }>(
+      `
+      SELECT id::text AS id FROM courier_status_reviews
+      WHERE status = 'open' AND status_norm = 'fixture hub scan 919103'
+        AND sample_shipment_id = $1::bigint
+      `,
+      [shipmentId],
+    );
+    const reviewId = review.rows[0]?.id;
+    assert.ok(reviewId);
+    const warning = await mapUnknownCourierStatus(client, {
+      reviewId,
+      mappedStatus: "picked_up",
+      actorId: await actor(),
+    });
+    assert.equal(warning, null);
+    const after = await client.query<{ status: string; mapped: string }>(
+      `
+      SELECT s.status::text AS status, e.mapped_status::text AS mapped
+      FROM shipments AS s
+      JOIN shipment_tracking_events AS e ON e.shipment_id = s.id
+      WHERE s.id = $1::bigint
+      `,
+      [shipmentId],
+    );
+    assert.equal(after.rows[0]?.status, "picked_up");
+    assert.equal(after.rows[0]?.mapped, "picked_up");
+    assert.equal((await orderState(orderId))?.status, "dispatched");
+  });
+
+  it("stores a returned-before-pickup scan and does not guess a status", async () => {
+    await silenceOtherAccounts();
+    const accountId = await openAccount("leopards", "EX-TRACK-104", "LEOPARDS_EX_104");
+    const orderId = await confirmedOrder("#919104", "03009191004");
+    const shipmentId = await book(orderId, accountId, "MX7591000104");
+    const { fetchImpl } = leopardFetch({
+      MX7591000104: {
+        track_number: "MX7591000104",
+        "Tracking Detail": [{ Status: "Returned", Activity_Date: "2026-11-12", Activity_Time: "12:00:00" }],
+      },
+    });
+    const summary = await run(fetchImpl, {
+      LEOPARDS_EX_104_API_KEY: "fixture-key",
+      LEOPARDS_EX_104_API_PASSWORD: "fixture-password",
+    });
+    assert.match(summary.errorSummary ?? "", /did not move the shipment/);
+    const shipment = await client.query<{ status: string }>(
+      `SELECT status::text AS status FROM shipments WHERE id = $1::bigint`,
+      [shipmentId],
+    );
+    assert.equal(shipment.rows[0]?.status, "booked");
+    assert.equal((await orderState(orderId))?.status, "confirmed");
+    assert.equal((await orderState(orderId))?.flagged, false);
+  });
+
+  it("cancels a booking before pickup and leaves the order confirmed", async () => {
+    await silenceOtherAccounts();
+    const accountId = await openAccount("leopards", "EX-TRACK-105", "LEOPARDS_EX_105");
+    const orderId = await confirmedOrder("#919105", "03009191005");
+    const shipmentId = await book(orderId, accountId, "MX7591000105");
+    const { fetchImpl } = leopardFetch({
+      MX7591000105: {
+        track_number: "MX7591000105",
+        "Tracking Detail": [{ Status: "Cancelled", Activity_Date: "2026-11-12", Activity_Time: "13:00:00" }],
+      },
+    });
+    await run(fetchImpl, {
+      LEOPARDS_EX_105_API_KEY: "fixture-key",
+      LEOPARDS_EX_105_API_PASSWORD: "fixture-password",
+    });
+    const shipment = await client.query<{ status: string; active: boolean }>(
+      `
+      SELECT s.status::text AS status, so.is_active AS active
+      FROM shipments AS s
+      JOIN shipment_orders AS so ON so.shipment_id = s.id
+      WHERE s.id = $1::bigint
+      `,
+      [shipmentId],
+    );
+    assert.equal(shipment.rows[0]?.status, "cancelled");
+    assert.equal(shipment.rows[0]?.active, false);
+    assert.equal((await orderState(orderId))?.status, "confirmed");
+  });
+
+  it("skips an account that is off and blocks a pickup that would take stock below zero", async () => {
+    await silenceOtherAccounts();
+    const onId = await openAccount("leopards", "EX-TRACK-106", "LEOPARDS_EX_106");
+    const offId = await client.query<{ id: string }>(
+      `
+      INSERT INTO courier_accounts (courier_id, account_no, api_enabled, notes)
+      SELECT id, 'EX-TRACK-OFF', false, 'EXAMPLE: tracking test'
+      FROM couriers WHERE code = 'leopards'
+      RETURNING id::text AS id
+      `,
+    );
+    const orderOn = await confirmedOrder("#919106", "03009191006");
+    const orderOff = await confirmedOrder("#919107", "03009191007");
+    const product = await client.query<{ id: string }>(
+      `INSERT INTO products (product_code, name, notes) VALUES ('SEL-9191A', 'EXAMPLE tracking suit', 'EXAMPLE: tracking test') RETURNING id::text AS id`,
+    );
+    const sku = await client.query<{ id: string }>(
+      `INSERT INTO skus (product_id, sku_code, notes) VALUES ($1::bigint, 'SEL-9191A', 'EXAMPLE: tracking test') RETURNING id::text AS id`,
+      [product.rows[0]?.id],
+    );
+    const skuId = sku.rows[0]?.id;
+    assert.ok(skuId);
+    const shipmentId = await book(orderOn, onId, "MX7591000106", skuId);
+    await book(orderOff, offId.rows[0]?.id ?? "", "MX7591000107");
+    const { fetchImpl, calls } = leopardFetch({
+      MX7591000106: {
+        track_number: "MX7591000106",
+        "Tracking Detail": [{ Status: "Picked Up", Activity_Date: "2026-11-12", Activity_Time: "18:10:00" }],
+      },
+    });
+    const summary = await run(fetchImpl, {
+      LEOPARDS_EX_106_API_KEY: "fixture-key",
+      LEOPARDS_EX_106_API_PASSWORD: "fixture-password",
+    });
+    assert.equal(calls.length, 1);
+    assert.doesNotMatch(calls[0]?.body ?? "", /MX7591000107/);
+    assert.match(summary.errorSummary ?? "", /Stock would go below 0/);
+    const shipment = await client.query<{ status: string; events: number }>(
+      `
+      SELECT s.status::text AS status, count(e.id)::int AS events
+      FROM shipments AS s
+      LEFT JOIN shipment_tracking_events AS e ON e.shipment_id = s.id
+      WHERE s.id = $1::bigint
+      GROUP BY s.status
+      `,
+      [shipmentId],
+    );
+    assert.equal(shipment.rows[0]?.status, "booked");
+    assert.equal(shipment.rows[0]?.events, 1);
+    assert.equal((await orderState(orderOn))?.status, "confirmed");
+
+    const wh = await client.query<{ id: string }>(`SELECT id::text AS id FROM stock_locations WHERE code = 'WH'`);
+    await client.query(
+      `SELECT post_opening_balance($1::bigint, $2::bigint, 4, 'opening:tracking:9191', 'EXAMPLE: tracking test', timestamptz '2026-11-01 09:00:00+05', $3::bigint)`,
+      [skuId, wh.rows[0]?.id, await actor()],
+    );
+    const retry = leopardFetch({
+      MX7591000106: {
+        track_number: "MX7591000106",
+        "Tracking Detail": [{ Status: "Picked Up", Activity_Date: "2026-11-12", Activity_Time: "18:10:00" }],
+      },
+    });
+    const second = await run(retry.fetchImpl, {
+      LEOPARDS_EX_106_API_KEY: "fixture-key",
+      LEOPARDS_EX_106_API_PASSWORD: "fixture-password",
+    });
+    assert.equal(second.eventsDuplicate, 1);
+    const moved = await client.query<{ status: string }>(
+      `SELECT status::text AS status FROM shipments WHERE id = $1::bigint`,
+      [shipmentId],
+    );
+    assert.equal(moved.rows[0]?.status, "picked_up");
+    assert.equal((await orderState(orderOn))?.status, "dispatched");
+    const posted = await client.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM stock_movements WHERE source_key LIKE 'order_line:%:dispatch' AND sku_id = $1::bigint`,
+      [skuId],
+    );
+    assert.equal(posted.rows[0]?.n, 1);
+  });
+
+  it("does not call a courier when the credential variable is missing", async () => {
+    await silenceOtherAccounts();
+    const accountId = await openAccount("postex", "EX-TRACK-108", "POSTEX_EX_108");
+    const orderId = await confirmedOrder("#919108", "03009191008");
+    await book(orderId, accountId, "21623000000908");
+    let called = false;
+    const fetchImpl: typeof fetch = async () => {
+      called = true;
+      throw new Error("courier fetch should not run");
+    };
+    const summary = await run(fetchImpl, {});
+    assert.equal(called, false);
+    assert.match(summary.errorSummary ?? "", /POSTEX_EX_108_TOKEN is not set/);
+    assert.equal(summary.accountsSkipped, 1);
+    assert.equal((await orderState(orderId))?.status, "confirmed");
+  });
+});

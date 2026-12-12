@@ -16,6 +16,13 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/products", label: "Products", ready: true, screen: "Products and SKUs", permission: "view_products" },
   { href: "/stock", label: "Stock", ready: true, screen: "Stock and movements", permission: "view_stock" },
   { href: "/dispatch", label: "Dispatch", ready: true, screen: "Dispatch and booking", permission: "view_dispatch" },
+  {
+    href: "/dispatch/tracking",
+    label: "Tracking",
+    ready: true,
+    screen: "Courier tracking sync",
+    permission: "view_courier_tracking",
+  },
   { href: "/returns", label: "Returns", ready: true, screen: "Returns scan", permission: "view_returns" },
   { href: "/payments", label: "Payments", ready: true, screen: "Courier payments", permission: "view_payments" },
   { href: "/expenses", label: "Expenses", ready: true, screen: "Expenses", permission: "view_expenses" },
@@ -61,7 +68,8 @@ export type HomeTile = {
     | "partiesTotalMismatch"
     | "lotsLate"
     | "costsWaiting"
-    | "wastageHigh";
+    | "wastageHigh"
+    | "unknownCourierStatuses";
 };
 
 export type HomeGroup = {
@@ -78,6 +86,12 @@ export const HOME_GROUPS: readonly HomeGroup[] = [
       { label: "CN pending (prepaid)", href: "/dispatch#cn-pending", live: "cnPending", permission: "view_dispatch" },
       { label: "Fulfilled on Shopify, CN missing", href: "/orders", permission: "view_orders" },
       { label: "Cancel pending", href: "/orders", permission: "view_orders" },
+      {
+        label: "Unknown courier statuses",
+        href: "/dispatch/tracking#unknown",
+        live: "unknownCourierStatuses",
+        permission: "view_courier_tracking",
+      },
     ],
   },
   {
