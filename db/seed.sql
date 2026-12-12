@@ -1504,9 +1504,60 @@ END $$;
 -- Example Shopify sync rows. Not a live store. The webhook is already marked
 -- processed, so seeding does not apply it again. Variant 90010001 is fake.
 UPDATE skus
-SET shopify_variant_id = 90010001
+SET shopify_variant_id = 90010001,
+    shopify_inventory_item_id = 90010002
 WHERE sku_code = 'SEL-9001A'
-  AND (shopify_variant_id IS NULL OR shopify_variant_id = 90010001);
+  AND (shopify_variant_id IS NULL OR shopify_variant_id = 90010001)
+  AND (shopify_inventory_item_id IS NULL OR shopify_inventory_item_id = 90010002);
+
+-- Example stock-push log. Fake Shopify ids. The global switch stays off, so
+-- seeding does not send anything. Remove with pnpm db:purge-example.
+INSERT INTO shopify_inventory_sync (
+  sku_id, shopify_inventory_item_id, shopify_location_id, trigger,
+  qty_software_available, qty_sent, status, attempts, not_before, queued_at, sent_at
+)
+SELECT
+  s.id, 90010002, 90010099, 'manual',
+  4, 4, 'sent', 1,
+  timestamptz '2026-11-02 11:59:00+05',
+  timestamptz '2026-11-02 11:59:00+05',
+  timestamptz '2026-11-02 12:00:00+05'
+FROM skus AS s
+WHERE s.sku_code = 'SEL-9001A'
+  AND NOT EXISTS (
+    SELECT 1 FROM shopify_inventory_sync AS q
+    WHERE q.sku_id = s.id AND q.status = 'sent' AND q.shopify_inventory_item_id = 90010002
+  );
+
+INSERT INTO shopify_inventory_sync (
+  sku_id, shopify_inventory_item_id, shopify_location_id, trigger,
+  qty_software_available, status, attempts, last_error, not_before, queued_at
+)
+SELECT
+  s.id, 90010002, 90010099, 'movement',
+  4, 'failed', 5, 'EXAMPLE: the fixture store rejected this item',
+  timestamptz '2026-11-02 12:10:00+05',
+  timestamptz '2026-11-02 12:05:00+05'
+FROM skus AS s
+WHERE s.sku_code = 'SEL-9001A'
+  AND NOT EXISTS (
+    SELECT 1 FROM shopify_inventory_sync AS q
+    WHERE q.sku_id = s.id AND q.status = 'failed' AND q.last_error LIKE 'EXAMPLE:%'
+  );
+
+INSERT INTO shopify_inventory_sync (
+  sku_id, shopify_inventory_item_id, trigger, status, not_before, queued_at
+)
+SELECT
+  s.id, 90010002, 'movement', 'pending',
+  timestamptz '2026-11-02 12:30:00+05',
+  timestamptz '2026-11-02 12:20:00+05'
+FROM skus AS s
+WHERE s.sku_code = 'SEL-9001A'
+  AND NOT EXISTS (
+    SELECT 1 FROM shopify_inventory_sync AS q
+    WHERE q.sku_id = s.id AND q.status IN ('pending', 'sending')
+  );
 
 INSERT INTO shopify_sync_runs (
   kind, since_at, status, orders_read, orders_upserted, orders_unchanged,

@@ -81,12 +81,12 @@ export default async function StockPage({
         <h2>Shopify stock push</h2>
         <p className="muted">
           {syncOn
-            ? "The global switch is on. This app still does not call Shopify. Rows would only be queued."
-            : "The global switch is off. Nothing is queued and nothing is sent. No Shopify credentials are stored."}{" "}
+            ? "The global switch is on. pnpm shopify:push-stock -- --apply sets Shopify available to warehouse stock minus open demand."
+            : "The global switch is off, so a new change is not queued and nothing is sent."}{" "}
           {review.length > 0
             ? `${review.length} open opening-review ${review.length === 1 ? "row blocks" : "rows block"} turning it on.`
-            : "No opening-review rows are open. The switch stays off in this step."}{" "}
-          Failed pushes: {failed}.
+            : "Opening review is clear. The switch stays off until an owner or a manager turns it on."}{" "}
+          Failed pushes: {failed}. <Link href="/shopify/stock">Stock push</Link> is for the owner and the manager.
         </p>
       </section>
 

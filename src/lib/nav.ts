@@ -162,7 +162,7 @@ export const HOME_GROUPS: readonly HomeGroup[] = [
     title: "SKU / products",
     tiles: [
       { label: "SKU review queue", href: "/products", live: "openReviews", permission: "view_products" },
-      { label: "Shopify sync failed", href: "/stock#shopify", live: "syncFailed", permission: "view_stock" },
+      { label: "Shopify sync failed", href: "/shopify/stock", live: "syncFailed", permission: "view_shopify_sync" },
     ],
   },
   {
