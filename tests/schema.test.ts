@@ -113,6 +113,8 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
         "shipment_orders",
         "shipments",
         "shopify_inventory_sync",
+        "shopify_sync_runs",
+        "shopify_webhook_events",
         "sku_aliases",
         "sku_cost_history",
         "sku_review_queue",

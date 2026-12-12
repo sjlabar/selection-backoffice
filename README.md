@@ -1,6 +1,6 @@
 # Selection.pk back office
 
-Internal app for Selection.pk, a fabric and suits shop. Money is PKR. Dates are shown in Asia/Karachi. This repository is Phase 1 plus courier payments: the app shell, users and roles, products and SKUs, orders, dispatch, stock movements, the warehouse returns scan, history importers, opening stock, the cutover reconcile screen, and COD settlement statements. CN entry on the dispatch screen is manual. The Shopify stock push is an outbox and stays off until opening-stock review rows are resolved. The importer reads a local CSV or XLSX file. It does not talk to Shopify, courier portals, or Google Sheets.
+Internal app for Selection.pk, a fabric and suits shop. Money is PKR. Dates are shown in Asia/Karachi. This repository is Phase 1 plus courier payments: the app shell, users and roles, products and SKUs, orders, dispatch, stock movements, the warehouse returns scan, history importers, opening stock, the cutover reconcile screen, and COD settlement statements. CN entry on the dispatch screen is manual. The Shopify stock push is an outbox and stays off until opening-stock review rows are resolved. The importer reads a local CSV or XLSX file. It does not talk to Shopify, courier portals, or Google Sheets. Shopify order sync is a separate read-only path: order webhooks, and `pnpm shopify:sync`, which only sends GraphQL queries.
 
 Hosting later is a normal Node server (`next start`) plus Postgres 17. The database uses only core Postgres, so it can move between hosts with a dump and restore.
 
@@ -35,9 +35,10 @@ pnpm import:opening-stock -- --file examples/opening-stock.example.csv --apply
 pnpm import:courier-statement -- --file examples/courier-mp.example.csv --courier mnp --account 18A675 --statement-ref EX-MP-FILE-9001
 pnpm import:parties -- --file examples/parties.example.csv
 pnpm import:parties -- --file examples/parties.example.csv --apply
+pnpm shopify:sync -- --since=2026-11-01
 ```
 
-`--apply` writes the rows. A dry run does not. The SKU import does not post stock movements. The orders import writes customers, orders, and lines, and does not create shipments or stock movements. Shipments and returns run after those orders are applied. They set historical statuses directly and post no stock. Opening stock `--apply` saves a submitted count and still posts no stock. A manager or the owner approves the count on the Opening count screen, and that approval is what posts opening balances. The example files are synthetic (`EXAMPLE:` rows). Remove them with `pnpm db:purge-example` before a real import.
+`--apply` writes the rows. A dry run does not. `pnpm shopify:sync` reads orders from the Shopify Admin API and writes the working copy. It needs `SHOPIFY_STORE_DOMAIN` and `SHOPIFY_ADMIN_TOKEN`. It does not run in CI, and the tests mock HTTP. The SKU import does not post stock movements. The orders import writes customers, orders, and lines, and does not create shipments or stock movements. Shipments and returns run after those orders are applied. They set historical statuses directly and post no stock. Opening stock `--apply` saves a submitted count and still posts no stock. A manager or the owner approves the count on the Opening count screen, and that approval is what posts opening balances. The example files are synthetic (`EXAMPLE:` rows). Remove them with `pnpm db:purge-example` before a real import.
 
 `pnpm db:seed` inserts a few SKUs in the `SEL-900x` / `S10-9001` range, a few orders numbered `#9001`, `#9002`, and `M-9001` onward, example shipments on loadsheets `LS-EX-9001` and `LS-EX-9002`, one example not-found scan in batch `R-EX-9001`, example courier statements `EX-MP-9001`, `EX-LEO-9001`, and `EX-PX-9001`, example expenses (two matching transport bills, a draft, an approved rent, a printing cost with no lot, a Meta daily spend of 100 with its tax, a recurring rent draft, and a printing cost on example lot `L-EX-001`), and a synthetic October 2026 profit and loss month (`#9010`, `M-EX-9011` onward, statements `EX-PNL-`, bills `W-EX-9010` onward). Example lots are `L-EX-001` (late at printing) and `L-EX-002` (packed, typed cost waiting). `#9002` is marked returned by the courier and is not received in the warehouse. `#9007` is delivered COD that the courier has not paid. Every example row is marked `EXAMPLE:` or uses an `LS-EX-` / `R-EX-` / `EX-` number. They are not the stock sheet, the order sheet, a courier portal export, or the Expenses tab. Remove them before a real import:
 
@@ -83,7 +84,7 @@ tests             unit tests and schema tests
 
 Step 1 tables: `roles`, `permissions`, `role_permissions`, `users`, `app_settings`, `audit_log`, `products`, `skus`, `sku_aliases`, `sku_cost_history`, `sku_review_queue`. `schema_migrations` is bookkeeping for the migration runner.
 
-Step 2 tables: `customers`, `orders`, `order_lines`, `order_status_history`.
+Step 2 tables: `customers`, `orders`, `order_lines`, `order_status_history`. Shopify order sync adds `shopify_webhook_events` and `shopify_sync_runs`.
 
 Step 3 tables: `couriers`, `courier_accounts`, `shipments`, `shipment_orders`, `loadsheets`, `shipment_cn_review`.
 
@@ -108,6 +109,36 @@ Channels are Shopify, WhatsApp, Instagram, Facebook, reseller, and manual. Whole
 `orders.status` changes only by inserting `order_status_history`. The first history row matches the status the order was inserted with. Later rows follow Placed → Confirmed → Dispatched → Delivered. Cancelled is only before Dispatched. Returned is from Dispatched or Delivered. COD amount is generated: sale minus advance for COD, and zero for bank prepaid.
 
 The orders screen filters by status, channel, and date, and searches the order number, the phone, and the CN. Courier and CN are not columns on `orders`; the list reads the active shipment. Line cost, profit, and margin are included only for the Owner.
+
+## Shopify order sync
+
+Online order detail stays on Shopify. This app keeps a working copy keyed by `shopify_order_id`. The copy is the customer, the lines, and the amounts. Fulfilment, CN, stock, and any status other than Placed or Cancelled stay here.
+
+Env vars, with no real values in the repo:
+
+- `SHOPIFY_STORE_DOMAIN` — the `*.myshopify.com` host. A custom domain is rejected.
+- `SHOPIFY_ADMIN_TOKEN` — Admin API token. Assumed scopes are `read_orders`, `read_products`, and `read_customers`. `read_all_orders` is not requested, so a poll older than Shopify's default 60-day window can come back empty.
+- `SHOPIFY_WEBHOOK_SECRET` — HMAC secret for `orders/create`, `orders/updated`, and `orders/cancelled`.
+
+The webhook is `POST /api/shopify/webhooks/orders`. It checks `X-Shopify-Hmac-Sha256` before it stores anything. The raw body is stored once per `X-Shopify-Webhook-Id`. A repeat of that id does not apply again. A topic this app does not handle is acknowledged and ignored.
+
+```bash
+pnpm shopify:sync -- --since=2026-11-01
+```
+
+`--since` is midnight in Asia/Karachi when it is a date. The poll pages `orders` by `updated_at` through the Admin GraphQL API (`2026-10`). The client refuses a mutation or a subscription before any request is sent. It does not open Google Sheets or a courier portal.
+
+Mapping:
+
+- Customers upsert on `shopify_customer_id`, then on the Pakistani mobile. A phone that already belongs to a different Shopify customer is not taken. A name already stored is left as it is. The order still keeps the shipping snapshot.
+- `order_no` is the Shopify name, such as `#8972`. `shopify_order_id` is the unique key. Sale and discount come from the current totals. COD stays COD. A paid non-COD gateway is bank prepaid. `payment_status = remitted` is not overwritten.
+- Cancel Pending (the tag, including `Cancel Pending (tag)`) sets `cancel_pending` and does not change status. A real `cancelled_at` moves Placed or Confirmed to Cancelled through `order_status_history` with `change_source = shopify`. Dispatched, Delivered, and Returned stay where they are. The raw Shopify status still shows Cancelled. Fulfillment does not set Confirmed, Dispatched, Delivered, or Returned.
+- Lines match `skus.shopify_variant_id`, then the canonical SKU code, then `sku_aliases`. A miss keeps the line, with `sku_id` null and a `sku_review_queue` row (`source = shopify`). No SKU is created, and `shopify_variant_id` is not written back onto a SKU. `unit_cost_snapshot` is filled once from cost history and is not replaced on a later sync.
+- Shipments, stock movements, and the stock-push outbox are not written.
+
+`/shopify` lists recent polls, webhook events, and unmatched lines. Owner and Manager only (`view_shopify_sync`).
+
+The example seed stores one webhook (`example-webhook-9001`) and one poll whose summary starts with `EXAMPLE:`. Remove them with `pnpm db:purge-example`. Tests use fake payloads and a mocked `fetch`. They do not call Shopify.
 
 ## Dispatch
 
@@ -137,7 +168,7 @@ An adjustment is pending until a manager or the owner approves it. Pending and r
 
 `return_receipt` is posted by the warehouse scan. Sellable pieces use source key `return_line:<id>:sellable` into Warehouse. Damaged pieces use `return_line:<id>:damaged` into Damaged. `mark_courier_returned` does not post one.
 
-`shopify_inventory_sync` is an outbox. A trigger queues a SKU after a sellable movement or an open-demand change, and only when `app_settings.shopify_inventory_sync_enabled` is `true`. The seeded value is `false`, so example data queues nothing. Open rows in `stock_opening_review` block turning that switch on. This step does not call Shopify and does not store a token.
+`shopify_inventory_sync` is an outbox. A trigger queues a SKU after a sellable movement or an open-demand change, and only when `app_settings.shopify_inventory_sync_enabled` is `true`. The seeded value is `false`, so example data queues nothing. Open rows in `stock_opening_review` block turning that switch on. The stock push does not call Shopify and does not store a token. Order sync is separate, read-only, and uses env vars rather than this outbox.
 
 The stock screen lists on hand, open demand, and available, with search. A SKU page lists its movements. Adjustments are requested and approved on their own screen. The request and the decision store the signed-in user. SKU cost is on that page only for the Owner.
 
@@ -236,7 +267,7 @@ Each of those imports records a source summary on the run: orders by status, sal
 Phase 1, in the order agreed in the Phase 0 summary:
 
 1. Core, users and roles, products and SKUs.
-2. Orders: customers, orders, lines, status history, and a read-only list and detail. Shopify sync and manual order entry are not built yet.
+2. Orders: customers, orders, lines, status history, a read-only list and detail, and Shopify order sync (webhooks and a read-only poll). Manual order entry is not built yet.
 3. Dispatch and CN: booking, loadsheet, handover, which sets Dispatched.
 4. Stock: movements, opening balance, adjustments, and the Shopify stock outbox. The push stays off until opening stock is clean.
 5. Returns scan and the not-found queue.

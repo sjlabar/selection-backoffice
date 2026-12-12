@@ -23,6 +23,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/production", label: "Production", ready: true, screen: "Production lots", permission: "view_production" },
   { href: "/reports/pnl", label: "Profit and loss", ready: true, screen: "Monthly profit and loss", permission: "view_cost_and_profit" },
   { href: "/import", label: "Import", ready: true, screen: "Import runs", permission: "view_import" },
+  { href: "/shopify", label: "Shopify", ready: true, screen: "Shopify order sync", permission: "view_shopify_sync" },
   { href: "/users", label: "Users", ready: true, screen: "Staff sign-in", permission: "manage_users" },
 ];
 
@@ -189,6 +190,7 @@ export const HOME_GROUPS: readonly HomeGroup[] = [
       { label: "Open review items", href: "/import", live: "openImportReviews", permission: "view_import" },
       { label: "Cutover reconcile", href: "/import/reconcile", permission: "view_cutover" },
       { label: "Last import run", href: "/import", permission: "view_import" },
+      { label: "Shopify order sync", href: "/shopify", permission: "view_shopify_sync" },
     ],
   },
 ];

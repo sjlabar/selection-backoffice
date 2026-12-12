@@ -1500,3 +1500,62 @@ BEGIN
     '[]'::jsonb, v_accountant, 'W-EX-9014', NULL, false, 'possible_duplicate', v_credit
   );
 END $$;
+
+-- Example Shopify sync rows. Not a live store. The webhook is already marked
+-- processed, so seeding does not apply it again. Variant 90010001 is fake.
+UPDATE skus
+SET shopify_variant_id = 90010001
+WHERE sku_code = 'SEL-9001A'
+  AND (shopify_variant_id IS NULL OR shopify_variant_id = 90010001);
+
+INSERT INTO shopify_sync_runs (
+  kind, since_at, status, orders_read, orders_upserted, orders_unchanged,
+  lines_unmatched, orders_error, pages_read, error_summary, finished_at
+)
+SELECT
+  'poll',
+  timestamptz '2026-11-01 00:00:00+05',
+  'finished',
+  1, 0, 1, 0, 0, 1,
+  'EXAMPLE: not a real Shopify poll',
+  timestamptz '2026-11-02 12:00:00+05'
+WHERE NOT EXISTS (
+  SELECT 1 FROM shopify_sync_runs WHERE error_summary = 'EXAMPLE: not a real Shopify poll'
+);
+
+INSERT INTO shopify_webhook_events (
+  webhook_id, topic, shop_domain, payload, processed_at, order_id
+)
+SELECT
+  'example-webhook-9001',
+  'orders/updated',
+  'example.myshopify.com',
+  jsonb_build_object(
+    'id', 9001001,
+    'admin_graphql_api_id', 'gid://shopify/Order/9001001',
+    'name', '#9001',
+    'note', 'EXAMPLE: not a real Shopify payload',
+    'currency', 'PKR',
+    'financial_status', 'paid',
+    'fulfillment_status', NULL,
+    'tags', '',
+    'current_total_price', '4500.00',
+    'current_total_discounts', '200.00',
+    'payment_gateway_names', jsonb_build_array('manual'),
+    'line_items', jsonb_build_array(
+      jsonb_build_object(
+        'id', 90011001,
+        'variant_id', 90010001,
+        'title', 'EXAMPLE single-colour suit',
+        'quantity', 1,
+        'sku', 'SEL-9001A',
+        'price', '4700.00',
+        'total_discount', '200.00'
+      )
+    )
+  ),
+  timestamptz '2026-11-02 12:05:00+05',
+  o.id
+FROM orders AS o
+WHERE o.order_no = '#9001'
+ON CONFLICT (webhook_id) DO NOTHING;

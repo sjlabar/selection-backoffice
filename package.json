@@ -24,7 +24,8 @@
     "import:returns": "tsx scripts/import-returns.ts",
     "import:opening-stock": "tsx scripts/import-opening-stock.ts",
     "import:courier-statement": "tsx scripts/import-courier-statement.ts",
-    "import:parties": "tsx scripts/import-parties.ts"
+    "import:parties": "tsx scripts/import-parties.ts",
+    "shopify:sync": "tsx scripts/shopify-sync.ts"
   },
   "dependencies": {
     "@node-rs/argon2": "^2.2.2",
