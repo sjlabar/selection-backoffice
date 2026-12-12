@@ -14,11 +14,13 @@ export type CourierOption = {
 export type AccountOption = {
   id: string;
   courier_id: string;
+  courier_code: string;
   courier_name: string;
   account_no: string;
   account_name: string | null;
   account_type: string;
   pickup_city: string | null;
+  booking_api_enabled: boolean;
 };
 
 export type BookableOrder = {
@@ -39,7 +41,9 @@ export type BookedParcel = {
   delivery_method: string;
   hand_delivered_note: string | null;
   courier: string | null;
+  courier_code: string | null;
   courier_id: string | null;
+  booking_source: string;
   booked_at: Date;
   waiting_seconds: number;
   order_nos: string[];
@@ -60,6 +64,7 @@ export type LoadsheetSummary = {
   account_no: string | null;
   account_name: string | null;
   courier_challan_no: string | null;
+  courier_slip_url: string | null;
   handed_over_to: string | null;
   pickup_at: Date | null;
   created_at: Date;
@@ -176,11 +181,13 @@ export async function getDispatchBoard(): Promise<DispatchBoard> {
       SELECT
         a.id::text,
         a.courier_id::text,
+        c.code AS courier_code,
         c.name AS courier_name,
         a.account_no,
         a.account_name,
         a.account_type::text AS account_type,
-        a.pickup_city
+        a.pickup_city,
+        a.booking_api_enabled
       FROM courier_accounts AS a
       JOIN couriers AS c ON c.id = a.courier_id
       WHERE a.is_active AND c.is_active
@@ -214,7 +221,9 @@ export async function getDispatchBoard(): Promise<DispatchBoard> {
         s.delivery_method::text AS delivery_method,
         s.hand_delivered_note,
         c.name AS courier,
+        c.code AS courier_code,
         s.courier_id::text AS courier_id,
+        s.booking_source::text AS booking_source,
         s.booked_at,
         floor(extract(epoch FROM (now() - s.booked_at)))::int AS waiting_seconds,
         coalesce(array_agg(o.order_no ORDER BY o.order_no) FILTER (WHERE o.id IS NOT NULL), '{}') AS order_nos,
@@ -230,7 +239,7 @@ export async function getDispatchBoard(): Promise<DispatchBoard> {
       LEFT JOIN orders AS o ON o.id = so.order_id AND o.deleted_at IS NULL
       WHERE s.status = 'booked'
         AND s.loadsheet_id IS NULL
-      GROUP BY s.id, c.name
+      GROUP BY s.id, c.name, c.code
       ORDER BY s.booked_at, s.id
     `),
     query<LoadsheetSummary>(`
@@ -243,6 +252,7 @@ export async function getDispatchBoard(): Promise<DispatchBoard> {
         a.account_no,
         a.account_name,
         l.courier_challan_no,
+        l.courier_slip_url,
         l.handed_over_to,
         l.pickup_at,
         l.created_at
@@ -336,6 +346,7 @@ export async function getLoadsheet(id: string): Promise<{
       a.account_no,
       a.account_name,
       l.courier_challan_no,
+      l.courier_slip_url,
       l.handed_over_to,
       l.pickup_at,
       l.created_at
@@ -372,6 +383,61 @@ export async function getLoadsheet(id: string): Promise<{
     [id],
   );
   return { sheet, parcels };
+}
+
+export type ShipmentLabel = {
+  shipment_id: string;
+  cn: string;
+  booking_source: string;
+  label_url: string | null;
+  courier_name: string;
+  account_no: string | null;
+  pieces: number;
+  weight_grams: number | null;
+  cod_amount: string;
+  destination_city: string | null;
+  booked_at: Date;
+  status: string;
+  order_nos: string[];
+  consignee: string | null;
+  phone: string | null;
+  address: string | null;
+};
+
+export async function getShipmentLabel(id: string): Promise<ShipmentLabel | null> {
+  const rows = await query<ShipmentLabel>(
+    `
+    SELECT
+      s.id::text AS shipment_id,
+      s.cn,
+      s.booking_source::text AS booking_source,
+      s.label_url,
+      c.name AS courier_name,
+      a.account_no,
+      s.pieces,
+      s.weight_grams,
+      s.cod_amount::text AS cod_amount,
+      s.destination_city,
+      s.booked_at,
+      s.status::text AS status,
+      coalesce(array_agg(o.order_no ORDER BY o.order_no) FILTER (WHERE o.id IS NOT NULL), '{}') AS order_nos,
+      min(COALESCE(NULLIF(btrim(o.ship_name), ''), cust.name)) AS consignee,
+      min(COALESCE(NULLIF(btrim(o.ship_phone), ''), cust.phone_norm)) AS phone,
+      min(COALESCE(NULLIF(btrim(o.ship_address), ''), cust.address)) AS address
+    FROM shipments AS s
+    JOIN couriers AS c ON c.id = s.courier_id
+    LEFT JOIN courier_accounts AS a ON a.id = s.courier_account_id
+    LEFT JOIN shipment_orders AS so ON so.shipment_id = s.id
+    LEFT JOIN orders AS o ON o.id = so.order_id
+    LEFT JOIN customers AS cust ON cust.id = o.customer_id
+    WHERE s.id = $1::bigint
+      AND s.delivery_method = 'courier'
+      AND s.cn IS NOT NULL
+    GROUP BY s.id, c.name, a.account_no
+    `,
+    [id],
+  );
+  return rows[0] ?? null;
 }
 
 export async function bookParcel(input: {

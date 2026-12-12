@@ -1,10 +1,12 @@
-import { mapUnknownStatus, setAccountTracking } from "@/app/dispatch/tracking/actions";
+import { mapUnknownStatus, setAccountBooking, setAccountTracking } from "@/app/dispatch/tracking/actions";
 import { CsrfField } from "@/components/csrf-field";
 import { SHIPMENT_STATUSES, statusChoiceLabel } from "@/lib/courier-sync";
 import {
+  listRecentApiCalls,
   listTrackingAccounts,
   listTrackingRuns,
   listUnknownCourierStatuses,
+  type ApiCallRow,
   type TrackingAccountRow,
   type TrackingRunRow,
   type UnknownStatusRow,
@@ -44,12 +46,14 @@ export default async function CourierTrackingPage({
   let accounts: TrackingAccountRow[] = [];
   let unknown: UnknownStatusRow[] = [];
   let runs: TrackingRunRow[] = [];
+  let calls: ApiCallRow[] = [];
   let error: string | null = null;
   try {
-    [accounts, unknown, runs] = await Promise.all([
+    [accounts, unknown, runs, calls] = await Promise.all([
       listTrackingAccounts(),
       listUnknownCourierStatuses(),
       listTrackingRuns(),
+      listRecentApiCalls(),
     ]);
   } catch (err) {
     error = safeDbError(err);
@@ -57,7 +61,8 @@ export default async function CourierTrackingPage({
 
   const exampleCount =
     unknown.filter((row) => isExampleText(row.notes)).length +
-    runs.filter((run) => isExampleText(run.notes) || isExampleText(run.error_summary)).length;
+    runs.filter((run) => isExampleText(run.notes) || isExampleText(run.error_summary)).length +
+    calls.filter((call) => isExampleText(call.request_summary) || isExampleText(call.response_summary)).length;
   const accountsOn = accounts.filter((account) => account.api_enabled).length;
 
   return (
@@ -67,8 +72,9 @@ export default async function CourierTrackingPage({
           <p className="eyebrow">Dispatch</p>
           <h1>Courier tracking</h1>
           <p className="lede">
-            Read-only. <code>pnpm couriers:sync-tracking</code> asks each turned-on account for open CNs
-            and stores the scans. It does not book or cancel. Payment status is not set from tracking.
+            <code>pnpm couriers:sync-tracking</code> asks each account with tracking on for open CNs
+            and stores the scans. Booking is a separate switch and stays off until it is turned on.
+            Payment status is not set from tracking.
             An unknown wording waits here until it is mapped.
           </p>
         </div>
@@ -105,7 +111,8 @@ export default async function CourierTrackingPage({
             <thead>
               <tr>
                 <th>Account</th>
-                <th>API</th>
+                <th>Tracking</th>
+                <th>Booking</th>
                 <th>Last sync</th>
                 <th>Result</th>
                 <th></th>
@@ -124,6 +131,28 @@ export default async function CourierTrackingPage({
                     </span>
                     {account.api_credential_ref ? (
                       <div className="muted">{account.api_credential_ref}</div>
+                    ) : null}
+                  </td>
+                  <td>
+                    <span className={account.booking_api_enabled ? "badge ok" : "badge"}>
+                      {account.booking_api_enabled ? "On" : "Off"}
+                    </span>
+                    {canEdit ? (
+                      <form action={setAccountBooking} className="inline-form">
+                        <CsrfField />
+                        <input type="hidden" name="account_id" value={account.id} />
+                        <input type="hidden" name="enabled" value={account.booking_api_enabled ? "false" : "true"} />
+                        {account.booking_api_enabled ? null : (
+                          <input
+                            name="credential_ref"
+                            defaultValue={account.api_credential_ref ?? ""}
+                            placeholder="ENV prefix"
+                            aria-label={`Booking prefix for ${account.courier_name} ${account.account_no}`}
+                            autoComplete="off"
+                          />
+                        )}
+                        <button type="submit">{account.booking_api_enabled ? "Turn booking off" : "Turn booking on"}</button>
+                      </form>
                     ) : null}
                   </td>
                   <td>
@@ -170,6 +199,52 @@ export default async function CourierTrackingPage({
             </tbody>
           </table>
         </div>
+      </section>
+
+      <section className="panel" id="booking">
+        <h2>Booking calls</h2>
+        <p className="muted">
+          Book, cancel, and loadsheet calls are listed here. The summary has no password. A failed call
+          leaves the order unbooked.
+        </p>
+        {calls.length === 0 ? (
+          <p className="muted">No booking call has been logged.</p>
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>When</th>
+                  <th>Account</th>
+                  <th>Call</th>
+                  <th>Result</th>
+                </tr>
+              </thead>
+              <tbody>
+                {calls.map((call) => (
+                  <tr key={call.id}>
+                    <td>
+                      {formatPktDateTime(call.called_at)}
+                      <div className="muted">{call.called_by}</div>
+                    </td>
+                    <td>
+                      {call.courier_name} {call.account_no}
+                    </td>
+                    <td>
+                      {call.action}
+                      {call.http_status ? ` · HTTP ${call.http_status}` : ""}
+                      <div className="muted">{call.request_summary}</div>
+                    </td>
+                    <td>
+                      <span className={call.ok ? "badge ok" : "badge warn"}>{call.ok ? "Saved" : "Failed"}</span>
+                      <div className="muted">{call.response_summary}</div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
 
       <section className="panel" id="unknown">

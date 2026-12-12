@@ -53,6 +53,14 @@ export default async function LoadsheetPage({ params }: { params: Promise<{ id: 
               </dd>
               <dt>Challan</dt>
               <dd>{sheet.courier_challan_no ?? "—"}</dd>
+              {sheet.courier_slip_url ? (
+                <>
+                  <dt className="no-print">Courier slip</dt>
+                  <dd className="no-print">
+                    <a href={sheet.courier_slip_url}>Open the courier loadsheet</a>
+                  </dd>
+                </>
+              ) : null}
               <dt>Status</dt>
               <dd>{sheet.status === "handed_over" ? "Handed over" : "Open"}</dd>
               <dt>Handed over to</dt>
@@ -82,7 +90,14 @@ export default async function LoadsheetPage({ params }: { params: Promise<{ id: 
                 ) : (
                   parcels.map((parcel) => (
                     <tr key={parcel.shipment_id}>
-                      <td>{parcel.cn_pending ? "CN pending" : (parcel.cn ?? "—")}</td>
+                      <td>
+                  {parcel.cn_pending ? "CN pending" : (parcel.cn ?? "—")}
+                  {parcel.cn ? (
+                    <div className="no-print">
+                      <Link href={`/dispatch/shipments/${parcel.shipment_id}/label`}>Label</Link>
+                    </div>
+                  ) : null}
+                </td>
                       <td>{parcel.order_nos.join(", ")}</td>
                       <td>{parcel.consignee ?? "—"}</td>
                       <td>{parcel.destination_city ?? "—"}</td>

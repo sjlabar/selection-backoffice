@@ -1,6 +1,6 @@
 # Selection.pk back office
 
-Internal app for Selection.pk, a fabric and suits shop. Money is PKR. Dates are shown in Asia/Karachi. This repository is Phase 1 plus courier payments: the app shell, users and roles, products and SKUs, orders, dispatch, stock movements, the warehouse returns scan, history importers, opening stock, the cutover reconcile screen, and COD settlement statements. CN entry on the dispatch screen is manual. The Shopify stock push stays off until opening-stock review rows are resolved. The importer reads a local CSV or XLSX file. It does not talk to Shopify, courier portals, or Google Sheets. Order webhooks, `pnpm shopify:sync`, and `pnpm shopify:sync-products` only send GraphQL queries. `pnpm shopify:push-stock` is a dry run until `--apply`, which sets Shopify available for linked SKUs.
+Internal app for Selection.pk, a fabric and suits shop. Money is PKR. Dates are shown in Asia/Karachi. This repository is Phase 1 plus courier payments and courier API booking: the app shell, users and roles, products and SKUs, orders, dispatch, stock movements, the warehouse returns scan, history importers, opening stock, the cutover reconcile screen, and COD settlement statements. CN entry on the dispatch screen stays manual until an account's booking API is turned on. The Shopify stock push stays off until opening-stock review rows are resolved. The importer reads a local CSV or XLSX file. It does not talk to Shopify, courier portals, or Google Sheets. Booking calls a courier only when that account's switch is on, and the tests mock that HTTP. Order webhooks, `pnpm shopify:sync`, and `pnpm shopify:sync-products` only send GraphQL queries. `pnpm shopify:push-stock` is a dry run until `--apply`, which sets Shopify available for linked SKUs.
 
 Hosting later is a normal Node server (`next start`) plus Postgres 17. The database uses only core Postgres, so it can move between hosts with a dump and restore.
 
@@ -155,7 +155,7 @@ The example seed stores one webhook (`example-webhook-9001`), one order poll and
 
 Couriers are M&P, Leopards, TCS, PostEx, Trax, and Sonic. All six are active. There is no Other. Leopards has the COD account `203628`, the Multan account `MX01`, and the non-COD account `7001`. Trax account `002272` is seeded. M&P account `18A675` is seeded. `7001` and `002272` are the account numbers the owner gave on 10 Dec 2026. They are setup rows, so `pnpm db:purge-example` leaves them in place. Charge rules are not in this step. Tracking is read-only and off until an account is turned on.
 
-A CN is typed by hand. Booking leaves the order Confirmed. The order becomes Dispatched only when `hand_over_loadsheet` or `hand_over_hand_delivery` runs, in the same transaction as the `order_status_history` row (`change_source = courier`). Prepaid orders may be handed over with the CN still blank (`cn_pending`). COD orders need a CN before that handover. Hand delivery has no courier and no CN, and the note is required. A CN is unique per courier. The pattern on `couriers.cn_pattern` is a warning on the screen, not a database block.
+A CN is typed by hand while booking API is off. Booking leaves the order Confirmed. The order becomes Dispatched only when `hand_over_loadsheet` or `hand_over_hand_delivery` runs, in the same transaction as the `order_status_history` row (`change_source = courier`). Prepaid orders may be handed over with the CN still blank (`cn_pending`). COD orders need a CN before that handover. Hand delivery has no courier and no CN, and the note is required. A CN is unique per courier. The pattern on `couriers.cn_pattern` is a warning on the screen, not a database block.
 
 A courier Returned is `mark_courier_returned`: it sets `orders.courier_returned_at` and `shipments.status = returned`, and does not change the order status. That flag does not put stock back. Stock comes back only when the warehouse saves a return receipt.
 
@@ -197,6 +197,50 @@ Optional URL overrides. Leave them unset to use the default. Several defaults ar
 - `MNP_TRACK_URL` — default `https://mnpcourier.com/mycodapi/api/Tracking/ConsignmentTracking`. TODO-verify: the path against M&P's swagger. Public wrappers POST `{ username, password, consignment }` and read `shipment.trackingHistory`. One CN per call.
 
 The example seed stores one tracking event and one unknown wording, `Hub scan pending review`, on `M-9001`, plus a sync run whose note starts with `EXAMPLE:`. No courier was called. Remove them with `pnpm db:purge-example`. Tests use fake payloads and a mocked `fetch`. They do not call a courier.
+
+## Courier booking
+
+Booking is separate from tracking. `courier_accounts.booking_api_enabled` defaults to false. Turning tracking on does not turn booking on. An Owner or Manager turns booking on from `/dispatch/tracking` (`edit_courier_tracking`). The same credential prefix is used. The secret stays in the environment.
+
+When the switch is off, dispatch keeps the CN box. When it is on, **Book via API** asks for a confirmation that shows each order's COD (sale minus advance) and the amount that will be sent. One parcel sends the sum. One CN each sends that order's COD. The amount is read from the order again at confirm time. If it changed, nothing is booked. A failed call shows the courier's error and leaves the order unbooked. A saved booking uses `booking_source = api`, stores the CN, and leaves the order Confirmed. Spec D2 still applies: the order becomes Dispatched only at pickup or loadsheet handover.
+
+The same CN cannot be stored twice for one courier (spec 4.2). An order cannot have two active shipments (spec 4.3). If the courier returns a CN we cannot save, the error includes that CN and the order stays unbooked.
+
+**Cancel API booking** is shown when that courier's adapter can cancel, and only for a parcel that is still booked. The local row is cancelled only after the courier accepts it. The order stays Confirmed. TCS cancel is not called until `TCS_CANCEL_URL` is set.
+
+**Generate courier loadsheet** is shown for Leopards, PostEx, and M&P (M&P also needs `MNP_LOCATION_ID`). Trax and TCS keep the manual loadsheet unless `TRAX_LOADSHEET_URL` or `TCS_LOADSHEET_URL` is set. The manual "Add to loadsheet" button stays either way. Generating a loadsheet does not hand it over and does not dispatch the orders.
+
+The label page is `/dispatch/shipments/<id>/label`. If the courier returned an HTTPS URL with no secret in it, the page links to it. Otherwise, or when the response is a PDF, the page prints a slip from our CN, consignee, address, pieces, weight, and COD. PDF bytes are not stored.
+
+Every book, cancel, and loadsheet HTTP call is a row in `courier_api_calls`: request summary without secrets, response, user, and time. The list is on `/dispatch/tracking`.
+
+Sonic has no adapter. A booking attempt says so and does not send HTTP.
+
+Optional booking settings. Leave them unset to use the default, except the Trax ids and the TCS shipper fields, which have no default. Check the TODO-verify notes before turning an account on.
+
+- `LEOPARDS_BOOK_URL` — default `https://merchantapi.leopardscourier.com/api/bookPacket/format/json/`. TODO-verify: host, `destination_city` as a city id from `getAllCities`, and `slip_link`.
+- `LEOPARDS_CITIES_URL` — default `https://merchantapi.leopardscourier.com/api/getAllCities/format/json/`. TODO-verify: `city_list` id and name.
+- `LEOPARDS_ORIGIN_CITY` — default `self`. TODO-verify.
+- `LEOPARDS_SHIPMENT_TYPE` — omitted unless set. TODO-verify the value (`overnight` or another code).
+- `LEOPARDS_CANCEL_URL` — default `https://merchantapi.leopardscourier.com/api/cancelBookedPackets/format/json/`.
+- `LEOPARDS_LOADSHEET_URL` — default `https://merchantapi.leopardscourier.com/api/generateLoadSheet/format/json/`. TODO-verify: `load_sheet_id` and `slip_link`.
+- `POSTEX_BOOK_URL` — default `https://api.postex.pk/services/integration/api/order/v3/create-order`. Header `token`. TODO-verify against the v4.1.9 guide. `invoiceDivision` defaults to 1 (`POSTEX_INVOICE_DIVISION`). `POSTEX_PICKUP_ADDRESS_CODE` is sent only when set.
+- `POSTEX_CANCEL_URL` — default `https://api.postex.pk/services/integration/api/order/v1/cancel-order`. TODO-verify: PUT versus POST (`POSTEX_CANCEL_METHOD`, default PUT).
+- `POSTEX_LABEL_URL` — default `https://api.postex.pk/services/integration/api/order/v1/get-invoice`. TODO-verify: a JSON URL versus a PDF. A PDF is not stored.
+- `POSTEX_LOADSHEET_URL` — default `https://api.postex.pk/services/integration/api/order/v2/generate-load-sheet`. TODO-verify the path and `loadSheetId`.
+- `TRAX_BOOK_URL` — default `https://sonic.pk/api/shipment/book`. TODO-verify: status `0` means success, and the city list at `TRAX_CITIES_URL` (default `https://sonic.pk/api/cities`). These have no default and must be set or the call is not sent: `TRAX_PICKUP_ADDRESS_ID`, `TRAX_PRODUCT_TYPE_ID`, `TRAX_SERVICE_TYPE_ID`, `TRAX_SHIPPING_MODE_ID`, `TRAX_CHARGES_MODE_ID`, `TRAX_PAYMENT_MODE_COD`, `TRAX_PAYMENT_MODE_PREPAID`. `TRAX_INFORMATION_DISPLAY` defaults to `0`. TODO-verify each id.
+- `TRAX_CANCEL_URL` — default `https://sonic.pk/api/shipment/cancel`. TODO-verify.
+- `TRAX_LABEL_URL` — unset. A label is requested only when this is set. TODO-verify.
+- `TRAX_LOADSHEET_URL` — unset. Manual loadsheet until this is set. TODO-verify the path. The body sent is `{ "tracking_numbers": [...] }`.
+- `TCS_BOOK_URL` — default `https://ociconnect.tcscourier.com/ecom/api/booking/create`. TODO-verify the COD guide body, `servicecode` default `O` (`TCS_SERVICE_CODE`), and `parametertype` default `COD` / `PREPAID`. These have no default and must be set: `TCS_ACCOUNT`, `TCS_COST_CENTER_CODE`, `TCS_SHIPPER_NAME`, `TCS_SHIPPER_ADDRESS`, `TCS_SHIPPER_CITY`, `TCS_SHIPPER_MOBILE`. The database account number is not sent as the TCS account.
+- `TCS_CANCEL_URL` — unset. Cancel is not called until this is set. TODO-verify.
+- `TCS_LOADSHEET_URL` — unset. Manual loadsheet until this is set. TODO-verify.
+- `TCS_LABEL_URL` — unset. A label is requested only when this is set. TODO-verify.
+- `MNP_BOOK_URL` — default `https://mnpcourier.com/mycodapi/api/Booking/InsertBookingData`. TODO-verify against the swagger. Weight is kilograms unless `MNP_WEIGHT_UNIT=g`. `MNP_SERVICE` defaults to `Overnight`. TODO-verify both.
+- `MNP_CANCEL_URL` — default `https://mnpcourier.com/mycodapi/api/Booking/VoidConsignment`. TODO-verify `consignmentNumberList`.
+- `MNP_LOADSHEET_URL` — default `https://mnpcourier.com/mycodapi/api/Booking/GenerateLoadSheet`. TODO-verify. `MNP_LOCATION_ID` must be set or the call is not sent.
+
+The example seed stores one booking log whose text starts with `EXAMPLE:` and did not call a courier. `pnpm db:purge-example` removes it. Tests use fake payloads and a mocked `fetch`. They do not call a courier.
 
 ## Stock
 

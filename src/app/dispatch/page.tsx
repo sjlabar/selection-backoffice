@@ -2,11 +2,17 @@ import Link from "next/link";
 import {
   bookShipment,
   buildLoadsheet,
+  cancelApiParcel,
+  confirmApiBooking,
   confirmHandDelivery,
   confirmHandover,
+  generateCourierLoadsheet,
+  reviewApiBooking,
   savePendingCn,
 } from "@/app/dispatch/actions";
-import { safeDbError } from "@/lib/db";
+import { loadApiBookingPreview, type ApiBookMode, type ApiBookingPreview } from "@/lib/courier-booking";
+import { cancelSupported, loadsheetSupported } from "@/lib/couriers/index";
+import { safeDbError, withTransaction } from "@/lib/db";
 import { getDispatchBoard, type DispatchBoard } from "@/lib/dispatch";
 import { formatWaiting, shipmentStatusLabel } from "@/lib/dispatch-format";
 import { formatPktDateTime, formatPkr, isExampleText } from "@/lib/format";
@@ -41,6 +47,27 @@ export default async function DispatchPage({
     loadError = safeDbError(err);
   }
 
+  const apiConfirm = one(params.api) === "confirm";
+  const apiOrders = one(params.orders)
+    .split(",")
+    .map((id) => id.trim())
+    .filter((id) => id.length > 0);
+  const apiAccount = one(params.account);
+  const apiMode: ApiBookMode = one(params.mode) === "each" ? "each" : "one";
+  let apiPreview: ApiBookingPreview | null = null;
+  let apiPreviewError: string | null = null;
+  if (apiConfirm && apiOrders.length > 0 && apiAccount) {
+    try {
+      const preview = await withTransaction((client) =>
+        loadApiBookingPreview(client, apiOrders, apiAccount, apiMode),
+      );
+      if (preview.ok) apiPreview = preview.preview;
+      else apiPreviewError = preview.error;
+    } catch (err) {
+      apiPreviewError = safeDbError(err);
+    }
+  }
+
   const exampleCount =
     (board?.bookable.filter((row) => isExampleText(row.notes)).length ?? 0) +
     (board?.booked.filter((row) => row.example).length ?? 0) +
@@ -53,8 +80,9 @@ export default async function DispatchPage({
           <p className="eyebrow">Dispatch</p>
           <h1>Book, loadsheet, handover</h1>
           <p className="lede">
-            Enter the CN by hand. Booking does not dispatch the order. The order becomes Dispatched
-            when the loadsheet is handed to the courier, or when a hand delivery is handed over.
+            Type the CN, unless that account&apos;s booking API is on. Booking does not dispatch the
+            order. The order becomes Dispatched when the loadsheet is handed to the courier, or
+            when a hand delivery is handed over.
             That handover posts a sale dispatch and blocks stock below zero unless a manager
             overrides it with a reason. Prepaid orders may go with CN baad mein. COD needs a CN first.
           </p>
@@ -70,6 +98,16 @@ export default async function DispatchPage({
           <strong>Example data.</strong> Some of these orders were inserted by <code>pnpm db:seed</code>.
           Remove them with <code>pnpm db:purge-example</code> before a real import.
         </p>
+      ) : null}
+
+      {apiConfirm ? (
+        <ApiConfirm
+          error={apiPreviewError}
+          preview={apiPreview}
+          mode={apiMode}
+          pieces={one(params.pieces) || "1"}
+          weight={one(params.weight) || "500"}
+        />
       ) : null}
 
       {warn === "cn_pattern" ? (
@@ -181,6 +219,7 @@ export default async function DispatchPage({
                     {account.courier_name} {account.account_no}
                     {account.account_name ? ` · ${account.account_name}` : ""}
                     {account.pickup_city ? ` · ${account.pickup_city}` : ""}
+                    {account.booking_api_enabled ? " · API booking" : ""}
                   </option>
                 ))}
               </select>
@@ -207,8 +246,38 @@ export default async function DispatchPage({
                 defaultValue={one(params.hand_note)}
               />
             </label>
+            {(board?.accounts.some((account) => account.booking_api_enabled) ?? false) ? (
+              <>
+                <fieldset>
+                  <legend>Book via API</legend>
+                  <label className="choice">
+                    <input type="radio" name="api_mode" value="one" defaultChecked />
+                    One parcel for the selected orders
+                  </label>
+                  <label className="choice">
+                    <input type="radio" name="api_mode" value="each" />
+                    One CN each
+                  </label>
+                </fieldset>
+                <label>
+                  Pieces
+                  <input name="pieces" inputMode="numeric" defaultValue="1" />
+                </label>
+                <label>
+                  Weight (grams)
+                  <input name="weight_grams" inputMode="numeric" defaultValue="500" />
+                </label>
+              </>
+            ) : (
+              <p className="muted">API booking is off. Type the CN. An owner or manager turns it on per account.</p>
+            )}
             <div className="form-actions">
               <button type="submit">Save booking</button>
+              {(board?.accounts.some((account) => account.booking_api_enabled) ?? false) ? (
+                <button type="submit" formAction={reviewApiBooking}>
+                  Book via API
+                </button>
+              ) : null}
             </div>
           </form>
         )}
@@ -223,6 +292,7 @@ export default async function DispatchPage({
         {board && board.booked.length === 0 ? (
           <p className="muted">Nothing is booked and waiting.</p>
         ) : (
+          <>
           <form action={buildLoadsheet}>
             <CsrfField />
             <div className="table-wrap">
@@ -261,7 +331,22 @@ export default async function DispatchPage({
                         ) : parcel.cn_pending ? (
                           `${parcel.courier ?? "Courier"} · CN pending`
                         ) : (
-                          `${parcel.courier ?? "Courier"} ${parcel.cn ?? ""}`
+                          <>
+                            {parcel.courier ?? "Courier"} {parcel.cn ?? ""}
+                            {parcel.booking_source === "api" ? <div className="muted">API booking</div> : null}
+                            {parcel.cn ? (
+                              <div>
+                                <Link href={`/dispatch/shipments/${parcel.shipment_id}/label`}>Label</Link>
+                              </div>
+                            ) : null}
+                            {parcel.booking_source === "api" &&
+                            parcel.courier_code &&
+                            cancelSupported(parcel.courier_code, process.env) ? (
+                              <button type="submit" form={`cancel-${parcel.shipment_id}`}>
+                                Cancel API booking
+                              </button>
+                            ) : null}
+                          </>
                         )}
                       </td>
                       <td>
@@ -315,9 +400,30 @@ export default async function DispatchPage({
               </label>
               <div className="form-actions">
                 <button type="submit">Add to loadsheet</button>
+                {(board?.accounts.some(
+                  (account) => account.booking_api_enabled && loadsheetSupported(account.courier_code, process.env),
+                ) ?? false) ? (
+                  <button type="submit" formAction={generateCourierLoadsheet}>
+                    Generate courier loadsheet
+                  </button>
+                ) : null}
               </div>
             </div>
           </form>
+          {(board?.booked ?? [])
+            .filter(
+              (parcel) =>
+                parcel.booking_source === "api" &&
+                parcel.courier_code &&
+                cancelSupported(parcel.courier_code, process.env),
+            )
+            .map((parcel) => (
+              <form key={parcel.shipment_id} id={`cancel-${parcel.shipment_id}`} action={cancelApiParcel}>
+                <CsrfField />
+                <input type="hidden" name="shipment_id" value={parcel.shipment_id} />
+              </form>
+            ))}
+          </>
         )}
       </section>
 
@@ -367,7 +473,15 @@ export default async function DispatchPage({
                     {sheet.loadsheet_no} · {sheet.courier_name}
                     {sheet.account_no ? ` ${sheet.account_no}` : ""}
                   </h2>
-                  <Link href={`/dispatch/loadsheets/${sheet.id}`}>Print</Link>
+                  <span>
+                    <Link href={`/dispatch/loadsheets/${sheet.id}`}>Print</Link>
+                    {sheet.courier_slip_url ? (
+                      <>
+                        {" · "}
+                        <a href={sheet.courier_slip_url}>Courier slip</a>
+                      </>
+                    ) : null}
+                  </span>
                 </div>
                 <ParcelTable parcels={board?.parcelsBySheet.get(sheet.id) ?? []} />
                 <form className="form-grid" action={confirmHandover}>
@@ -433,6 +547,12 @@ export default async function DispatchPage({
                     <td>{sheet.pickup_at ? formatPktDateTime(sheet.pickup_at) : "—"}</td>
                     <td>
                       <Link href={`/dispatch/loadsheets/${sheet.id}`}>Print</Link>
+                      {sheet.courier_slip_url ? (
+                        <>
+                          {" · "}
+                          <a href={sheet.courier_slip_url}>Courier slip</a>
+                        </>
+                      ) : null}
                     </td>
                   </tr>
                 ))}
@@ -497,6 +617,98 @@ export default async function DispatchPage({
         Courier parcels use a loadsheet. A returned-by-courier flag does not put stock back.
       </p>
     </div>
+  );
+}
+
+function ApiConfirm({
+  preview,
+  error,
+  mode,
+  pieces,
+  weight,
+}: {
+  preview: ApiBookingPreview | null;
+  error: string | null;
+  mode: ApiBookMode;
+  pieces: string;
+  weight: string;
+}) {
+  return (
+    <section className="panel" id="api-book">
+      <h2>Confirm API booking</h2>
+      {error ? <p className="error">{error}</p> : null}
+      {preview ? (
+        <form action={confirmApiBooking}>
+          <CsrfField />
+          <input type="hidden" name="courier_account_id" value={preview.accountId} />
+          <input type="hidden" name="api_mode" value={mode} />
+          <input type="hidden" name="pieces" value={pieces} />
+          <input type="hidden" name="weight_grams" value={weight} />
+          <p>
+            {preview.courierName} {preview.accountNo}. {pieces} {pieces === "1" ? "piece" : "pieces"}, {weight} g.
+            {mode === "each"
+              ? " Each order is its own parcel. The COD sent is that order's COD (sale minus advance)."
+              : " One parcel. The COD sent is the sum of these orders (sale minus advance)."}
+          </p>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Order</th>
+                  <th>Consignee</th>
+                  <th>Sale</th>
+                  <th>Advance</th>
+                  <th>COD</th>
+                </tr>
+              </thead>
+              <tbody>
+                {preview.orders.map((order) => (
+                  <tr key={order.id}>
+                    <td>
+                      <code>{order.orderNo}</code>
+                      <input type="hidden" name="order_id" value={order.id} />
+                      <input type="hidden" name={`cod_${order.id}`} value={order.codAmount} />
+                    </td>
+                    <td>
+                      {order.name}
+                      <div className="muted">
+                        {order.phone} · {order.city}
+                      </div>
+                    </td>
+                    <td>{formatPkr(order.saleAmount)}</td>
+                    <td>{formatPkr(order.advanceReceived)}</td>
+                    <td>{formatPkr(order.codAmount)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p>
+            <strong>
+              {mode === "each"
+                ? "COD to send: the amount on each row."
+                : `COD to send: ${formatPkr(preview.totalCod)}`}
+            </strong>
+            {mode === "each" ? (
+              <span className="muted"> Each row is booked on its own. A failed row stays unbooked.</span>
+            ) : null}
+          </p>
+          {mode === "each" ? (
+            <p className="muted">
+              Total of those CODs: {formatPkr(preview.totalCod)}. That total is not sent as one amount.
+            </p>
+          ) : null}
+          <div className="form-actions">
+            <button type="submit">Confirm booking. Orders stay Confirmed</button>
+            <Link href="/dispatch#book">Back</Link>
+          </div>
+        </form>
+      ) : (
+        <p>
+          <Link href="/dispatch#book">Back to booking</Link>
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -566,7 +778,14 @@ function ParcelTable({
           ) : (
             parcels.map((parcel) => (
               <tr key={parcel.shipment_id}>
-                <td>{parcel.cn_pending ? "CN pending" : (parcel.cn ?? "—")}</td>
+                <td>
+                  {parcel.cn_pending ? "CN pending" : (parcel.cn ?? "—")}
+                  {parcel.cn ? (
+                    <div>
+                      <Link href={`/dispatch/shipments/${parcel.shipment_id}/label`}>Label</Link>
+                    </div>
+                  ) : null}
+                </td>
                 <td>{parcel.order_nos.join(", ")}</td>
                 <td>{parcel.consignee ?? "—"}</td>
                 <td>{parcel.destination_city ?? "—"}</td>
