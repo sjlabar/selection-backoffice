@@ -32,6 +32,7 @@ const ROUTE_RULES: readonly RouteRule[] = [
   { prefix: "/reports", permission: "view_cost_and_profit" },
   { prefix: "/import/reconcile", permission: "view_cutover" },
   { prefix: "/import", permission: "view_import" },
+  { prefix: "/shopify", permission: "view_shopify_sync" },
   { prefix: "/", permission: "view_home", exact: true },
 ];
 

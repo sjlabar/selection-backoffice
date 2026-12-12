@@ -20,6 +20,7 @@ describe("navigation", () => {
         "/production",
         "/reports/pnl",
         "/import",
+        "/shopify",
         "/users",
       ],
     );
@@ -40,6 +41,7 @@ describe("navigation", () => {
       "/production",
       "/reports/pnl",
       "/import",
+      "/shopify",
       "/users",
     ]);
   });
@@ -78,6 +80,7 @@ describe("navigation", () => {
       "Open review items",
       "Cutover reconcile",
       "Last import run",
+      "Shopify order sync",
     ]);
   });
 });
