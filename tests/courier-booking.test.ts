@@ -472,19 +472,18 @@ describe("courier API booking rules", { skip: databaseUrl ? false : "DATABASE_UR
         order_no, channel, customer_id, ship_name, ship_phone, ship_city, ship_address,
         order_date, status, payment_mode, sale_amount, advance_received, notes
       ) VALUES (
-        $1, 'manual', $2::bigint, 'Example Buyer', $7, 'Lahore', 'House 12, Example Street',
-        DATE '2026-12-12', 'confirmed', $4, $5, $6, 'EXAMPLE: booking test'
+        $1, 'manual', $2::bigint, 'Example Buyer', $3, 'Lahore', 'House 12, Example Street',
+        DATE '2026-12-12', 'confirmed', $4::payment_mode, $5::numeric, $6::numeric, 'EXAMPLE: booking test'
       )
       RETURNING id::text AS id, cod_amount::text AS cod
       `,
       [
         orderNo,
         customer.rows[0]?.id,
-        phone,
+        amounts.shipPhone ?? phone,
         amounts.mode ?? "cod",
         amounts.sale ?? "2000.00",
         amounts.advance ?? "500.00",
-        amounts.shipPhone ?? phone,
       ],
     );
     const id = order.rows[0]?.id;
