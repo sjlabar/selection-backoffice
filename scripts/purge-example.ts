@@ -390,6 +390,14 @@ async function main(): Promise<void> {
         DELETE FROM shopify_sync_runs
         WHERE coalesce(error_summary, '') LIKE 'EXAMPLE:%'
       `);
+      const shopifyProductRuns = await client.query(`
+        DELETE FROM shopify_product_sync_runs
+        WHERE coalesce(error_summary, '') LIKE 'EXAMPLE:%'
+      `);
+      const shopifyCancels = await client.query(`
+        DELETE FROM shopify_cancel_reviews
+        WHERE order_id IN (SELECT id FROM orders WHERE notes LIKE 'EXAMPLE:%')
+      `);
 
       await client.query("ALTER TABLE orders DISABLE TRIGGER orders_reject_delete");
       const orders = await client.query(`DELETE FROM orders WHERE notes LIKE 'EXAMPLE:%'`);
@@ -626,6 +634,13 @@ async function main(): Promise<void> {
       const reviews = await client.query(`
         DELETE FROM sku_review_queue WHERE raw_text LIKE 'EXAMPLE:%'
       `);
+      const shopifyVariants = await client.query(`
+        DELETE FROM shopify_variant_reviews
+        WHERE coalesce(product_title, '') LIKE 'EXAMPLE:%'
+           OR coalesce(variant_title, '') LIKE 'EXAMPLE:%'
+           OR coalesce(sku_text, '') LIKE 'EXAMPLE:%'
+           OR resolved_sku_id IN (SELECT id FROM skus WHERE notes LIKE 'EXAMPLE:%')
+      `);
       const skus = await client.query(`DELETE FROM skus WHERE notes LIKE 'EXAMPLE:%'`);
       const products = await client.query(`DELETE FROM products WHERE notes LIKE 'EXAMPLE:%'`);
 
@@ -664,7 +679,7 @@ async function main(): Promise<void> {
 
       await client.query("COMMIT");
       console.log(
-        `removed example rows: ${shopifyWebhooks.rowCount ?? 0} shopify webhooks, ${shopifyRuns.rowCount ?? 0} shopify polls, ${productionLots.rowCount ?? 0} lots, ${fabricPurchases.rowCount ?? 0} fabric purchases, ${fabricIssues.rowCount ?? 0} fabric issues, ${lotStages.rowCount ?? 0} stages, ${lotCharges.rowCount ?? 0} lot charges, ${supplierPayments.rowCount ?? 0} supplier payments, ${packingBatches.rowCount ?? 0} packing batches, ${packingLines.rowCount ?? 0} packing lines, ${lotMovements.rowCount ?? 0} lot stock rows, ${lotCosts.rowCount ?? 0} lot cost rows, ${productionAudit.rowCount ?? 0} production audit rows, ${partiesRemoved.rowCount ?? 0} parties, ${partyBills.rowCount ?? 0} party bills, ${partyLines.rowCount ?? 0} party lines, ${partyPayments.rowCount ?? 0} party payments, ${partyMovements.rowCount ?? 0} party stock rows, ${partyAudit.rowCount ?? 0} party audit rows, ${orders.rowCount ?? 0} orders, ${lines.rowCount ?? 0} lines, ${history.rowCount ?? 0} status rows, ${customers.rowCount ?? 0} customers, ${shipments.rowCount ?? 0} shipments, ${shipmentOrders.rowCount ?? 0} shipment links, ${loadsheets.rowCount ?? 0} loadsheets, ${cnReview.rowCount ?? 0} CN review rows, ${returnReceipts.rowCount ?? 0} return receipts, ${returnLines.rowCount ?? 0} return lines, ${returnScans.rowCount ?? 0} return scans, ${notFound.rowCount ?? 0} not-found rows, ${returnBatches.rowCount ?? 0} return batches, ${expensesRemoved.rowCount ?? 0} expenses, ${expenseAttachments.rowCount ?? 0} expense receipts, ${metaSpend.rowCount ?? 0} meta spend rows, ${templates.rowCount ?? 0} recurring templates, ${(expenseAudit.rowCount ?? 0) + (templateAudit.rowCount ?? 0)} expense audit rows, ${settlements.rowCount ?? 0} settlements, ${settlementLines.rowCount ?? 0} settlement lines, ${unmatchedSettlements.rowCount ?? 0} unmatched settlement rows, ${adjustments.rowCount ?? 0} settlement adjustments, ${settlementFiles.rowCount ?? 0} settlement files, ${bankLinks.rowCount ?? 0} bank links, ${bankReceipts.rowCount ?? 0} bank receipts, ${movements.rowCount ?? 0} stock movements, ${countSessions.rowCount ?? 0} count sessions, ${countLines.rowCount ?? 0} count lines, ${openingReview.rowCount ?? 0} opening-review rows, ${importRuns.rowCount ?? 0} import runs, ${importReviews.rowCount ?? 0} import review rows, ${importLinks.rowCount ?? 0} import links, ${products.rowCount ?? 0} products, ${skus.rowCount ?? 0} SKUs, ${costs.rowCount ?? 0} cost rows, ${aliases.rowCount ?? 0} aliases, ${reviews.rowCount ?? 0} review rows, ${staff.rowCount ?? 0} example staff, ${sessions.rowCount ?? 0} sessions, ${attempts.rowCount ?? 0} login attempts, ${staffAudit.rowCount ?? 0} staff audit rows`,
+        `removed example rows: ${shopifyWebhooks.rowCount ?? 0} shopify webhooks, ${shopifyRuns.rowCount ?? 0} shopify polls, ${shopifyProductRuns.rowCount ?? 0} shopify product polls, ${shopifyVariants.rowCount ?? 0} shopify variant reviews, ${shopifyCancels.rowCount ?? 0} shopify cancel reviews, ${productionLots.rowCount ?? 0} lots, ${fabricPurchases.rowCount ?? 0} fabric purchases, ${fabricIssues.rowCount ?? 0} fabric issues, ${lotStages.rowCount ?? 0} stages, ${lotCharges.rowCount ?? 0} lot charges, ${supplierPayments.rowCount ?? 0} supplier payments, ${packingBatches.rowCount ?? 0} packing batches, ${packingLines.rowCount ?? 0} packing lines, ${lotMovements.rowCount ?? 0} lot stock rows, ${lotCosts.rowCount ?? 0} lot cost rows, ${productionAudit.rowCount ?? 0} production audit rows, ${partiesRemoved.rowCount ?? 0} parties, ${partyBills.rowCount ?? 0} party bills, ${partyLines.rowCount ?? 0} party lines, ${partyPayments.rowCount ?? 0} party payments, ${partyMovements.rowCount ?? 0} party stock rows, ${partyAudit.rowCount ?? 0} party audit rows, ${orders.rowCount ?? 0} orders, ${lines.rowCount ?? 0} lines, ${history.rowCount ?? 0} status rows, ${customers.rowCount ?? 0} customers, ${shipments.rowCount ?? 0} shipments, ${shipmentOrders.rowCount ?? 0} shipment links, ${loadsheets.rowCount ?? 0} loadsheets, ${cnReview.rowCount ?? 0} CN review rows, ${returnReceipts.rowCount ?? 0} return receipts, ${returnLines.rowCount ?? 0} return lines, ${returnScans.rowCount ?? 0} return scans, ${notFound.rowCount ?? 0} not-found rows, ${returnBatches.rowCount ?? 0} return batches, ${expensesRemoved.rowCount ?? 0} expenses, ${expenseAttachments.rowCount ?? 0} expense receipts, ${metaSpend.rowCount ?? 0} meta spend rows, ${templates.rowCount ?? 0} recurring templates, ${(expenseAudit.rowCount ?? 0) + (templateAudit.rowCount ?? 0)} expense audit rows, ${settlements.rowCount ?? 0} settlements, ${settlementLines.rowCount ?? 0} settlement lines, ${unmatchedSettlements.rowCount ?? 0} unmatched settlement rows, ${adjustments.rowCount ?? 0} settlement adjustments, ${settlementFiles.rowCount ?? 0} settlement files, ${bankLinks.rowCount ?? 0} bank links, ${bankReceipts.rowCount ?? 0} bank receipts, ${movements.rowCount ?? 0} stock movements, ${countSessions.rowCount ?? 0} count sessions, ${countLines.rowCount ?? 0} count lines, ${openingReview.rowCount ?? 0} opening-review rows, ${importRuns.rowCount ?? 0} import runs, ${importReviews.rowCount ?? 0} import review rows, ${importLinks.rowCount ?? 0} import links, ${products.rowCount ?? 0} products, ${skus.rowCount ?? 0} SKUs, ${costs.rowCount ?? 0} cost rows, ${aliases.rowCount ?? 0} aliases, ${reviews.rowCount ?? 0} review rows, ${staff.rowCount ?? 0} example staff, ${sessions.rowCount ?? 0} sessions, ${attempts.rowCount ?? 0} login attempts, ${staffAudit.rowCount ?? 0} staff audit rows`,
       );
     } catch (error) {
       await client.query("ROLLBACK");

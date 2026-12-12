@@ -1559,3 +1559,40 @@ SELECT
 FROM orders AS o
 WHERE o.order_no = '#9001'
 ON CONFLICT (webhook_id) DO NOTHING;
+
+-- Example product-sync review and a cancel that arrived after dispatch.
+-- Not a live store. #9009 stays Dispatched; the review is the signal to stop the parcel.
+INSERT INTO shopify_product_sync_runs (
+  status, products_read, variants_read, variants_linked, variants_unchanged,
+  variants_unmatched, variants_conflict, rows_error, pages_read, error_summary, finished_at
+)
+SELECT
+  'finished',
+  1, 1, 0, 0, 1, 0, 0, 1,
+  'EXAMPLE: not a real Shopify product poll',
+  timestamptz '2026-11-02 12:10:00+05'
+WHERE NOT EXISTS (
+  SELECT 1 FROM shopify_product_sync_runs WHERE error_summary = 'EXAMPLE: not a real Shopify product poll'
+);
+
+INSERT INTO shopify_variant_reviews (
+  shopify_product_id, shopify_variant_id, shopify_inventory_item_id,
+  product_title, variant_title, sku_text, sku_norm
+) VALUES (
+  90019001,
+  90019002,
+  90019003,
+  'EXAMPLE: chiffon not in the SKU list',
+  'EXAMPLE: colour blue',
+  'SEL-9099Z',
+  'SEL-9099Z'
+)
+ON CONFLICT (shopify_variant_id) DO NOTHING;
+
+INSERT INTO shopify_cancel_reviews (order_id, shopify_order_id, kept_status, cancelled_at)
+SELECT o.id, o.shopify_order_id, o.status, timestamptz '2026-11-20 09:00:00+05'
+FROM orders AS o
+WHERE o.order_no = '#9009'
+  AND o.status IN ('dispatched', 'delivered', 'returned')
+  AND o.shopify_order_id IS NOT NULL
+ON CONFLICT (order_id) DO NOTHING;

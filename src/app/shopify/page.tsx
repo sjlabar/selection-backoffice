@@ -1,13 +1,26 @@
 import Link from "next/link";
+import { linkShopifyLine, linkShopifyVariant, resolveCancelReview } from "@/app/shopify/actions";
+import { CsrfField } from "@/components/csrf-field";
 import { safeDbError } from "@/lib/db";
 import { formatPktDateTime } from "@/lib/format";
+import { statusLabel } from "@/lib/order-format";
 import {
+  listActiveSkuPicks,
+  listOpenShopifyCancelReviews,
+  listOpenShopifyVariantReviews,
+  listResolvedShopifyCancelReviews,
+  listShopifyProductSyncRuns,
   listShopifySyncRuns,
   listShopifyUnmatchedLines,
   listShopifyWebhookEvents,
+  type ShopifyCancelReviewRow,
+  type ShopifyProductSyncRunRow,
+  type ShopifyResolvedCancelRow,
   type ShopifySyncRunRow,
   type ShopifyUnmatchedLine,
+  type ShopifyVariantReviewRow,
   type ShopifyWebhookRow,
+  type SkuPick,
 } from "@/lib/shopify-admin";
 
 export const dynamic = "force-dynamic";
@@ -21,17 +34,54 @@ function statusClass(status: string): string {
   return "badge";
 }
 
-export default async function ShopifySyncPage() {
+function one(value: string | string[] | undefined): string {
+  const raw = Array.isArray(value) ? value[0] : value;
+  return raw ?? "";
+}
+
+function SkuSelect({ skus }: { skus: SkuPick[] }) {
+  return (
+    <select name="sku_id" required defaultValue="">
+      <option value="">Pick a SKU</option>
+      {skus.map((sku) => (
+        <option key={sku.id} value={sku.id}>
+          {sku.sku_code}
+          {sku.product_name ? ` · ${sku.product_name}` : ""}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+export default async function ShopifySyncPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const params = await searchParams;
+  const notice = one(params.notice);
+  const formError = one(params.error);
+
   let runs: ShopifySyncRunRow[] = [];
+  let productRuns: ShopifyProductSyncRunRow[] = [];
   let events: ShopifyWebhookRow[] = [];
   let unmatched: ShopifyUnmatchedLine[] = [];
+  let variants: ShopifyVariantReviewRow[] = [];
+  let cancels: ShopifyCancelReviewRow[] = [];
+  let resolvedCancels: ShopifyResolvedCancelRow[] = [];
+  let skus: SkuPick[] = [];
   let error: string | null = null;
 
   try {
-    [runs, events, unmatched] = await Promise.all([
+    [runs, productRuns, events, unmatched, variants, cancels, resolvedCancels, skus] = await Promise.all([
       listShopifySyncRuns(),
+      listShopifyProductSyncRuns(),
       listShopifyWebhookEvents(),
       listShopifyUnmatchedLines(),
+      listOpenShopifyVariantReviews(),
+      listOpenShopifyCancelReviews(),
+      listResolvedShopifyCancelReviews(),
+      listActiveSkuPicks(),
     ]);
   } catch (err) {
     error = safeDbError(err);
@@ -39,7 +89,10 @@ export default async function ShopifySyncPage() {
 
   const exampleCount =
     runs.filter((run) => (run.error_summary ?? "").startsWith("EXAMPLE:")).length +
-    events.filter((event) => event.example).length;
+    productRuns.filter((run) => (run.error_summary ?? "").startsWith("EXAMPLE:")).length +
+    events.filter((event) => event.example).length +
+    variants.filter((row) => row.example).length +
+    cancels.filter((row) => row.example).length;
 
   return (
     <div className="stack">
@@ -48,17 +101,21 @@ export default async function ShopifySyncPage() {
           <p className="eyebrow">Shopify</p>
           <h1>Order sync</h1>
           <p className="lede">
-            A working copy of Shopify orders. New orders are Placed. A cancel before dispatch becomes
-            Cancelled. Fulfilment, CN, stock, and later statuses stay in this app. The poll only reads
-            the Admin API.
+            A working copy of Shopify orders and a read-only link from variants to existing SKUs. New
+            orders are Placed. A cancel before dispatch becomes Cancelled. A cancel after dispatch stays
+            on the current status and opens a review. No SKU is created, and nothing is written back to
+            Shopify.
           </p>
         </div>
         <p className="muted">
-          {runs.length} runs · {events.length} webhooks · {unmatched.length} unmatched lines
+          {runs.length} order polls · {productRuns.length} product polls · {unmatched.length} unmatched
+          lines · {variants.length} unmatched variants · {cancels.length} cancel reviews
         </p>
       </header>
 
       {error ? <p className="error">{error}</p> : null}
+      {formError ? <p className="error">{formError}</p> : null}
+      {notice ? <p className="notice">{notice}</p> : null}
 
       {exampleCount > 0 ? (
         <p className="banner">
@@ -74,9 +131,12 @@ export default async function ShopifySyncPage() {
           <code>pnpm shopify:sync -- --since=YYYY-MM-DD</code>
         </p>
         <p className="muted">
+          <code>pnpm shopify:sync-products</code>
+        </p>
+        <p className="muted">
           Uses <code>SHOPIFY_STORE_DOMAIN</code> and <code>SHOPIFY_ADMIN_TOKEN</code>. Webhooks use{" "}
-          <code>SHOPIFY_WEBHOOK_SECRET</code>. The command does not send a mutation, and it does not
-          open Google Sheets or a courier portal.
+          <code>SHOPIFY_WEBHOOK_SECRET</code>. Both commands only send GraphQL queries. They do not
+          open Google Sheets or a courier portal, and they do not push stock.
         </p>
       </section>
 
@@ -101,7 +161,7 @@ export default async function ShopifySyncPage() {
             <tbody>
               {runs.length === 0 ? (
                 <tr>
-                  <td colSpan={10}>No polls yet.</td>
+                  <td colSpan={10}>No order polls yet.</td>
                 </tr>
               ) : (
                 runs.map((run) => (
@@ -134,6 +194,66 @@ export default async function ShopifySyncPage() {
               .map((run) => (
                 <li key={`${run.id}-error`}>
                   Run {run.id}: {run.error_summary}
+                </li>
+              ))}
+          </ul>
+        ) : null}
+      </section>
+
+      <section className="stack">
+        <h2>Product sync</h2>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Run</th>
+                <th>Status</th>
+                <th>Products</th>
+                <th>Variants</th>
+                <th>Linked</th>
+                <th>Unchanged</th>
+                <th>Unmatched</th>
+                <th>Conflict</th>
+                <th>Error</th>
+                <th>Started</th>
+              </tr>
+            </thead>
+            <tbody>
+              {productRuns.length === 0 ? (
+                <tr>
+                  <td colSpan={10}>No product polls yet.</td>
+                </tr>
+              ) : (
+                productRuns.map((run) => (
+                  <tr key={run.id}>
+                    <td>
+                      {run.id}
+                      {(run.error_summary ?? "").startsWith("EXAMPLE:") ? <span className="badge warn"> Example</span> : null}
+                    </td>
+                    <td>
+                      <span className={statusClass(run.status)}>{run.status}</span>
+                    </td>
+                    <td>{run.products_read}</td>
+                    <td>{run.variants_read}</td>
+                    <td>{run.variants_linked}</td>
+                    <td>{run.variants_unchanged}</td>
+                    <td>{run.variants_unmatched}</td>
+                    <td>{run.variants_conflict}</td>
+                    <td>{run.rows_error}</td>
+                    <td>{formatPktDateTime(run.started_at)}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+        {productRuns.some((run) => run.error_summary && !(run.error_summary ?? "").startsWith("EXAMPLE:")) ? (
+          <ul>
+            {productRuns
+              .filter((run) => run.error_summary && !(run.error_summary ?? "").startsWith("EXAMPLE:"))
+              .map((run) => (
+                <li key={`${run.id}-product-error`}>
+                  Product run {run.id}: {run.error_summary}
                 </li>
               ))}
           </ul>
@@ -185,11 +305,68 @@ export default async function ShopifySyncPage() {
         </div>
       </section>
 
-      <section className="stack">
+      <section className="stack" id="variants">
+        <h2>Unmatched variants</h2>
+        <p className="muted">
+          A variant is listed when its SKU text is not an existing SKU or alias, or when linking it
+          would replace a different variant. Pick a SKU to store the Shopify ids and, when the text is
+          a new spelling, an alias with source shopify. Waiting order lines with that text are matched.
+          No SKU is created.
+        </p>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Product</th>
+                <th>Variant</th>
+                <th>SKU text</th>
+                <th>Shopify ids</th>
+                <th>Note</th>
+                <th>Link</th>
+              </tr>
+            </thead>
+            <tbody>
+              {variants.length === 0 ? (
+                <tr>
+                  <td colSpan={6}>No unmatched Shopify variants.</td>
+                </tr>
+              ) : (
+                variants.map((row) => (
+                  <tr key={row.id}>
+                    <td>
+                      {row.product_title ?? "—"}
+                      {row.example ? <span className="badge warn"> Example</span> : null}
+                    </td>
+                    <td>{row.variant_title ?? "—"}</td>
+                    <td>{row.sku_text ?? "—"}</td>
+                    <td>
+                      {row.shopify_variant_id}
+                      {row.shopify_inventory_item_id ? ` · item ${row.shopify_inventory_item_id}` : ""}
+                    </td>
+                    <td>{row.conflict_note ?? "No SKU match"}</td>
+                    <td>
+                      <form className="inline-form" action={linkShopifyVariant}>
+                        <CsrfField />
+                        <input type="hidden" name="review_id" value={row.id} />
+                        <SkuSelect skus={skus} />
+                        <button type="submit">Link SKU</button>
+                      </form>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section className="stack" id="lines">
         <h2>Unmatched lines</h2>
         <p className="muted">
           A line stays here when the Shopify variant is not on a SKU and the SKU text is not an alias.
-          The line is not dropped. No SKU is created.
+          Linking a line saves an alias when the text is not already that SKU, and matches every waiting
+          line with the same text. Blank or &quot;SKU missing&quot; is linked on that line only and is not saved
+          as an alias. No SKU is created.
         </p>
         <div className="table-wrap">
           <table>
@@ -200,16 +377,17 @@ export default async function ShopifySyncPage() {
                 <th>Product</th>
                 <th>SKU text</th>
                 <th>Review</th>
+                <th>Link</th>
               </tr>
             </thead>
             <tbody>
               {unmatched.length === 0 ? (
                 <tr>
-                  <td colSpan={5}>No unmatched Shopify lines.</td>
+                  <td colSpan={6}>No unmatched Shopify lines.</td>
                 </tr>
               ) : (
                 unmatched.map((line) => (
-                  <tr key={`${line.order_id}-${line.line_no}`}>
+                  <tr key={line.order_line_id}>
                     <td>
                       <Link href={`/orders/${line.order_id}`}>{line.order_no}</Link>
                       {line.example ? <span className="badge warn"> Example</span> : null}
@@ -218,12 +396,101 @@ export default async function ShopifySyncPage() {
                     <td>{line.product_title ?? "—"}</td>
                     <td>{line.sku_text_raw ?? "—"}</td>
                     <td>{line.reason ?? line.review_status ?? "Open"}</td>
+                    <td>
+                      <form className="inline-form" action={linkShopifyLine}>
+                        <CsrfField />
+                        <input type="hidden" name="order_line_id" value={line.order_line_id} />
+                        <SkuSelect skus={skus} />
+                        <button type="submit">Link SKU</button>
+                      </form>
+                    </td>
                   </tr>
                 ))
               )}
             </tbody>
           </table>
         </div>
+      </section>
+
+      <section className="stack" id="cancels">
+        <h2>Cancel after dispatch</h2>
+        <p className="muted">
+          Shopify cancelled these orders after they were Dispatched, Delivered, or Returned. The status
+          in this app is unchanged. Stop the parcel with the courier, or receive it on the returns
+          screen when it comes back. Mark the row resolved once that is done. Resolving does not change
+          the order.
+        </p>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Order</th>
+                <th>Status kept</th>
+                <th>Shopify</th>
+                <th>Cancelled</th>
+                <th>Opened</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {cancels.length === 0 ? (
+                <tr>
+                  <td colSpan={6}>No cancel reviews.</td>
+                </tr>
+              ) : (
+                cancels.map((row) => (
+                  <tr key={row.id}>
+                    <td>
+                      <Link href={`/orders/${row.order_id}`}>{row.order_no}</Link>
+                      {row.example ? <span className="badge warn"> Example</span> : null}
+                    </td>
+                    <td>{statusLabel(row.kept_status)}</td>
+                    <td>{row.shopify_status_raw ?? "—"}</td>
+                    <td>{row.cancelled_at ? formatPktDateTime(row.cancelled_at) : "—"}</td>
+                    <td>{formatPktDateTime(row.opened_at)}</td>
+                    <td>
+                      <form className="inline-form" action={resolveCancelReview}>
+                        <CsrfField />
+                        <input type="hidden" name="review_id" value={row.id} />
+                        <button type="submit">Mark resolved</button>
+                      </form>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+        {resolvedCancels.length > 0 ? (
+          <>
+            <h3>Resolved</h3>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Order</th>
+                    <th>Status kept</th>
+                    <th>Resolved</th>
+                    <th>By</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {resolvedCancels.map((row) => (
+                    <tr key={row.id}>
+                      <td>
+                        <Link href={`/orders/${row.order_id}`}>{row.order_no}</Link>
+                        {row.example ? <span className="badge warn"> Example</span> : null}
+                      </td>
+                      <td>{statusLabel(row.kept_status)}</td>
+                      <td>{formatPktDateTime(row.resolved_at)}</td>
+                      <td>{row.resolved_by ?? "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        ) : null}
       </section>
     </div>
   );
