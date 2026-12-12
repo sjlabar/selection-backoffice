@@ -46,7 +46,18 @@ describe("role permissions", () => {
     assert.equal(both.includes("Typed SKU cost awaiting approval"), false);
     const owner = visibleNav(["owner"]).map((item) => item.href);
     assert.ok(owner.includes("/users"));
+    assert.ok(owner.includes("/reports/pnl"));
     assert.equal(visibleNav(["manager"]).some((item) => item.href === "/users"), false);
+    assert.equal(visibleNav(["manager"]).some((item) => item.href === "/reports/pnl"), false);
+    assert.equal(visibleNav(["accountant"]).some((item) => item.href === "/reports/pnl"), false);
+    assert.equal(
+      visibleHomeGroups(["owner"]).some((group) => group.tiles.some((tile) => tile.href === "/reports/pnl")),
+      true,
+    );
+    assert.equal(
+      visibleHomeGroups(["manager"]).some((group) => group.tiles.some((tile) => tile.href === "/reports/pnl")),
+      false,
+    );
     assert.ok(visibleNav(["order_team"]).some((item) => item.href === "/dispatch"));
     assert.equal(visibleNav(["order_team"]).some((item) => item.href === "/returns"), false);
   });
@@ -73,6 +84,12 @@ describe("route access", () => {
     { roles: ["manager"], path: "/import/reconcile", status: 200 },
     { roles: ["manager"], path: "/import/reconcile/export", status: 200 },
     { roles: ["manager"], path: "/users", status: 403 },
+    { roles: ["manager"], path: "/reports/pnl", status: 403 },
+    { roles: ["accountant"], path: "/reports/pnl/export", status: 403 },
+    { roles: ["warehouse"], path: "/reports/pnl", status: 403 },
+    { roles: null, path: "/reports/pnl", status: 303 },
+    { roles: ["owner"], path: "/reports/pnl", status: 200 },
+    { roles: ["owner"], path: "/reports/pnl/export", status: 200 },
     { roles: ["owner"], path: "/users", status: 200 },
     { roles: ["owner"], path: "/account/password", status: 200 },
   ];

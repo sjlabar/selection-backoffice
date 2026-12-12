@@ -78,7 +78,7 @@ export default async function MonthlyExpensesPage({
         <h1>Monthly expenses</h1>
         <p className="lede">
           Approved rows only. A reversal counts as minus. Lot-linked production cost is kept out of
-          the operating total. These figures are what a later P&amp;L will subtract from gross profit.
+          the operating total. The profit and loss report uses these totals.
         </p>
       </header>
 

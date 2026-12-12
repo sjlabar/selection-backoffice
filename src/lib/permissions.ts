@@ -4,7 +4,7 @@
 // Screen and action map (W1, decided with sign-in):
 // | Permission            | Owner | Manager | Accountant | Warehouse | Order team |
 // | view_home             | Y | Y | Y | Y | Y |
-// | view_cost_and_profit  | Y |   |   |   |   |
+// | view_cost_and_profit  | Y |   |   |   |   |  /reports/pnl is Owner only
 // | approve               | Y | Y |   |   |   |
 // | manage_users          | Y |   |   |   |   |
 // | set_party_opening     | Y |   |   |   |   |

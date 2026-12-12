@@ -575,7 +575,9 @@ async function main(): Promise<void> {
       `);
       await client.query(`
         UPDATE party_bills
-        SET original_bill_id = NULL, possible_duplicate_of_id = NULL
+        SET original_bill_id = NULL,
+            possible_duplicate_of_id = NULL,
+            review_status = 'none'
         WHERE id IN (SELECT id FROM example_party_bill_ids)
            OR original_bill_id IN (SELECT id FROM example_party_bill_ids)
            OR possible_duplicate_of_id IN (SELECT id FROM example_party_bill_ids)

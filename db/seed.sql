@@ -1155,3 +1155,348 @@ BEGIN
   PERFORM complete_packing_stage(v_batch, v_manager);
   PERFORM stock_packing_batch(v_batch, v_manager);
 END $$;
+
+-- Example October 2026 profit and loss. Synthetic. Not a real month.
+-- Retail is recognized on delivery. #9016 is delivered COD with no statement.
+-- M-EX-9013 is delivered and returned in the same month. M-EX-9015 is old business.
+-- EX-PNL-LEO-9010 is also an approved non-COD expense, so the statement is not
+-- added again. The lot-linked printing row is not an operating expense.
+DO $$
+DECLARE
+  v_accountant bigint;
+  v_owner bigint;
+  v_dispatch bigint;
+  v_sku bigint;
+  v_lot bigint;
+  v_party bigint;
+  v_wh bigint;
+  v_cash bigint;
+  v_mnp bigint;
+  v_mnp_account bigint;
+  v_leopards bigint;
+  v_noncod bigint;
+  v_order bigint;
+  v_shipment bigint;
+  v_statement bigint;
+  v_credit bigint;
+  v_expense bigint;
+BEGIN
+  IF EXISTS (SELECT 1 FROM orders WHERE order_no = '#9010') THEN
+    RETURN;
+  END IF;
+
+  SELECT id INTO v_accountant FROM users WHERE email = 'accountant.placeholder@selection.pk';
+  SELECT id INTO v_owner FROM users WHERE email = 'owner.placeholder@selection.pk';
+  SELECT id INTO v_dispatch FROM users WHERE email = 'dispatch.placeholder@selection.pk';
+  SELECT id INTO v_sku FROM skus WHERE sku_code = 'SEL-9001A';
+  SELECT id INTO v_lot FROM production_lots WHERE lot_no = 'L-EX-001';
+  SELECT id INTO v_party FROM parties WHERE party_code = 'P-EX-001';
+  SELECT id INTO v_wh FROM stock_locations WHERE code = 'WH';
+  SELECT id INTO v_cash FROM money_accounts WHERE code = 'CASH';
+  SELECT id INTO v_mnp FROM couriers WHERE code = 'mnp';
+  SELECT id INTO v_mnp_account FROM courier_accounts WHERE courier_id = v_mnp AND account_no = '18A675';
+  SELECT id INTO v_leopards FROM couriers WHERE code = 'leopards';
+  SELECT id INTO v_noncod FROM courier_accounts WHERE courier_id = v_leopards AND account_no = '7001';
+  IF v_accountant IS NULL OR v_owner IS NULL OR v_dispatch IS NULL OR v_sku IS NULL
+     OR v_lot IS NULL OR v_party IS NULL OR v_wh IS NULL OR v_cash IS NULL
+     OR v_mnp_account IS NULL OR v_noncod IS NULL
+  THEN
+    RAISE EXCEPTION 'P&L example seed is missing a user, SKU, lot, party, or courier account';
+  END IF;
+
+  INSERT INTO orders (
+    order_no, channel, shopify_order_id, external_ref, customer_id,
+    ship_name, ship_phone, ship_city, order_date, status,
+    sale_amount, advance_received, payment_mode, payment_status, notes, is_old_business
+  )
+  SELECT
+    v.order_no,
+    v.channel::order_channel,
+    v.shopify_order_id,
+    v.external_ref,
+    c.id,
+    c.name,
+    c.phone_norm,
+    c.city,
+    v.order_date,
+    v.status::order_status,
+    v.sale_amount,
+    v.advance_received,
+    v.payment_mode::payment_mode,
+    v.payment_status::payment_status,
+    'EXAMPLE: P&L October sample',
+    v.is_old_business
+  FROM (
+    VALUES
+      ('#9010', 'shopify', 9010010::bigint, NULL::text, '03009001001', DATE '2026-10-05', 'delivered', 10000.00, 0.00, 'cod', 'pending', false),
+      ('M-EX-9011', 'whatsapp', NULL::bigint, 'EXAMPLE-PNL-9011', '03009001003', DATE '2026-10-08', 'delivered', 3000.00, 0.00, 'cod', 'pending', false),
+      ('M-EX-9012', 'instagram', NULL::bigint, NULL::text, '03009001006', DATE '2026-10-12', 'delivered', 2000.00, 2000.00, 'bank_prepaid', 'paid', false),
+      ('M-EX-9013', 'manual', NULL::bigint, NULL::text, '03009001002', DATE '2026-10-15', 'delivered', 1800.00, 0.00, 'cod', 'pending', false),
+      ('#9016', 'shopify', 9010016::bigint, NULL::text, '03009001007', DATE '2026-10-22', 'delivered', 2500.00, 0.00, 'cod', 'pending', false),
+      ('#9017', 'shopify', 9010017::bigint, NULL::text, '03009001008', DATE '2026-10-25', 'delivered', 4000.00, 4000.00, 'bank_prepaid', 'paid', false),
+      ('M-EX-9014', 'reseller', NULL::bigint, NULL::text, '03009001004', DATE '2026-10-18', 'cancelled', 900.00, 0.00, 'cod', 'pending', false),
+      ('M-EX-9015', 'manual', NULL::bigint, NULL::text, '03009001005', DATE '2026-10-10', 'delivered', 5000.00, 0.00, 'cod', 'pending', true)
+  ) AS v(
+    order_no, channel, shopify_order_id, external_ref, phone_norm, order_date, status,
+    sale_amount, advance_received, payment_mode, payment_status, is_old_business
+  )
+  JOIN customers AS c ON c.phone_norm = v.phone_norm;
+
+  INSERT INTO order_lines (
+    order_id, line_no, sku_id, sku_text_raw, product_title, qty, unit_price, unit_cost_snapshot
+  )
+  SELECT o.id, 1, s.id, v.sku_text_raw, 'EXAMPLE: P&L October sample', v.qty, v.unit_price, v.unit_cost
+  FROM (
+    VALUES
+      ('#9010', 'SEL-9001A'::text, NULL::text, 2, 5000.00, 2000.00),
+      ('M-EX-9011', 'SEL-9001A', NULL::text, 1, 3000.00, 1200.00),
+      ('M-EX-9012', NULL::text, 'EXAMPLE: no cost SKU', 1, 2000.00, NULL::numeric),
+      ('M-EX-9013', 'SEL-9001A', NULL::text, 1, 1800.00, 700.00),
+      ('#9016', 'SEL-9001A', NULL::text, 1, 2500.00, 800.00),
+      ('#9017', 'SEL-9001A', NULL::text, 1, 4000.00, 1500.00),
+      ('M-EX-9014', 'SEL-9001A', NULL::text, 1, 900.00, 400.00),
+      ('M-EX-9015', 'SEL-9001A', NULL::text, 1, 5000.00, 2000.00)
+  ) AS v(order_no, sku_code, sku_text_raw, qty, unit_price, unit_cost)
+  JOIN orders AS o ON o.order_no = v.order_no
+  LEFT JOIN skus AS s ON s.sku_code = v.sku_code;
+
+  INSERT INTO order_status_history (order_id, from_status, to_status, change_source, source_detail, changed_at)
+  SELECT o.id, NULL, o.status, 'import', 'EXAMPLE: P&L October sample', v.changed_at
+  FROM (
+    VALUES
+      ('#9010', timestamptz '2026-10-05 11:00:00+05'),
+      ('M-EX-9011', timestamptz '2026-10-08 11:00:00+05'),
+      ('M-EX-9012', timestamptz '2026-10-12 11:00:00+05'),
+      ('M-EX-9013', timestamptz '2026-10-15 11:00:00+05'),
+      ('#9016', timestamptz '2026-10-22 11:00:00+05'),
+      ('#9017', timestamptz '2026-10-25 11:00:00+05'),
+      ('M-EX-9014', timestamptz '2026-10-18 11:00:00+05'),
+      ('M-EX-9015', timestamptz '2026-10-10 11:00:00+05')
+  ) AS v(order_no, changed_at)
+  JOIN orders AS o ON o.order_no = v.order_no;
+
+  SELECT id INTO v_order FROM orders WHERE order_no = 'M-EX-9013';
+  INSERT INTO order_status_history (order_id, from_status, to_status, change_source, source_detail, changed_at)
+  VALUES (
+    v_order, 'delivered', 'returned', 'returns_scan',
+    'EXAMPLE: P&L October sample', timestamptz '2026-10-20 15:00:00+05'
+  );
+
+  PERFORM import_history_shipment(
+    (SELECT id FROM orders WHERE order_no = '#9010'),
+    'courier', v_mnp, v_mnp_account, '564152690000910', 'DELIVERED', 'delivered',
+    false, NULL, v_dispatch, timestamptz '2026-10-05 11:00:00+05', 'Lahore'
+  );
+  PERFORM import_history_shipment(
+    (SELECT id FROM orders WHERE order_no = 'M-EX-9011'),
+    'courier', v_mnp, v_mnp_account, '564152690000911', 'DELIVERED', 'delivered',
+    false, NULL, v_dispatch, timestamptz '2026-10-08 11:00:00+05', 'Rawalpindi'
+  );
+  PERFORM import_history_shipment(
+    (SELECT id FROM orders WHERE order_no = 'M-EX-9013'),
+    'courier', v_mnp, v_mnp_account, '564152690000913', 'RETURNED', 'returned',
+    false, NULL, v_dispatch, timestamptz '2026-10-15 11:00:00+05', 'Karachi'
+  );
+  PERFORM import_history_shipment(
+    (SELECT id FROM orders WHERE order_no = '#9016'),
+    'courier', v_mnp, v_mnp_account, '564152690000916', 'DELIVERED', 'delivered',
+    false, NULL, v_dispatch, timestamptz '2026-10-22 11:00:00+05', 'Lahore'
+  );
+
+  INSERT INTO courier_settlements (
+    courier_id, courier_account_id, statement_ref, statement_date, courier_status_raw,
+    gross_cod_collected, total_charges, total_taxes, total_adjustments, net_payable,
+    status, received_confirmed_at, received_confirmed_by, notes, created_by
+  ) VALUES (
+    v_mnp, v_mnp_account, 'EX-PNL-MP-9010', DATE '2026-10-28', 'paid',
+    13000, 680, 50, -100, 12170,
+    'received', timestamptz '2026-10-28 12:00:00+05', v_accountant,
+    'EXAMPLE: P&L October settlement', v_accountant
+  )
+  RETURNING id INTO v_statement;
+
+  INSERT INTO settlement_adjustments (settlement_id, component, amount, note)
+  VALUES (v_statement, 'ibft_fee', -100, 'EXAMPLE: P&L October IBFT fee');
+
+  SELECT s.id INTO v_shipment FROM shipments AS s WHERE s.courier_id = v_mnp AND s.cn = '564152690000910';
+  INSERT INTO settlement_lines (
+    settlement_id, line_no, courier_id, cn_raw, cn_norm, order_ref_raw, line_type,
+    cod_collected, delivery_charge, fuel_surcharge, gst, net_amount,
+    shipment_id, match_status, matched_by, matched_at, expected_cod, source_key
+  ) VALUES (
+    v_statement, 1, v_mnp, '564152690000910', '564152690000910', '#9010', 'cod_payment',
+    10000, 400, 50, 50, 9500,
+    v_shipment, 'matched', v_accountant, timestamptz '2026-10-28 12:00:00+05', 10000,
+    'EX-PNL-MP-9010:564152690000910:cod_payment:detail'
+  );
+
+  SELECT s.id INTO v_shipment FROM shipments AS s WHERE s.courier_id = v_mnp AND s.cn = '564152690000911';
+  INSERT INTO settlement_lines (
+    settlement_id, line_no, courier_id, cn_raw, cn_norm, order_ref_raw, line_type,
+    cod_collected, delivery_charge, net_amount,
+    shipment_id, match_status, matched_by, matched_at, expected_cod, source_key
+  ) VALUES (
+    v_statement, 2, v_mnp, '564152690000911', '564152690000911', 'M-EX-9011', 'cod_payment',
+    3000, 150, 2850,
+    v_shipment, 'matched', v_accountant, timestamptz '2026-10-28 12:00:00+05', 3000,
+    'EX-PNL-MP-9010:564152690000911:cod_payment:detail'
+  );
+
+  SELECT s.id INTO v_shipment FROM shipments AS s WHERE s.courier_id = v_mnp AND s.cn = '564152690000913';
+  INSERT INTO settlement_lines (
+    settlement_id, line_no, courier_id, cn_raw, cn_norm, order_ref_raw, line_type,
+    return_charge, net_amount, shipment_id, match_status, matched_by, matched_at, source_key
+  ) VALUES (
+    v_statement, 3, v_mnp, '564152690000913', '564152690000913', 'M-EX-9013', 'return_charge',
+    80, -80, v_shipment, 'matched', v_accountant, timestamptz '2026-10-28 12:00:00+05',
+    'EX-PNL-MP-9010:564152690000913:return_charge:detail'
+  );
+
+  UPDATE orders SET payment_status = 'remitted' WHERE order_no IN ('#9010', 'M-EX-9011', 'M-EX-9013');
+
+  INSERT INTO courier_settlements (
+    courier_id, courier_account_id, statement_ref, statement_date, courier_status_raw,
+    gross_cod_collected, total_charges, total_taxes, total_adjustments, net_payable,
+    status, notes, created_by
+  ) VALUES (
+    v_leopards, v_noncod, 'EX-PNL-LEO-9010', DATE '2026-10-21', 'paid',
+    0, 300, 0, 0, -300,
+    'imported', 'EXAMPLE: P&L October non-COD statement', v_accountant
+  )
+  RETURNING id INTO v_statement;
+
+  INSERT INTO settlement_lines (
+    settlement_id, line_no, courier_id, cn_raw, cn_norm, line_type,
+    delivery_charge, net_amount, match_status, source_key
+  ) VALUES (
+    v_statement, 1, v_leopards, 'MX7590000910', 'MX7590000910', 'charge_only',
+    300, -300, 'unmatched', 'EX-PNL-LEO-9010:MX7590000910:charge_only:detail'
+  );
+
+  v_expense := save_expense(
+    DATE '2026-10-21', 'COURIER_NONCOD', 300, 'BANK', NULL, 'EXAMPLE Leopards',
+    'EXAMPLE: P&L October non-COD', 'EXAMPLE: P&L October non-COD',
+    NULL, v_statement, true, v_accountant
+  );
+  PERFORM approve_expense(v_expense, v_owner);
+
+  INSERT INTO courier_settlements (
+    courier_id, courier_account_id, statement_ref, statement_date,
+    gross_cod_collected, total_charges, total_taxes, total_adjustments, net_payable,
+    status, notes, created_by
+  ) VALUES (
+    v_mnp, v_mnp_account, 'EX-PNL-VOID-9010', DATE '2026-10-29',
+    0, 999, 0, 0, -999,
+    'voided', 'EXAMPLE: P&L voided statement', v_accountant
+  )
+  RETURNING id INTO v_statement;
+
+  INSERT INTO settlement_lines (
+    settlement_id, line_no, courier_id, cn_raw, cn_norm, line_type,
+    delivery_charge, net_amount, match_status, source_key
+  ) VALUES (
+    v_statement, 1, v_mnp, '564152690000999', '564152690000999', 'charge_only',
+    999, -999, 'unmatched', 'EX-PNL-VOID-9010:564152690000999:charge_only:detail'
+  );
+
+  v_expense := record_meta_daily_spend(
+    DATE '2026-10-15', 'EXAMPLE-PNL', 1000, 'EXAMPLE: P&L October Meta', v_accountant
+  );
+  PERFORM approve_expense(v_expense, v_owner);
+
+  v_expense := save_expense(
+    DATE '2026-10-01', 'SALARY', 2000, 'BANK', NULL, 'EXAMPLE Staff',
+    'EXAMPLE: P&L October salary', 'EXAMPLE: P&L October salary',
+    NULL, NULL, true, v_accountant
+  );
+  PERFORM approve_expense(v_expense, v_owner);
+
+  v_expense := save_expense(
+    DATE '2026-10-01', 'RENT', 450, 'BANK', NULL, 'EXAMPLE Landlord',
+    'EXAMPLE: P&L October rent', 'EXAMPLE: P&L October rent',
+    NULL, NULL, true, v_accountant
+  );
+  PERFORM approve_expense(v_expense, v_owner);
+
+  v_expense := save_expense(
+    DATE '2026-10-11', 'PRINTING_EXTRA', 150, 'CASH', NULL, 'EXAMPLE Printer',
+    'EXAMPLE: P&L October printing with no lot', 'EXAMPLE: P&L October printing with no lot',
+    NULL, NULL, true, v_accountant
+  );
+  PERFORM approve_expense(v_expense, v_owner);
+
+  v_expense := save_expense(
+    DATE '2026-10-11', 'PRINTING_EXTRA', 400, 'CASH', NULL, 'EXAMPLE Mill',
+    'EXAMPLE: P&L October printing on a lot', 'EXAMPLE: P&L October printing on a lot',
+    v_lot, NULL, true, v_accountant
+  );
+  PERFORM approve_expense(v_expense, v_owner);
+
+  PERFORM save_expense(
+    DATE '2026-10-19', 'TRANSPORT', 250, 'CASH', NULL, 'EXAMPLE Rickshaw',
+    'EXAMPLE: P&L October transport waiting', 'EXAMPLE: P&L October transport waiting',
+    NULL, NULL, true, v_accountant
+  );
+  PERFORM save_expense(
+    DATE '2026-10-19', 'MISC', 40, 'CASH', NULL, 'EXAMPLE Shop',
+    'EXAMPLE: P&L October draft', 'EXAMPLE: P&L October draft',
+    NULL, NULL, false, v_accountant
+  );
+
+  v_expense := save_expense(
+    DATE '2026-10-03', 'OFFICE', 75, 'CASH', NULL, 'EXAMPLE Shop',
+    'EXAMPLE: P&L October voided', 'EXAMPLE: P&L October voided',
+    NULL, NULL, true, v_accountant
+  );
+  PERFORM approve_expense(v_expense, v_owner);
+  PERFORM void_expense(v_expense, 'EXAMPLE: P&L October voided', v_owner);
+
+  v_credit := save_party_bill(
+    NULL, 'credit_sale', DATE '2026-10-07', v_party, NULL, NULL, 0, NULL,
+    'EXAMPLE: P&L October credit sale',
+    jsonb_build_array(jsonb_build_object(
+      'sku_id', v_sku, 'qty', 2, 'rate', 2450,
+      'below_cost_confirmed', false, 'rate_confirmed', true
+    )),
+    '[]'::jsonb, v_accountant, 'W-EX-9010', NULL, false
+  );
+  PERFORM save_party_bill(
+    NULL, 'cash_sale', DATE '2026-10-16', NULL, 'EXAMPLE Walk-in P&L', NULL, 0, NULL,
+    'EXAMPLE: P&L October cash sale',
+    jsonb_build_array(jsonb_build_object(
+      'sku_id', v_sku, 'qty', 1, 'rate', 2000,
+      'below_cost_confirmed', false, 'rate_confirmed', true
+    )),
+    jsonb_build_array(jsonb_build_object(
+      'money_account_id', v_cash, 'amount', 2000, 'is_offset', false
+    )),
+    v_accountant, 'W-EX-9011', NULL, false
+  );
+  PERFORM save_party_bill(
+    NULL, 'return', DATE '2026-10-18', v_party, NULL, v_credit, 0, NULL,
+    'EXAMPLE: P&L October wholesale return',
+    jsonb_build_array(jsonb_build_object(
+      'sku_id', v_sku, 'qty', 1, 'rate', 2450, 'to_location_id', v_wh,
+      'below_cost_confirmed', false, 'rate_confirmed', true
+    )),
+    '[]'::jsonb, v_accountant, 'W-EX-9012', NULL, false
+  );
+  PERFORM save_party_bill(
+    NULL, 'payment', DATE '2026-10-20', v_party, NULL, NULL, 0, 500,
+    'EXAMPLE: P&L October payment',
+    '[]'::jsonb,
+    jsonb_build_array(jsonb_build_object(
+      'money_account_id', v_cash, 'amount', 500, 'is_offset', false
+    )),
+    v_accountant, 'W-EX-9013', NULL, false
+  );
+  PERFORM save_party_bill(
+    NULL, 'credit_sale', DATE '2026-10-09', v_party, NULL, NULL, 0, NULL,
+    'EXAMPLE: P&L October possible duplicate',
+    jsonb_build_array(jsonb_build_object(
+      'sku_id', v_sku, 'qty', 1, 'rate', 800,
+      'below_cost_confirmed', true, 'rate_confirmed', true
+    )),
+    '[]'::jsonb, v_accountant, 'W-EX-9014', NULL, false, 'possible_duplicate', v_credit
+  );
+END $$;
