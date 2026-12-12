@@ -126,7 +126,7 @@ export default async function HomePage() {
         <h2>Roles</h2>
         <p className="muted">
           A person can hold more than one of these roles. They see the queues for every role they hold.
-          Cost and profit stay with the Owner.
+          Cost and profit stay with the Owner, including the monthly profit and loss report.
         </p>
         {roles.length > 0 ? (
           <ul className="roles">

@@ -29,6 +29,7 @@ const ROUTE_RULES: readonly RouteRule[] = [
   { prefix: "/expenses", permission: "view_expenses" },
   { prefix: "/parties", permission: "view_parties" },
   { prefix: "/production", permission: "view_production" },
+  { prefix: "/reports", permission: "view_cost_and_profit" },
   { prefix: "/import/reconcile", permission: "view_cutover" },
   { prefix: "/import", permission: "view_import" },
   { prefix: "/", permission: "view_home", exact: true },

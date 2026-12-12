@@ -21,6 +21,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/expenses", label: "Expenses", ready: true, screen: "Expenses", permission: "view_expenses" },
   { href: "/parties", label: "Parties", ready: true, screen: "Party bills and ledger", permission: "view_parties" },
   { href: "/production", label: "Production", ready: true, screen: "Production lots", permission: "view_production" },
+  { href: "/reports/pnl", label: "Profit and loss", ready: true, screen: "Monthly profit and loss", permission: "view_cost_and_profit" },
   { href: "/import", label: "Import", ready: true, screen: "Import runs", permission: "view_import" },
   { href: "/users", label: "Users", ready: true, screen: "Staff sign-in", permission: "manage_users" },
 ];
@@ -174,6 +175,12 @@ export const HOME_GROUPS: readonly HomeGroup[] = [
         permission: "view_cost_and_profit",
       },
       { label: "Wastage HIGH", href: "/production?wastage=1", live: "wastageHigh", permission: "view_production" },
+    ],
+  },
+  {
+    title: "Reports",
+    tiles: [
+      { label: "Monthly profit and loss", href: "/reports/pnl", permission: "view_cost_and_profit" },
     ],
   },
   {

@@ -264,6 +264,17 @@ td {
   vertical-align: top;
 }
 
+th.num,
+td.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+tr.total td {
+  font-weight: 700;
+}
+
 th {
   color: var(--muted);
   font-size: 0.72rem;

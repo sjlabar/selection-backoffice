@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import Link from "next/link";
-import { forbidden, redirect } from "next/navigation";
+import { redirect } from "next/navigation";
 import { AppNav } from "@/components/app-nav";
 import { decideAccess } from "@/lib/access";
 import { safeDbError } from "@/lib/db";
@@ -41,7 +41,6 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
   if (!dbError) {
     const decision = decideAccess(session, path);
     if (decision.type === "redirect") redirect(decision.to);
-    if (decision.type === "forbidden") forbidden();
   }
 
   const nav = session && !session.mustChangePassword ? visibleNav(session.roles) : [];

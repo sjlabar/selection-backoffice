@@ -18,6 +18,7 @@ describe("navigation", () => {
         "/expenses",
         "/parties",
         "/production",
+        "/reports/pnl",
         "/import",
         "/users",
       ],
@@ -37,6 +38,7 @@ describe("navigation", () => {
       "/expenses",
       "/parties",
       "/production",
+      "/reports/pnl",
       "/import",
       "/users",
     ]);
@@ -72,6 +74,7 @@ describe("navigation", () => {
       "Lots late at a stage",
       "Typed SKU cost awaiting approval",
       "Wastage HIGH",
+      "Monthly profit and loss",
       "Open review items",
       "Cutover reconcile",
       "Last import run",
