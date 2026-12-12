@@ -81,9 +81,11 @@ type PlannedLine = {
 
 // Shopify may open an order as Placed, or as Cancelled when it is already
 // cancelled. It may cancel Placed or Confirmed. Confirmed, Dispatched,
-// Delivered, and Returned are not copied from fulfillment. Remitted, the
+// Delivered, and Returned are not copied from fulfillment. A cancel after
+// dispatch keeps the status and opens shopify_cancel_reviews. Remitted, the
 // courier-returned flag, CN, and stock are not written here.
 const SHOPIFY_CAN_CANCEL: readonly OrderStatus[] = ["placed", "confirmed"];
+const SHOPIFY_CANCEL_REVIEW: readonly OrderStatus[] = ["dispatched", "delivered", "returned"];
 
 export function shopifyApplyError(error: unknown): ShopifyOrderError | null {
   if (error instanceof ShopifyOrderError) return error;
@@ -254,6 +256,9 @@ export async function upsertShopifyOrder(
   const orderDate = await orderDateOf(client, existing.id);
   const storedLines = await lockLines(client, existing.id);
   const planned = await planLines(client, mapped, storedLines, orderDate);
+  if (openedCancelled && SHOPIFY_CANCEL_REVIEW.includes(existing.status)) {
+    await ensureShopifyCancelReview(client, existing.id, existing.status, mapped);
+  }
   const same =
     !willCancel &&
     sameText(existing.shopify_order_id, mapped.shopifyOrderId) &&
@@ -662,6 +667,20 @@ function reviewReason(raw: string): "blank_or_missing" | "bad_format" | "not_in_
   if (!norm || norm === "SKU MISSING") return "blank_or_missing";
   if (!parseSkuCode(raw)) return "bad_format";
   return "not_in_sku_master";
+}
+
+async function ensureShopifyCancelReview(
+  client: Sql,
+  orderId: string,
+  keptStatus: OrderStatus,
+  mapped: MappedShopifyOrder,
+): Promise<void> {
+  await client.query(
+    `INSERT INTO shopify_cancel_reviews (order_id, shopify_order_id, kept_status, cancelled_at)
+     VALUES ($1::bigint, $2::bigint, $3::order_status, $4::timestamptz)
+     ON CONFLICT (order_id) DO NOTHING`,
+    [orderId, mapped.shopifyOrderId, keptStatus, mapped.cancelledAt],
+  );
 }
 
 async function insertHistory(

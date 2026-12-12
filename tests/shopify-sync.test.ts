@@ -9,6 +9,7 @@ import {
   type ShopifyOrderTopic,
 } from "../src/lib/shopify-hmac";
 import { mapRestOrder, tagsHaveCancelPending } from "../src/lib/shopify-map";
+import { ShopifyMapError, resolveShopifyCancelReview } from "../src/lib/shopify-mapping";
 import { acceptShopifyWebhook } from "../src/lib/shopify-order";
 import {
   ORDER_LINE_ITEMS,
@@ -20,6 +21,7 @@ import {
   shopifyOrderSearch,
   type ShopifyFetch,
 } from "../src/lib/shopify-graphql";
+import { PRODUCT_VARIANTS, PRODUCTS_CATALOG } from "../src/lib/shopify-products";
 
 loadLocalEnv();
 const databaseUrl = process.env.DATABASE_URL;
@@ -179,8 +181,13 @@ describe("shopify poll request", () => {
   it("refuses a mutation and does not call fetch", async () => {
     assertReadOnlyShopifyDocument(ORDERS_UPDATED_SINCE, "OrdersUpdatedSince");
     assertReadOnlyShopifyDocument(ORDER_LINE_ITEMS, "OrderLineItems");
+    assertReadOnlyShopifyDocument(PRODUCTS_CATALOG, "ProductsCatalog");
+    assertReadOnlyShopifyDocument(PRODUCT_VARIANTS, "ProductVariants");
     assert.match(ORDERS_UPDATED_SINCE, /sortKey: UPDATED_AT/);
+    assert.match(PRODUCTS_CATALOG, /inventoryItem/);
     assert.doesNotMatch(ORDERS_UPDATED_SINCE, /\bmutation\b/i);
+    assert.doesNotMatch(PRODUCTS_CATALOG, /\bmutation\b/i);
+    assert.doesNotMatch(PRODUCT_VARIANTS, /\bmutation\b/i);
     let called = false;
     const fetchImpl: ShopifyFetch = async () => {
       called = true;
@@ -493,6 +500,10 @@ describe("shopify order sync", { skip: databaseUrl ? false : "DATABASE_URL is no
     );
     assert.equal(cancelled.rows[0]?.status, "cancelled");
     assert.match(cancelled.rows[0]?.source_detail ?? "", /orders\/cancelled/);
+    assert.equal(
+      await count(`SELECT count(*)::int AS n FROM shopify_cancel_reviews WHERE order_id = $1::bigint`, [id]),
+      0,
+    );
     await client.query("SET CONSTRAINTS ALL IMMEDIATE");
   });
 
@@ -565,6 +576,14 @@ describe("shopify order sync", { skip: databaseUrl ? false : "DATABASE_URL is no
         [id],
       ),
       0,
+    );
+    assert.equal(
+      await count(
+        `SELECT count(*)::int AS n FROM shopify_cancel_reviews
+         WHERE order_id = $1::bigint AND status = 'open' AND kept_status = 'dispatched'`,
+        [id],
+      ),
+      1,
     );
     assert.equal(await count(`SELECT count(*)::int AS n FROM stock_movements`), stockBefore);
     assert.equal(await count(`SELECT count(*)::int AS n FROM shipments`), shipmentsBefore);
@@ -711,6 +730,154 @@ describe("shopify order sync", { skip: databaseUrl ? false : "DATABASE_URL is no
     );
     assert.equal(await count(`SELECT count(*)::int AS n FROM skus`), skusBefore);
     assert.ok((result.linesUnmatched ?? 0) >= 2);
+    await client.query("SET CONSTRAINTS ALL IMMEDIATE");
+  });
+
+  it("opens one cancel review after dispatch and resolves it without changing status", async () => {
+    await ensureSku();
+    await accept(restOrder(), "wh-review-create");
+    const found = await client.query<{ id: string }>(
+      `SELECT id::text AS id FROM orders WHERE shopify_order_id = 9180001`,
+    );
+    const id = found.rows[0]?.id;
+    assert.ok(id);
+    await advance(id, "placed", "confirmed");
+    await dispatchByHand(id);
+    await accept(
+      restOrder({ cancelled_at: "2026-11-09T08:00:00+05:00" }),
+      "wh-review-cancel",
+      "orders/cancelled",
+    );
+    await accept(
+      restOrder({ cancelled_at: "2026-11-09T08:00:00+05:00" }),
+      "wh-review-cancel-again",
+      "orders/cancelled",
+    );
+    const open = await client.query<{ id: string; status: string }>(
+      `SELECT r.id::text AS id, o.status::text AS status
+       FROM shopify_cancel_reviews AS r
+       JOIN orders AS o ON o.id = r.order_id
+       WHERE r.order_id = $1::bigint AND r.status = 'open'`,
+      [id],
+    );
+    assert.equal(open.rows.length, 1);
+    assert.equal(open.rows[0]?.status, "dispatched");
+    const actor = await client.query<{ id: string }>(
+      `SELECT id::text AS id FROM users WHERE email = 'dispatch.placeholder@selection.pk'`,
+    );
+    const actorId = actor.rows[0]?.id;
+    assert.ok(actorId);
+    const reviewId = open.rows[0]?.id;
+    assert.ok(reviewId);
+    const resolved = await resolveShopifyCancelReview(client, { reviewId, actorId });
+    assert.equal(resolved.orderNo, "#9180");
+    const after = await client.query<{ status: string; review: string; reason: string }>(
+      `SELECT o.status::text AS status, r.status AS review, a.reason
+       FROM orders AS o
+       JOIN shopify_cancel_reviews AS r ON r.order_id = o.id
+       JOIN audit_log AS a ON a.table_name = 'orders' AND a.row_id = o.id AND a.changed_by = $2::bigint
+       WHERE o.id = $1::bigint`,
+      [id, actorId],
+    );
+    assert.equal(after.rows[0]?.status, "dispatched");
+    assert.equal(after.rows[0]?.review, "resolved");
+    assert.equal(after.rows[0]?.reason, "shopify cancel review resolved");
+    await accept(
+      restOrder({ cancelled_at: "2026-11-09T08:00:00+05:00" }),
+      "wh-review-cancel-third",
+      "orders/cancelled",
+    );
+    assert.equal(
+      await count(
+        `SELECT count(*)::int AS n FROM shopify_cancel_reviews WHERE order_id = $1::bigint AND status = 'open'`,
+        [id],
+      ),
+      0,
+    );
+    await assert.rejects(
+      () => resolveShopifyCancelReview(client, { reviewId, actorId }),
+      (error: unknown) => error instanceof ShopifyMapError && /not open/.test(error.message),
+    );
+
+    const deliveredOrder = restOrder({
+      id: 9182001,
+      admin_graphql_api_id: "gid://shopify/Order/9182001",
+      name: "#9185",
+      phone: "03009182001",
+      customer: {
+        id: 91821001,
+        admin_graphql_api_id: "gid://shopify/Customer/91821001",
+        first_name: "Hira",
+        last_name: "Example",
+        phone: "03009182001",
+      },
+      shipping_address: { name: "Hira Example", phone: "03009182001", city: "Lahore", address1: "1 Example" },
+      line_items: [restLine({ id: 91822001, admin_graphql_api_id: "gid://shopify/LineItem/91822001" })],
+    });
+    const deliveredCreate = await accept(deliveredOrder, "wh-delivered-create");
+    assert.equal(deliveredCreate.body.ok, true);
+    const deliveredId = (
+      await client.query<{ id: string }>(`SELECT id::text AS id FROM orders WHERE order_no = '#9185'`)
+    ).rows[0]?.id;
+    assert.ok(deliveredId);
+    await advance(deliveredId, "placed", "confirmed");
+    await dispatchByHand(deliveredId);
+    await advance(deliveredId, "dispatched", "delivered");
+    const deliveredCancel = await accept(
+      { ...deliveredOrder, cancelled_at: "2026-11-10T08:00:00+05:00" },
+      "wh-delivered-cancel",
+      "orders/cancelled",
+    );
+    assert.equal(deliveredCancel.body.ok, true);
+    const delivered = await client.query<{ status: string; kept: string }>(
+      `SELECT o.status::text AS status, r.kept_status::text AS kept
+       FROM orders AS o
+       JOIN shopify_cancel_reviews AS r ON r.order_id = o.id
+       WHERE o.id = $1::bigint`,
+      [deliveredId],
+    );
+    assert.equal(delivered.rows[0]?.status, "delivered");
+    assert.equal(delivered.rows[0]?.kept, "delivered");
+
+    const returnedOrder = restOrder({
+      id: 9182002,
+      admin_graphql_api_id: "gid://shopify/Order/9182002",
+      name: "#9186",
+      phone: "03009182002",
+      customer: {
+        id: 91821002,
+        admin_graphql_api_id: "gid://shopify/Customer/91821002",
+        first_name: "Sana",
+        last_name: "Example",
+        phone: "03009182002",
+      },
+      shipping_address: { name: "Sana Example", phone: "03009182002", city: "Multan", address1: "2 Example" },
+      line_items: [restLine({ id: 91822002, admin_graphql_api_id: "gid://shopify/LineItem/91822002" })],
+    });
+    const returnedCreate = await accept(returnedOrder, "wh-returned-create");
+    assert.equal(returnedCreate.body.ok, true);
+    const returnedId = (
+      await client.query<{ id: string }>(`SELECT id::text AS id FROM orders WHERE order_no = '#9186'`)
+    ).rows[0]?.id;
+    assert.ok(returnedId);
+    await advance(returnedId, "placed", "confirmed");
+    await dispatchByHand(returnedId);
+    await advance(returnedId, "dispatched", "returned");
+    const returnedCancel = await accept(
+      { ...returnedOrder, cancelled_at: "2026-11-11T08:00:00+05:00" },
+      "wh-returned-cancel",
+      "orders/cancelled",
+    );
+    assert.equal(returnedCancel.body.ok, true);
+    const returned = await client.query<{ status: string; kept: string }>(
+      `SELECT o.status::text AS status, r.kept_status::text AS kept
+       FROM orders AS o
+       JOIN shopify_cancel_reviews AS r ON r.order_id = o.id
+       WHERE o.id = $1::bigint`,
+      [returnedId],
+    );
+    assert.equal(returned.rows[0]?.status, "returned");
+    assert.equal(returned.rows[0]?.kept, "returned");
     await client.query("SET CONSTRAINTS ALL IMMEDIATE");
   });
 });

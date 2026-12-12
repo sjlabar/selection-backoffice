@@ -34,6 +34,7 @@
 // | run_import            | Y | Y |   |   |   |
 // | view_cutover          | Y | Y |   |   |   |
 // | view_shopify_sync     | Y | Y |   |   |   |
+// | edit_shopify_sync     | Y | Y |   |   |   |  map a variant or line; resolve a cancel review
 //
 // Approvals (expenses, stock adjustments, opening counts, SKU cost, duplicates)
 // are Owner and Manager. A person cannot approve their own row unless they hold
@@ -75,6 +76,7 @@ export const PERMISSION_CODES = [
   "run_import",
   "view_cutover",
   "view_shopify_sync",
+  "edit_shopify_sync",
 ] as const;
 
 export type Permission = (typeof PERMISSION_CODES)[number];
@@ -113,6 +115,7 @@ export const PERMISSION_ROLES: Record<Permission, readonly RoleCode[]> = {
   run_import: ["owner", "manager"],
   view_cutover: ["owner", "manager"],
   view_shopify_sync: ["owner", "manager"],
+  edit_shopify_sync: ["owner", "manager"],
 };
 
 export const ROLE_GRANTS: Record<RoleCode, readonly Permission[]> = {

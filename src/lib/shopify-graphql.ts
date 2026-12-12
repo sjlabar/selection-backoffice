@@ -61,7 +61,12 @@ query OrderLineItems($id: ID!, $cursor: String) {
 }
 `;
 
-const READ_ONLY_OPERATIONS = new Set(["OrdersUpdatedSince", "OrderLineItems"]);
+const READ_ONLY_OPERATIONS = new Set([
+  "OrdersUpdatedSince",
+  "OrderLineItems",
+  "ProductsCatalog",
+  "ProductVariants",
+]);
 
 export type ShopifyFetch = (
   url: string,
