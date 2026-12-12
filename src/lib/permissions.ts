@@ -35,6 +35,8 @@
 // | view_cutover          | Y | Y |   |   |   |
 // | view_shopify_sync     | Y | Y |   |   |   |
 // | edit_shopify_sync     | Y | Y |   |   |   |  map a variant or line; resolve a cancel review; stock push switch
+// | view_courier_tracking | Y | Y |   |   |   |  last sync, errors, unknown statuses
+// | edit_courier_tracking | Y | Y |   |   |   |  api_enabled toggle; map an unknown status
 //
 // Approvals (expenses, stock adjustments, opening counts, SKU cost, duplicates)
 // are Owner and Manager. A person cannot approve their own row unless they hold
@@ -77,6 +79,8 @@ export const PERMISSION_CODES = [
   "view_cutover",
   "view_shopify_sync",
   "edit_shopify_sync",
+  "view_courier_tracking",
+  "edit_courier_tracking",
 ] as const;
 
 export type Permission = (typeof PERMISSION_CODES)[number];
@@ -116,6 +120,8 @@ export const PERMISSION_ROLES: Record<Permission, readonly RoleCode[]> = {
   view_cutover: ["owner", "manager"],
   view_shopify_sync: ["owner", "manager"],
   edit_shopify_sync: ["owner", "manager"],
+  view_courier_tracking: ["owner", "manager"],
+  edit_courier_tracking: ["owner", "manager"],
 };
 
 export const ROLE_GRANTS: Record<RoleCode, readonly Permission[]> = {

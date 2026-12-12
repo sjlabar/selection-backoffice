@@ -59,6 +59,8 @@ function liveCount(tile: HomeTile, counts: HomeCounts | null): number | null {
       return counts.costs_waiting;
     case "wastageHigh":
       return counts.wastage_high;
+    case "unknownCourierStatuses":
+      return counts.unknown_courier_statuses;
     default:
       return null;
   }

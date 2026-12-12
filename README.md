@@ -39,9 +39,10 @@ pnpm shopify:sync -- --since=2026-11-01
 pnpm shopify:sync-products
 pnpm shopify:push-stock
 pnpm shopify:push-stock -- --apply
+pnpm couriers:sync-tracking
 ```
 
-`--apply` writes the rows. A dry run does not. `pnpm shopify:sync` reads orders, and `pnpm shopify:sync-products` reads products and variants, from the Shopify Admin API. Both need `SHOPIFY_STORE_DOMAIN` and `SHOPIFY_ADMIN_TOKEN`. `pnpm shopify:push-stock` logs the available quantity and does not call Shopify. `--apply` also needs `SHOPIFY_LOCATION_ID` and the global stock-push switch on. None of these commands run in CI, and the tests mock HTTP. The SKU import does not post stock movements. The orders import writes customers, orders, and lines, and does not create shipments or stock movements. Shipments and returns run after those orders are applied. They set historical statuses directly and post no stock. Opening stock `--apply` saves a submitted count and still posts no stock. A manager or the owner approves the count on the Opening count screen, and that approval is what posts opening balances. The example files are synthetic (`EXAMPLE:` rows). Remove them with `pnpm db:purge-example` before a real import.
+`--apply` writes the rows. A dry run does not. `pnpm shopify:sync` reads orders, and `pnpm shopify:sync-products` reads products and variants, from the Shopify Admin API. Both need `SHOPIFY_STORE_DOMAIN` and `SHOPIFY_ADMIN_TOKEN`. `pnpm shopify:push-stock` logs the available quantity and does not call Shopify. `--apply` also needs `SHOPIFY_LOCATION_ID` and the global stock-push switch on. `pnpm couriers:sync-tracking` reads tracking for accounts that have been turned on. It does not book or cancel. None of these commands run in CI, and the tests mock HTTP. The SKU import does not post stock movements. The orders import writes customers, orders, and lines, and does not create shipments or stock movements. Shipments and returns run after those orders are applied. They set historical statuses directly and post no stock. Opening stock `--apply` saves a submitted count and still posts no stock. A manager or the owner approves the count on the Opening count screen, and that approval is what posts opening balances. The example files are synthetic (`EXAMPLE:` rows). Remove them with `pnpm db:purge-example` before a real import.
 
 `pnpm db:seed` inserts a few SKUs in the `SEL-900x` / `S10-9001` range, a few orders numbered `#9001`, `#9002`, and `M-9001` onward, example shipments on loadsheets `LS-EX-9001` and `LS-EX-9002`, one example not-found scan in batch `R-EX-9001`, example courier statements `EX-MP-9001`, `EX-LEO-9001`, and `EX-PX-9001`, example expenses (two matching transport bills, a draft, an approved rent, a printing cost with no lot, a Meta daily spend of 100 with its tax, a recurring rent draft, and a printing cost on example lot `L-EX-001`), and a synthetic October 2026 profit and loss month (`#9010`, `M-EX-9011` onward, statements `EX-PNL-`, bills `W-EX-9010` onward). Example lots are `L-EX-001` (late at printing) and `L-EX-002` (packed, typed cost waiting). `#9002` is marked returned by the courier and is not received in the warehouse. `#9007` is delivered COD that the courier has not paid. Every example row is marked `EXAMPLE:` or uses an `LS-EX-` / `R-EX-` / `EX-` number. They are not the stock sheet, the order sheet, a courier portal export, or the Expenses tab. Remove them before a real import:
 
@@ -152,7 +153,7 @@ The example seed stores one webhook (`example-webhook-9001`), one order poll and
 
 ## Dispatch
 
-Couriers are M&P, Leopards, TCS, PostEx, Trax, and Sonic. All six are active. There is no Other. Leopards has the COD account `203628`, the Multan account `MX01`, and the non-COD account `7001`. Trax account `002272` is seeded. M&P account `18A675` is seeded. `7001` and `002272` are the account numbers the owner gave on 10 Dec 2026. They are setup rows, so `pnpm db:purge-example` leaves them in place. Charge rules and courier APIs are not in this step.
+Couriers are M&P, Leopards, TCS, PostEx, Trax, and Sonic. All six are active. There is no Other. Leopards has the COD account `203628`, the Multan account `MX01`, and the non-COD account `7001`. Trax account `002272` is seeded. M&P account `18A675` is seeded. `7001` and `002272` are the account numbers the owner gave on 10 Dec 2026. They are setup rows, so `pnpm db:purge-example` leaves them in place. Charge rules are not in this step. Tracking is read-only and off until an account is turned on.
 
 A CN is typed by hand. Booking leaves the order Confirmed. The order becomes Dispatched only when `hand_over_loadsheet` or `hand_over_hand_delivery` runs, in the same transaction as the `order_status_history` row (`change_source = courier`). Prepaid orders may be handed over with the CN still blank (`cn_pending`). COD orders need a CN before that handover. Hand delivery has no courier and no CN, and the note is required. A CN is unique per courier. The pattern on `couriers.cn_pattern` is a warning on the screen, not a database block.
 
@@ -164,7 +165,38 @@ Dispatch writes store the signed-in user. A negative-stock override is allowed o
 
 Handover posts one `sale_dispatch` movement per order line that has a SKU (`source_key = order_line:<id>:dispatch`). The same key does not post twice. A line with no SKU is skipped. Outgoing stock that would go below zero is blocked unless a manager or the owner overrides it with a reason.
 
-`courier_charge_rules`, `shipment_tracking_events`, and `courier_status_map` are not created yet. Estimates and a tracking inbox belong with courier payments and later tracking. Phase 1 does not call a courier.
+`courier_charge_rules` is not created yet. Estimates still belong with courier payments. Tracking events and the status map are in. See Courier tracking below.
+
+## Courier tracking
+
+`/dispatch/tracking` is Owner and Manager (`view_courier_tracking`). Turning an account on, or mapping an unknown wording, needs `edit_courier_tracking`. Warehouse and the order team do not open it. Tracking is off on every account until someone turns it on. The credential prefix stored on the account is an environment variable name. The secret is not stored in the database.
+
+```bash
+pnpm couriers:sync-tracking
+```
+
+The same function is `syncCourierTracking` for a later schedule. One run picks active shipments that are not delivered, returned, cancelled, or lost, batches CNs per account, and calls that courier's tracking adapter. Events are stored with `source = 'api'`. The same shipment, time, wording, and location is not stored twice. A verified row in `courier_status_map` sets the shipment status forward only. Spec 4.5 then updates the order: pickup, in transit, and out for delivery become Dispatched and post `sale_dispatch` once; Delivered becomes Delivered; Returned sets `courier_returned_at` and leaves the order Dispatched, so it shows on the returned-by-courier list. Payment status is never set from tracking. A wording that is not in the verified map is stored and listed for review. It is not guessed. Mapping it on the page writes a courier-specific verified row and applies the same rule. A late scan after Delivered is stored and does not move the shipment backward. Stock that would go below zero is reported on that CN and does not apply the status. The next run tries again.
+
+Accounts with `api_enabled = false` are skipped. A turned-on account with a missing variable is skipped and the run names the variable, not a value. Retries use backoff on HTTP 429 and 5xx. Calls to one account are spaced out. Each run is a row in `courier_tracking_sync_runs`, with one row per account.
+
+Env vars, with no real values in the repo. `PREFIX` is `courier_accounts.api_credential_ref`.
+
+- `PREFIX_API_KEY`, `PREFIX_API_PASSWORD` — Leopards.
+- `PREFIX_TOKEN` — PostEx.
+- `PREFIX_API_KEY` — Trax.
+- `PREFIX_CLIENT_ID`, `PREFIX_CLIENT_SECRET` — TCS. The sync exchanges these for a bearer token and does not store the token.
+- `PREFIX_USERNAME`, `PREFIX_PASSWORD` — M&P.
+
+Optional URL overrides. Leave them unset to use the default. Several defaults are marked TODO-verify in the adapter file and should be checked before that account is turned on.
+
+- `LEOPARDS_TRACK_URL` — default `https://merchantapi.leopardscourier.com/api/trackBookedPacket/format/json/`. TODO-verify: older docs use `new.leopardscod.com`. TODO-verify: `packet_list` and `Tracking Detail`, and the batch cap (this sends 10).
+- `POSTEX_TRACK_URL` — default `https://api.postex.pk/services/integration/api/order/v1/track-bulk-order`. Header `token`. TODO-verify: the guide's JSON body versus the `TrackingNumbers` query this sends, the history field names, and the zone on `updatedAt` (no zone is read as Asia/Karachi). Cap 10.
+- `TRAX_TRACK_URL` — default `https://sonic.pk/api/shipment/track`. TODO-verify: path, `tracking_number` plus `type=0`, the `Authorization` header (the key, not Bearer), and `details.tracking_history`. sonic.pk is Trax's portal. It is not the Sonic courier. Sonic has no adapter. One CN per call.
+- `TCS_AUTH_URL` — default `https://ociconnect.tcscourier.com/auth/api/auth`.
+- `TCS_TRACK_URL` — default `https://ociconnect.tcscourier.com/tracking/api/Tracking/GetDynamicTrackDetail`. The COD API guide says GET with a JSON body `{ "consignee": ["CN"] }`. TODO-verify: GET versus POST, and whether more than one CN is accepted. This sends one.
+- `MNP_TRACK_URL` — default `https://mnpcourier.com/mycodapi/api/Tracking/ConsignmentTracking`. TODO-verify: the path against M&P's swagger. Public wrappers POST `{ username, password, consignment }` and read `shipment.trackingHistory`. One CN per call.
+
+The example seed stores one tracking event and one unknown wording, `Hub scan pending review`, on `M-9001`, plus a sync run whose note starts with `EXAMPLE:`. No courier was called. Remove them with `pnpm db:purge-example`. Tests use fake payloads and a mocked `fetch`. They do not call a courier.
 
 ## Stock
 

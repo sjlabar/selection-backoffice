@@ -23,6 +23,7 @@ const ROUTE_RULES: readonly RouteRule[] = [
   { prefix: "/orders", permission: "view_orders" },
   { prefix: "/products", permission: "view_products" },
   { prefix: "/stock", permission: "view_stock" },
+  { prefix: "/dispatch/tracking", permission: "view_courier_tracking" },
   { prefix: "/dispatch", permission: "view_dispatch" },
   { prefix: "/returns", permission: "view_returns" },
   { prefix: "/payments", permission: "view_payments" },

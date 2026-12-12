@@ -1647,3 +1647,92 @@ WHERE o.order_no = '#9009'
   AND o.status IN ('dispatched', 'delivered', 'returned')
   AND o.shopify_order_id IS NOT NULL
 ON CONFLICT (order_id) DO NOTHING;
+
+-- Example tracking inbox. No courier was called. The wording is not in the verified map.
+INSERT INTO shipment_tracking_events (
+  shipment_id, event_at, courier_status_raw, mapped_status, location, source, event_key, recorded_by
+)
+SELECT
+  s.id,
+  timestamptz '2026-11-12 11:00:00+05',
+  'Hub scan pending review',
+  NULL,
+  'Lahore',
+  'api',
+  'example:m-9001:hub-scan',
+  u.id
+FROM shipments AS s
+JOIN shipment_orders AS so ON so.shipment_id = s.id AND so.is_active
+JOIN orders AS o ON o.id = so.order_id
+JOIN users AS u ON u.email = 'dispatch.placeholder@selection.pk'
+WHERE o.order_no = 'M-9001'
+  AND NOT EXISTS (
+    SELECT 1 FROM shipment_tracking_events AS e WHERE e.event_key = 'example:m-9001:hub-scan'
+  );
+
+INSERT INTO courier_status_reviews (
+  courier_id, courier_status_raw, sample_cn, sample_shipment_id, notes
+)
+SELECT
+  c.id,
+  'Hub scan pending review',
+  s.cn,
+  s.id,
+  'EXAMPLE: wording was not in courier_status_map'
+FROM couriers AS c
+JOIN shipments AS s ON s.courier_id = c.id
+JOIN shipment_orders AS so ON so.shipment_id = s.id AND so.is_active
+JOIN orders AS o ON o.id = so.order_id
+WHERE c.code = 'leopards'
+  AND o.order_no = 'M-9001'
+  AND NOT EXISTS (
+    SELECT 1
+    FROM courier_status_reviews AS r
+    WHERE r.courier_id = c.id
+      AND r.status_norm = 'hub scan pending review'
+  );
+
+UPDATE shipments AS s
+SET last_tracking_sync_at = timestamptz '2026-11-12 11:05:00+05'
+FROM shipment_orders AS so
+JOIN orders AS o ON o.id = so.order_id
+WHERE so.shipment_id = s.id
+  AND o.order_no = 'M-9001'
+  AND s.last_tracking_sync_at IS NULL;
+
+INSERT INTO courier_tracking_sync_runs (
+  started_at, finished_at, status, trigger, shipments_considered, events_inserted,
+  events_duplicate, unknown_statuses, http_calls, accounts_skipped, error_summary, notes
+)
+SELECT
+  timestamptz '2026-11-12 11:05:00+05',
+  timestamptz '2026-11-12 11:05:00+05',
+  'finished',
+  'cli',
+  1, 1, 0, 1, 0, 0,
+  'EXAMPLE: tracking sync did not call a courier',
+  'EXAMPLE: tracking sync did not call a courier'
+WHERE NOT EXISTS (
+  SELECT 1 FROM courier_tracking_sync_runs
+  WHERE notes = 'EXAMPLE: tracking sync did not call a courier'
+);
+
+INSERT INTO courier_tracking_sync_accounts (
+  run_id, courier_account_id, status, shipments_picked, events_inserted,
+  events_duplicate, unknown_statuses, http_calls, error_summary, started_at, finished_at
+)
+SELECT
+  r.id,
+  a.id,
+  'finished',
+  1, 1, 0, 1, 0,
+  'EXAMPLE: tracking sync did not call a courier',
+  r.started_at,
+  r.finished_at
+FROM courier_tracking_sync_runs AS r
+JOIN couriers AS c ON c.code = 'leopards'
+JOIN courier_accounts AS a ON a.courier_id = c.id AND a.account_no = '203628'
+WHERE r.notes = 'EXAMPLE: tracking sync did not call a courier'
+  AND NOT EXISTS (
+    SELECT 1 FROM courier_tracking_sync_accounts AS s WHERE s.run_id = r.id
+  );

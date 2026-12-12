@@ -58,6 +58,7 @@ export type HomeCounts = {
   lots_late: number;
   costs_waiting: number;
   wastage_high: number;
+  unknown_courier_statuses: number;
 };
 
 export async function listSkus(includeCost = false): Promise<SkuListRow[]> {
@@ -133,7 +134,8 @@ export async function homeCounts(): Promise<HomeCounts> {
         SELECT count(*)::int
         FROM lot_wastage AS w
         WHERE w.wastage_pct > (SELECT value::numeric FROM app_settings WHERE key = 'lot_wastage_high_pct')
-      ) AS wastage_high
+      ) AS wastage_high,
+      (SELECT count(*)::int FROM courier_status_reviews WHERE status = 'open') AS unknown_courier_statuses
   `);
   return (
     rows[0] ?? {
@@ -166,6 +168,7 @@ export async function homeCounts(): Promise<HomeCounts> {
       lots_late: 0,
       costs_waiting: 0,
       wastage_high: 0,
+      unknown_courier_statuses: 0,
     }
   );
 }
