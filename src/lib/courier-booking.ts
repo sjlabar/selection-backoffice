@@ -379,7 +379,8 @@ async function saveApiShipment(
     const inserted = await client.query(
       `
       SELECT book_api_shipment(
-        $1::bigint[], $2::bigint, $3::bigint, $4, $5::bigint, $6, $7, $8::smallint, $9::integer, $10
+        $1::bigint[], $2::bigint, $3::bigint, $4::text, $5::bigint, $6::text, $7::text,
+        $8::smallint, $9::integer, $10::text
       )::text AS id
       `,
       [
@@ -711,7 +712,7 @@ export async function generateApiLoadsheet(
   await client.query("SAVEPOINT api_sheet");
   try {
     const created = await client.query(
-      `SELECT create_loadsheet($1::bigint, $2::bigint, $3::bigint, NULL, $4)::text AS id`,
+      `SELECT create_loadsheet($1::bigint, $2::bigint, $3::bigint, NULL::text, $4::text)::text AS id`,
       [text(first.courier_id), text(first.account_id), input.actorId, result.challanNo],
     );
     const loadsheetId = text(created.rows[0]?.id);

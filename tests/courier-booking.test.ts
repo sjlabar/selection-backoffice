@@ -890,13 +890,13 @@ describe("courier API booking rules", { skip: databaseUrl ? false : "DATABASE_UR
         ARRAY[$1::bigint],
         (SELECT courier_id FROM courier_accounts WHERE id = $2::bigint),
         $2::bigint,
-        '100000920012',
+        '100000920012'::text,
         $3::bigint,
-        NULL,
-        NULL,
-        1,
+        NULL::text,
+        NULL::text,
+        1::smallint,
         500,
-        'Lahore'
+        'Lahore'::text
       )
       `,
       [orderId, accountId, user],
@@ -930,13 +930,13 @@ describe("courier API booking rules", { skip: databaseUrl ? false : "DATABASE_UR
         ARRAY[$1::bigint],
         (SELECT courier_id FROM courier_accounts WHERE id = $2::bigint),
         $2::bigint,
-        'MX7592000113',
+        'MX7592000113'::text,
         $3::bigint,
-        'ref-113',
-        NULL,
-        1,
+        'ref-113'::text,
+        NULL::text,
+        1::smallint,
         500,
-        'Lahore'
+        'Lahore'::text
       )
       `,
       [orderId, accountId, user],
@@ -973,13 +973,13 @@ describe("courier API booking rules", { skip: databaseUrl ? false : "DATABASE_UR
         ARRAY[$1::bigint],
         (SELECT courier_id FROM courier_accounts WHERE id = $2::bigint),
         $2::bigint,
-        '150000920014',
+        '150000920014'::text,
         $3::bigint,
-        NULL,
-        NULL,
-        1,
+        NULL::text,
+        NULL::text,
+        1::smallint,
         500,
-        'Lahore'
+        'Lahore'::text
       )
       `,
       [traxOrder, traxAccount, user],
