@@ -236,6 +236,7 @@ describe("opening stock import", { skip: databaseUrl ? false : "DATABASE_URL is 
     const reviews = await count("stock_opening_review");
     const movements = await count("stock_movements");
     const skus = await count("skus");
+    const syncs = await count("shopify_inventory_sync");
     const result = await runOpeningStockImport(client, {
       filePath: EXAMPLE_CSV,
       mode: "dry_run",
@@ -262,12 +263,13 @@ describe("opening stock import", { skip: databaseUrl ? false : "DATABASE_URL is 
     assert.equal(await count("stock_opening_review"), reviews);
     assert.equal(await count("stock_movements"), movements);
     assert.equal(await count("skus"), skus);
-    assert.equal(await count("shopify_inventory_sync"), 0);
+    assert.equal(await count("shopify_inventory_sync"), syncs);
   });
 
   it("apply saves a submitted count and approval posts once", async () => {
     const movementsBefore = await count("stock_movements");
     const skusBefore = await count("skus");
+    const syncsBefore = await count("shopify_inventory_sync");
     const onHand = await client.query<{ qty: number }>(`
       SELECT coalesce(sum(m.qty), 0)::int AS qty
       FROM stock_movements AS m
@@ -288,7 +290,7 @@ describe("opening stock import", { skip: databaseUrl ? false : "DATABASE_URL is 
     assert.ok(first.sessionId);
     assert.equal(await count("stock_movements"), movementsBefore);
     assert.equal(await count("skus"), skusBefore);
-    assert.equal(await count("shopify_inventory_sync"), 0);
+    assert.equal(await count("shopify_inventory_sync"), syncsBefore);
 
     const session = await client.query<{ status: string; source_name: string }>(
       `SELECT status::text, source_name FROM stock_count_sessions WHERE id = $1::bigint`,
@@ -428,7 +430,7 @@ describe("opening stock import", { skip: databaseUrl ? false : "DATABASE_URL is 
     });
     assert.equal(again.rowsUnchanged, 15);
     assert.equal(await count("stock_movements"), movementsBefore + 3);
-    assert.equal(await count("shopify_inventory_sync"), 0);
+    assert.equal(await count("shopify_inventory_sync"), syncsBefore);
 
     const sync = await client.query<{ value: string }>(
       `SELECT value FROM app_settings WHERE key = 'shopify_inventory_sync_enabled'`,

@@ -26,7 +26,8 @@
     "import:courier-statement": "tsx scripts/import-courier-statement.ts",
     "import:parties": "tsx scripts/import-parties.ts",
     "shopify:sync": "tsx scripts/shopify-sync.ts",
-    "shopify:sync-products": "tsx scripts/shopify-sync-products.ts"
+    "shopify:sync-products": "tsx scripts/shopify-sync-products.ts",
+    "shopify:push-stock": "tsx scripts/shopify-push-stock.ts"
   },
   "dependencies": {
     "@node-rs/argon2": "^2.2.2",

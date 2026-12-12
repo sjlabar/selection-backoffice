@@ -70,6 +70,7 @@ async function main(): Promise<void> {
       await client.query(`
         DELETE FROM shopify_inventory_sync
         WHERE sku_id IN (SELECT id FROM skus WHERE notes LIKE 'EXAMPLE:%')
+           OR coalesce(last_error, '') LIKE 'EXAMPLE:%'
       `);
 
       await client.query("ALTER TABLE return_scans DISABLE TRIGGER return_scans_append_only");

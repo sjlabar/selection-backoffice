@@ -1,6 +1,6 @@
 # Selection.pk back office
 
-Internal app for Selection.pk, a fabric and suits shop. Money is PKR. Dates are shown in Asia/Karachi. This repository is Phase 1 plus courier payments: the app shell, users and roles, products and SKUs, orders, dispatch, stock movements, the warehouse returns scan, history importers, opening stock, the cutover reconcile screen, and COD settlement statements. CN entry on the dispatch screen is manual. The Shopify stock push is an outbox and stays off until opening-stock review rows are resolved. The importer reads a local CSV or XLSX file. It does not talk to Shopify, courier portals, or Google Sheets. Shopify sync is a separate read-only path: order webhooks, `pnpm shopify:sync`, and `pnpm shopify:sync-products`. Those commands only send GraphQL queries.
+Internal app for Selection.pk, a fabric and suits shop. Money is PKR. Dates are shown in Asia/Karachi. This repository is Phase 1 plus courier payments: the app shell, users and roles, products and SKUs, orders, dispatch, stock movements, the warehouse returns scan, history importers, opening stock, the cutover reconcile screen, and COD settlement statements. CN entry on the dispatch screen is manual. The Shopify stock push stays off until opening-stock review rows are resolved. The importer reads a local CSV or XLSX file. It does not talk to Shopify, courier portals, or Google Sheets. Order webhooks, `pnpm shopify:sync`, and `pnpm shopify:sync-products` only send GraphQL queries. `pnpm shopify:push-stock` is a dry run until `--apply`, which sets Shopify available for linked SKUs.
 
 Hosting later is a normal Node server (`next start`) plus Postgres 17. The database uses only core Postgres, so it can move between hosts with a dump and restore.
 
@@ -37,9 +37,11 @@ pnpm import:parties -- --file examples/parties.example.csv
 pnpm import:parties -- --file examples/parties.example.csv --apply
 pnpm shopify:sync -- --since=2026-11-01
 pnpm shopify:sync-products
+pnpm shopify:push-stock
+pnpm shopify:push-stock -- --apply
 ```
 
-`--apply` writes the rows. A dry run does not. `pnpm shopify:sync` reads orders, and `pnpm shopify:sync-products` reads products and variants, from the Shopify Admin API. Both need `SHOPIFY_STORE_DOMAIN` and `SHOPIFY_ADMIN_TOKEN`. They do not run in CI, and the tests mock HTTP. The SKU import does not post stock movements. The orders import writes customers, orders, and lines, and does not create shipments or stock movements. Shipments and returns run after those orders are applied. They set historical statuses directly and post no stock. Opening stock `--apply` saves a submitted count and still posts no stock. A manager or the owner approves the count on the Opening count screen, and that approval is what posts opening balances. The example files are synthetic (`EXAMPLE:` rows). Remove them with `pnpm db:purge-example` before a real import.
+`--apply` writes the rows. A dry run does not. `pnpm shopify:sync` reads orders, and `pnpm shopify:sync-products` reads products and variants, from the Shopify Admin API. Both need `SHOPIFY_STORE_DOMAIN` and `SHOPIFY_ADMIN_TOKEN`. `pnpm shopify:push-stock` logs the available quantity and does not call Shopify. `--apply` also needs `SHOPIFY_LOCATION_ID` and the global stock-push switch on. None of these commands run in CI, and the tests mock HTTP. The SKU import does not post stock movements. The orders import writes customers, orders, and lines, and does not create shipments or stock movements. Shipments and returns run after those orders are applied. They set historical statuses directly and post no stock. Opening stock `--apply` saves a submitted count and still posts no stock. A manager or the owner approves the count on the Opening count screen, and that approval is what posts opening balances. The example files are synthetic (`EXAMPLE:` rows). Remove them with `pnpm db:purge-example` before a real import.
 
 `pnpm db:seed` inserts a few SKUs in the `SEL-900x` / `S10-9001` range, a few orders numbered `#9001`, `#9002`, and `M-9001` onward, example shipments on loadsheets `LS-EX-9001` and `LS-EX-9002`, one example not-found scan in batch `R-EX-9001`, example courier statements `EX-MP-9001`, `EX-LEO-9001`, and `EX-PX-9001`, example expenses (two matching transport bills, a draft, an approved rent, a printing cost with no lot, a Meta daily spend of 100 with its tax, a recurring rent draft, and a printing cost on example lot `L-EX-001`), and a synthetic October 2026 profit and loss month (`#9010`, `M-EX-9011` onward, statements `EX-PNL-`, bills `W-EX-9010` onward). Example lots are `L-EX-001` (late at printing) and `L-EX-002` (packed, typed cost waiting). `#9002` is marked returned by the courier and is not received in the warehouse. `#9007` is delivered COD that the courier has not paid. Every example row is marked `EXAMPLE:` or uses an `LS-EX-` / `R-EX-` / `EX-` number. They are not the stock sheet, the order sheet, a courier portal export, or the Expenses tab. Remove them before a real import:
 
@@ -118,8 +120,9 @@ Online order detail stays on Shopify. This app keeps a working copy keyed by `sh
 Env vars, with no real values in the repo:
 
 - `SHOPIFY_STORE_DOMAIN` — the `*.myshopify.com` host. A custom domain is rejected.
-- `SHOPIFY_ADMIN_TOKEN` — Admin API token. Assumed scopes are `read_orders`, `read_products`, `read_customers`, and `read_inventory` (the product poll reads each variant's inventory item id). `read_all_orders` is not requested, so an order poll older than Shopify's default 60-day window can come back empty.
+- `SHOPIFY_ADMIN_TOKEN` — Admin API token. Assumed scopes for the read path are `read_orders`, `read_products`, `read_customers`, and `read_inventory` (the product poll reads each variant's inventory item id). Stock push apply adds `write_inventory`. `read_all_orders` is not requested, so an order poll older than Shopify's default 60-day window can come back empty.
 - `SHOPIFY_WEBHOOK_SECRET` — HMAC secret for `orders/create`, `orders/updated`, and `orders/cancelled`.
+- `SHOPIFY_LOCATION_ID` — numeric id of the Shopify location that is the warehouse. Stock push apply sets available there. Leave it blank until that location is chosen.
 
 The webhook is `POST /api/shopify/webhooks/orders`. It checks `X-Shopify-Hmac-Sha256` before it stores anything. The raw body is stored once per `X-Shopify-Webhook-Id`. A repeat of that id does not apply again. A topic this app does not handle is acknowledged and ignored.
 
@@ -127,7 +130,7 @@ The webhook is `POST /api/shopify/webhooks/orders`. It checks `X-Shopify-Hmac-Sh
 pnpm shopify:sync -- --since=2026-11-01
 ```
 
-`--since` is midnight in Asia/Karachi when it is a date. The poll pages `orders` by `updated_at` through the Admin GraphQL API (`2026-10`). The client refuses a mutation or a subscription before any request is sent. It does not open Google Sheets or a courier portal.
+`--since` is midnight in Asia/Karachi when it is a date. The poll pages `orders` by `updated_at` through the Admin GraphQL API (`2026-10`). The order client refuses a mutation or a subscription before any request is sent. The stock push uses a separate client that allows only `inventorySetQuantities` and a read of available at the warehouse location. Neither client opens Google Sheets or a courier portal.
 
 Mapping:
 
@@ -141,11 +144,11 @@ Mapping:
 pnpm shopify:sync-products
 ```
 
-The product poll reads the catalogue (active, draft, and archived) through the same Admin API. It sends no mutations. A variant is stored on a SKU only when its SKU text matches `skus.sku_code` or `sku_aliases.alias_norm`: `products.shopify_product_id`, `skus.shopify_variant_id`, and `skus.shopify_inventory_item_id`. A miss, or a match that would replace a different variant id, goes to `shopify_variant_reviews`. No product and no SKU is created. One SKU keeps one variant id. If the product already has a different Shopify product id, the variant can still be linked and the product id is left as it is. The query reads `inventoryItem.id`, so the token needs `read_inventory` as well as `read_products`. A token that cannot read that field fails the poll. Stock is not pushed.
+The product poll reads the catalogue (active, draft, and archived) through the same Admin API. It sends no mutations. A variant is stored on a SKU only when its SKU text matches `skus.sku_code` or `sku_aliases.alias_norm`: `products.shopify_product_id`, `skus.shopify_variant_id`, and `skus.shopify_inventory_item_id`. A miss, or a match that would replace a different variant id, goes to `shopify_variant_reviews`. No product and no SKU is created. One SKU keeps one variant id. If the product already has a different Shopify product id, the variant can still be linked and the product id is left as it is. The query reads `inventoryItem.id`, so the token needs `read_inventory` as well as `read_products`. A token that cannot read that field fails the poll. This command does not push stock.
 
 `/shopify` lists order polls, product polls, webhook events, unmatched variants, unmatched lines, and cancel-after-dispatch reviews. Owner and Manager can open it (`view_shopify_sync`). Linking a variant or a line, and resolving a cancel review, need `edit_shopify_sync` (Owner and Manager). The link stores the Shopify ids, writes a `sku_aliases` row with source `shopify` when the text is a new spelling, and fills `sku_id` on waiting order lines with that text. The audit log records who did it. Blank text and `SKU missing` are not saved as an alias: that line alone is linked, so every missing line is not given the same SKU. The picker lists active SKUs. A discontinued SKU is rejected.
 
-The example seed stores one webhook (`example-webhook-9001`), one order poll and one product poll whose summaries start with `EXAMPLE:`, one unmatched variant (`EXAMPLE: chiffon not in the SKU list`), and one cancel review on `#9009`. Remove them with `pnpm db:purge-example`. Tests use fake payloads and a mocked `fetch`. They do not call Shopify.
+The example seed stores one webhook (`example-webhook-9001`), one order poll and one product poll whose summaries start with `EXAMPLE:`, one unmatched variant (`EXAMPLE: chiffon not in the SKU list`), one cancel review on `#9009`, and stock-push rows for `SEL-9001A` (a sent quantity, a failed row, and one pending row) using fake inventory item `90010002`. Remove them with `pnpm db:purge-example`. Tests use fake payloads and a mocked `fetch`. They do not call Shopify.
 
 ## Dispatch
 
@@ -175,9 +178,17 @@ An adjustment is pending until a manager or the owner approves it. Pending and r
 
 `return_receipt` is posted by the warehouse scan. Sellable pieces use source key `return_line:<id>:sellable` into Warehouse. Damaged pieces use `return_line:<id>:damaged` into Damaged. `mark_courier_returned` does not post one.
 
-`shopify_inventory_sync` is an outbox. A trigger queues a SKU after a sellable movement or an open-demand change, and only when `app_settings.shopify_inventory_sync_enabled` is `true`. The seeded value is `false`, so example data queues nothing. Open rows in `stock_opening_review` block turning that switch on. The stock push does not call Shopify and does not store a token. Order sync is separate, read-only, and uses env vars rather than this outbox.
+`shopify_inventory_sync` is the queue and the log. A trigger queues a SKU after a sellable movement or an open-demand change, and only when `app_settings.shopify_inventory_sync_enabled` is `true`. The seeded value is `false`. Open rows in `stock_opening_review` block turning that switch on. Turning it on, or linking a SKU, queues a first push. The quantity sent is `GREATEST(qty_available, 0)` at send time: warehouse on hand minus placed and confirmed demand. A damaged or production location does not change it. Dispatch lowers on hand and leaves open demand by the same amount, so the pushed number stays the same. The push is an absolute set of Shopify available (`inventorySetQuantities`, `changeFromQuantity: null`), so a Shopify order that already reduced Shopify available is overwritten with the software's number.
 
-The stock screen lists on hand, open demand, and available, with search. A SKU page lists its movements. Adjustments are requested and approved on their own screen. The request and the decision store the signed-in user. SKU cost is on that page only for the Owner.
+```bash
+pnpm shopify:push-stock
+pnpm shopify:push-stock -- --apply
+pnpm shopify:push-stock -- --apply --reconcile
+```
+
+Dry run logs each linked SKU and does not call Shopify. `--apply` sends only when the switch is on, and only for SKUs with `shopify_inventory_item_id`. Example SKUs (`EXAMPLE:` notes) are skipped. Several changes to one SKU inside the debounce (default 60 seconds) stay one queue row. A failed send waits with backoff and is marked failed after 5 tries. A Shopify rate limit puts the row back without using up a try. Reconcile reads Shopify available at `SHOPIFY_LOCATION_ID` and queues a set when it differs. Every sent row stores the quantity. `/shopify/stock` shows the queue, the last pushes, the failures, and the on/off switch for the Owner and the Manager. The token is not stored in the database.
+
+The stock screen lists on hand, open demand, and available, with search. A SKU page lists its movements. Adjustments are requested and approved on their own screen. The request and the decision store the signed-in user. SKU cost is on that page only for the Owner. The stock-push switch, queue, and log are on `/shopify/stock`.
 
 ## Returns
 

@@ -34,7 +34,7 @@
 // | run_import            | Y | Y |   |   |   |
 // | view_cutover          | Y | Y |   |   |   |
 // | view_shopify_sync     | Y | Y |   |   |   |
-// | edit_shopify_sync     | Y | Y |   |   |   |  map a variant or line; resolve a cancel review
+// | edit_shopify_sync     | Y | Y |   |   |   |  map a variant or line; resolve a cancel review; stock push switch
 //
 // Approvals (expenses, stock adjustments, opening counts, SKU cost, duplicates)
 // are Owner and Manager. A person cannot approve their own row unless they hold

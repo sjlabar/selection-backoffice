@@ -136,7 +136,8 @@ export default async function ShopifySyncPage({
         <p className="muted">
           Uses <code>SHOPIFY_STORE_DOMAIN</code> and <code>SHOPIFY_ADMIN_TOKEN</code>. Webhooks use{" "}
           <code>SHOPIFY_WEBHOOK_SECRET</code>. Both commands only send GraphQL queries. They do not
-          open Google Sheets or a courier portal, and they do not push stock.
+          open Google Sheets or a courier portal. Stock is a separate push:{" "}
+          <Link href="/shopify/stock">Shopify stock push</Link>.
         </p>
       </section>
 
