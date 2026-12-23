@@ -9,6 +9,7 @@ import { leopardsAdapter, LEOPARDS_TRACK_URL } from "../src/lib/couriers/leopard
 import { mnpAdapter, MNP_TRACK_URL } from "../src/lib/couriers/mnp";
 import { postexAdapter, POSTEX_TRACK_URL } from "../src/lib/couriers/postex";
 import { tcsAdapter, TCS_AUTH_URL, TCS_TRACK_URL } from "../src/lib/couriers/tcs";
+import { trackingAdapter } from "../src/lib/couriers/index";
 import { traxAdapter, TRAX_TRACK_URL } from "../src/lib/couriers/trax";
 import { parsePktTimestamp } from "../src/lib/couriers/time";
 import type { CourierSecrets, TrackContext } from "../src/lib/couriers/types";
@@ -227,6 +228,8 @@ describe("courier tracking adapters", () => {
     assertTrackingRead(calls[0]?.url ?? "");
     assert.equal(results[0]?.events[0]?.courierStatusRaw, "Shipment - Booked");
     assert.equal(TRAX_TRACK_URL, "https://sonic.pk/api/shipment/track");
+    assert.equal(trackingAdapter("sonic"), traxAdapter);
+    assert.equal(trackingAdapter("trax"), traxAdapter);
   });
 
   it("tracks TCS checkpoints after the auth call", async () => {
@@ -789,6 +792,74 @@ describe("courier tracking sync", { skip: databaseUrl ? false : "DATABASE_URL is
       [skuId],
     );
     assert.equal(posted.rows[0]?.n, 1);
+  });
+
+  it("tracks a Sonic-labelled parcel through the Trax adapter and leaves Trax tracking unchanged", async () => {
+    await silenceOtherAccounts();
+    const accountId = await openAccount("trax", "EX-TRACK-SONIC", "TRAX_EX_SONIC");
+    const sonicCourier = await courier("sonic");
+    const sonicOrder = await confirmedOrder("#919201", "03009192001");
+    const traxOrder = await confirmedOrder("#919202", "03009192002");
+    const user = await actor();
+    await client.query(
+      `INSERT INTO order_lines (order_id, line_no, qty, sku_text_raw) VALUES ($1::bigint, 1, 1, 'EXAMPLE: tracking line')`,
+      [sonicOrder],
+    );
+    const sonicShipment = await client.query<{ id: string }>(
+      `
+      SELECT book_shipment(
+        ARRAY[$1::bigint], 'courier'::delivery_method, $2::bigint, $3::bigint, '150000919201', false, NULL, $4::bigint
+      )::text AS id
+      `,
+      [sonicOrder, sonicCourier, accountId, user],
+    );
+    const traxShipment = await book(traxOrder, accountId, "150000919202");
+    const labelled = await client.query<{ code: string }>(
+      `SELECT c.code FROM shipments AS s JOIN couriers AS c ON c.id = s.courier_id WHERE s.id = $1::bigint`,
+      [sonicShipment.rows[0]?.id],
+    );
+    assert.equal(labelled.rows[0]?.code, "sonic");
+
+    const { fetchImpl, calls } = createFetch((call) => {
+      assert.equal(new URL(call.url).host, "courier.test");
+      const cn = new URL(call.url).searchParams.get("tracking_number") ?? "";
+      return {
+        status: 200,
+        body: JSON.stringify({
+          status: 0,
+          details: {
+            tracking_number: cn,
+            tracking_history: [{ status: "Shipment - Booked", date_time: "2026-11-12 10:00:00", location: "Lahore" }],
+          },
+        }),
+      };
+    });
+    const summary = await run(fetchImpl, {
+      TRAX_TRACK_URL: "https://courier.test/trax/shipment/track",
+      TRAX_EX_SONIC_API_KEY: "fixture-trax-key",
+    });
+    assert.equal(summary.accountsSkipped, 0);
+    assert.equal(calls.length, 2);
+    assert.equal(calls.every((call) => call.headers.authorization === "fixture-trax-key"), true);
+    const events = await client.query<{ cn: string; raw: string }>(
+      `
+      SELECT s.cn, e.courier_status_raw AS raw
+      FROM shipment_tracking_events AS e
+      JOIN shipments AS s ON s.id = e.shipment_id
+      WHERE s.id IN ($1::bigint, $2::bigint)
+      ORDER BY s.cn
+      `,
+      [sonicShipment.rows[0]?.id, traxShipment],
+    );
+    assert.deepEqual(events.rows, [
+      { cn: "150000919201", raw: "Shipment - Booked" },
+      { cn: "150000919202", raw: "Shipment - Booked" },
+    ]);
+    const switches = await client.query<{ api_enabled: boolean; booking: boolean }>(
+      `SELECT api_enabled, booking_api_enabled AS booking FROM courier_accounts WHERE account_no = '002272'`,
+    );
+    assert.equal(switches.rows[0]?.api_enabled, false);
+    assert.equal(switches.rows[0]?.booking, false);
   });
 
   it("does not call a courier when the credential variable is missing", async () => {

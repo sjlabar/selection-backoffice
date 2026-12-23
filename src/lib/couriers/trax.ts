@@ -23,7 +23,7 @@ import {
   type TrackShipmentResult,
 } from "@/lib/couriers/types";
 
-// Trax's merchant portal is sonic.pk. That host is Trax, not the Sonic courier.
+// Trax's merchant portal is sonic.pk. Sonic and Trax are the same courier.
 // TODO-verify: path, query (`tracking_number`, `type=0`), and auth header.
 // Public write-ups disagree. The default is GET /api/shipment/track with the
 // API key in Authorization, not Bearer. Override with TRAX_TRACK_URL.

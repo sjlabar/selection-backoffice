@@ -1,5 +1,6 @@
 import { WAREHOUSE_ACTOR_EMAIL } from "@/lib/actors";
 import { normalizeCn } from "@/lib/cn";
+import { canonicalCourierCode } from "@/lib/courier-sheet";
 import { readCourierCredentials } from "@/lib/couriers/credentials";
 import { redactSecrets } from "@/lib/couriers/http";
 import { trackingAdapter } from "@/lib/couriers/index";
@@ -147,13 +148,20 @@ async function loadAccounts(client: SqlClient): Promise<AccountRow[]> {
 async function loadShipments(client: SqlClient, accountId: string): Promise<ShipmentRow[]> {
   const result = await client.query(
     `
-    SELECT id::text AS id, cn
-    FROM shipments
-    WHERE courier_account_id = $1::bigint
-      AND delivery_method = 'courier'
-      AND cn IS NOT NULL
-      AND status IN ('booked', 'picked_up', 'in_transit', 'out_for_delivery')
-    ORDER BY id
+    SELECT s.id::text AS id, s.cn
+    FROM shipments AS s
+    JOIN courier_accounts AS a ON a.id = $1::bigint
+    WHERE s.delivery_method = 'courier'
+      AND s.cn IS NOT NULL
+      AND s.status IN ('booked', 'picked_up', 'in_transit', 'out_for_delivery')
+      AND (
+        s.courier_account_id = a.id
+        OR (
+          s.courier_account_id IS NULL
+          AND canonical_courier_id(s.courier_id) = canonical_courier_id(a.courier_id)
+        )
+      )
+    ORDER BY s.id
     `,
     [accountId],
   );
@@ -248,7 +256,7 @@ async function syncAccount(
     };
   }
   const ref = account.api_credential_ref ?? "";
-  const creds = readCourierCredentials(account.courier_code, ref, ctx.env);
+  const creds = readCourierCredentials(canonicalCourierCode(account.courier_code), ref, ctx.env);
   if (!creds.ok) {
     const message =
       creds.missing.length > 0

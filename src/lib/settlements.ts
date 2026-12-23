@@ -167,7 +167,8 @@ export async function listCourierTotals(): Promise<CourierTotal[]> {
            coalesce(sum(st.gross_cod_collected), 0)::text AS cod
     FROM couriers AS c
     LEFT JOIN courier_settlements AS st
-      ON st.courier_id = c.id AND st.status <> 'voided'
+      ON canonical_courier_id(st.courier_id) = c.id AND st.status <> 'voided'
+    WHERE c.alias_of_id IS NULL
     GROUP BY c.id
     ORDER BY c.name
   `);

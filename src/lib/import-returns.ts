@@ -1,6 +1,6 @@
 import path from "node:path";
 import { OWNER_ACTOR_EMAIL } from "@/lib/actors";
-import { cnLooksIncomplete, mapCourierText, normalizeReturnCn } from "@/lib/courier-sheet";
+import { canonicalCourierCode, cnLooksIncomplete, mapCourierText, normalizeReturnCn } from "@/lib/courier-sheet";
 import { headerKey } from "@/lib/import-skus";
 import {
   RETURN_STOCK_NOTE,
@@ -313,8 +313,10 @@ function decide(
   }
 
   let matches = existing.byCn.get(cnNorm) ?? [];
-  if (known) {
-    const narrowed = matches.filter((match) => match.courierId === known);
+  if (known && mapped.kind === "courier") {
+    const narrowed = matches.filter(
+      (match) => canonicalCourierCode(match.courierCode ?? "") === mapped.code,
+    );
     if (narrowed.length > 0) matches = narrowed;
     else if (matches.length > 0) flags.push("courier_mismatch");
   }
@@ -632,7 +634,12 @@ async function loadExisting(client: SqlClient, sourceName: string): Promise<Retu
   return {
     links: new Map(links.rows.map((row) => [row.source_key, row.content_sha256])),
     byCn,
-    couriersByCode: new Map(couriers.rows.map((row) => [row.code, row.id])),
+    couriersByCode: (() => {
+      const map = new Map(couriers.rows.map((row) => [row.code, row.id]));
+      const traxId = map.get("trax");
+      if (traxId) map.set("sonic", traxId);
+      return map;
+    })(),
     openQueue: new Set(queue.rows.map((row) => row.cn_norm)),
   };
 }

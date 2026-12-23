@@ -79,6 +79,8 @@ describe("shipment and return sheet decisions", () => {
     assert.deepEqual(mapCourierText("Postex"), { kind: "courier", code: "postex" });
     assert.deepEqual(mapCourierText("PostEx"), { kind: "courier", code: "postex" });
     assert.deepEqual(mapCourierText("M&P"), { kind: "courier", code: "mnp" });
+    assert.deepEqual(mapCourierText("Sonic"), { kind: "courier", code: "trax" });
+    assert.deepEqual(mapCourierText("Trax"), { kind: "courier", code: "trax" });
     assert.deepEqual(mapCourierText("Other"), { kind: "other" });
     assert.deepEqual(mapCourierText("Hand Delivered"), { kind: "hand" });
     assert.deepEqual(mapCourierText("DHL"), { kind: "unknown" });

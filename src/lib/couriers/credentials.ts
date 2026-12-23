@@ -1,3 +1,4 @@
+import { canonicalCourierCode } from "@/lib/courier-sheet";
 import type { CourierCode, CourierSecrets } from "@/lib/couriers/types";
 
 const FIELDS: Record<CourierCode, readonly string[]> = {
@@ -11,7 +12,8 @@ const FIELDS: Record<CourierCode, readonly string[]> = {
 const REF_NAME = /^[A-Z][A-Z0-9_]{1,63}$/;
 
 export function credentialFields(code: string): readonly string[] | null {
-  if (code in FIELDS) return FIELDS[code as CourierCode];
+  const canonical = canonicalCourierCode(code);
+  if (canonical in FIELDS) return FIELDS[canonical as CourierCode];
   return null;
 }
 

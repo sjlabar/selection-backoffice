@@ -13,6 +13,7 @@ import {
   resolveExampleFlag,
   type SqlClient,
 } from "@/lib/import-run";
+import { canonicalCourierCode } from "@/lib/courier-sheet";
 import { parseMoney } from "@/lib/import-skus";
 import { ImportFileError, readLocalExport } from "@/lib/spreadsheet";
 import {
@@ -144,7 +145,7 @@ export function parseSettlementImportArgs(
     if (token === "--courier" || token.startsWith("--courier=")) {
       const value = take("--courier");
       if (!value.ok) return value;
-      courier = value.value.trim().toLowerCase();
+      courier = canonicalCourierCode(value.value.trim().toLowerCase());
       continue;
     }
     if (token === "--account" || token.startsWith("--account=")) {
@@ -621,7 +622,7 @@ async function loadCodPaid(client: SqlClient, courierId: string): Promise<Set<st
   const rows = await client.query<{ cn_norm: string }>(
     `SELECT cn_norm
      FROM settlement_lines
-     WHERE courier_id = $1
+     WHERE canonical_courier_id(courier_id) = canonical_courier_id($1::bigint)
        AND line_type = 'cod_payment'
        AND cod_collected > 0
        AND NOT is_void`,
@@ -638,7 +639,7 @@ async function loadMatches(client: SqlClient, courierId: string, lines: PlannedL
   const shipments = await client.query<{ cn: string; id: string; cod_amount: string }>(
     `SELECT cn, id::text AS id, cod_amount::text AS cod_amount
      FROM shipments
-     WHERE courier_id = $1 AND cn = ANY($2::text[])`,
+     WHERE canonical_courier_id(courier_id) = canonical_courier_id($1::bigint) AND cn = ANY($2::text[])`,
     [courierId, cns],
   );
   const byCn = new Map<string, { id: string; cod: string }[]>();
@@ -653,7 +654,7 @@ async function loadMatches(client: SqlClient, courierId: string, lines: PlannedL
      FROM shipments AS s
      JOIN shipment_orders AS so ON so.shipment_id = s.id AND so.is_active
      JOIN orders AS o ON o.id = so.order_id AND o.deleted_at IS NULL
-     WHERE s.courier_id = $1 AND s.cn_pending`,
+     WHERE canonical_courier_id(s.courier_id) = canonical_courier_id($1::bigint) AND s.cn_pending`,
     [courierId],
   );
   const pendingOrders = new Set(pending.rows.map((row) => row.order_no.replace(/^#/, "")));
@@ -668,7 +669,7 @@ async function loadMatches(client: SqlClient, courierId: string, lines: PlannedL
   const refHits = new Set<string>();
   if (refs.length > 0) {
     const reverse = await client.query<{ cn: string }>(
-      `SELECT cn FROM shipments WHERE courier_id = $1 AND cn = ANY($2::text[])`,
+      `SELECT cn FROM shipments WHERE canonical_courier_id(courier_id) = canonical_courier_id($1::bigint) AND cn = ANY($2::text[])`,
       [courierId, refs],
     );
     for (const row of reverse.rows) refHits.add(row.cn);
@@ -1092,7 +1093,10 @@ function queueReason(codes: string[]): string {
 async function shipmentId(client: SqlClient, courierId: string, cn: string | null): Promise<string | null> {
   if (!cn) return null;
   const rows = await client.query<{ id: string }>(
-    `SELECT id::text AS id FROM shipments WHERE courier_id = $1 AND cn = $2`,
+    `SELECT id::text AS id FROM shipments
+     WHERE canonical_courier_id(courier_id) = canonical_courier_id($1::bigint) AND cn = $2
+     ORDER BY id
+     LIMIT 1`,
     [courierId, cn],
   );
   return rows.rows[0]?.id ?? null;
