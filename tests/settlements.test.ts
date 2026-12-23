@@ -131,6 +131,18 @@ describe("courier statement sheet", () => {
     ]);
     assert.equal(dry.ok, true);
     if (dry.ok) assert.equal(dry.args.mode, "dry_run");
+    const sonic = parseSettlementImportArgs([
+      "--file",
+      "examples/courier-trax.example.csv",
+      "--courier",
+      "sonic",
+      "--account",
+      "002272",
+      "--statement-ref",
+      "EX-SONIC",
+    ]);
+    assert.equal(sonic.ok, true);
+    if (sonic.ok) assert.equal(sonic.args.courier, "trax");
     const replaced = parseSettlementImportArgs([
       "--file",
       "examples/courier-mp.example.csv",

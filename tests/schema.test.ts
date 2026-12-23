@@ -875,6 +875,25 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
       WHERE c.code = 'trax'
     `);
     assert.deepEqual(trax.rows, [{ account_no: "002272", account_type: "cod" }]);
+    const alias = await client.query<{ sonic: string; trax: string; same: boolean }>(`
+      SELECT sonic.code AS sonic, trax.code AS trax,
+             canonical_courier_id(sonic.id) = trax.id AS same
+      FROM couriers AS sonic
+      JOIN couriers AS trax ON trax.id = sonic.alias_of_id
+      WHERE sonic.code = 'sonic'
+    `);
+    assert.deepEqual(alias.rows, [{ sonic: "sonic", trax: "trax", same: true }]);
+    const sonicAccounts = await client.query(
+      `SELECT 1 FROM courier_accounts AS a JOIN couriers AS c ON c.id = a.courier_id WHERE c.code = 'sonic'`,
+    );
+    assert.equal(sonicAccounts.rowCount, 0);
+    const switches = await client.query<{ api_enabled: boolean; booking_api_enabled: boolean }>(`
+      SELECT a.api_enabled, a.booking_api_enabled
+      FROM courier_accounts AS a
+      JOIN couriers AS c ON c.id = a.courier_id
+      WHERE c.code = 'trax' AND a.account_no = '002272'
+    `);
+    assert.deepEqual(switches.rows, [{ api_enabled: false, booking_api_enabled: false }]);
 
     const samples = ["  mx7590000099 ", "'564152699000001", "  ", ""];
     for (const sample of samples) {

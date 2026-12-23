@@ -2,6 +2,7 @@ import path from "node:path";
 import { OWNER_ACTOR_EMAIL } from "@/lib/actors";
 import { normalizeCn } from "@/lib/cn";
 import {
+  canonicalCourierCode,
   cnKey,
   cnPatternWarns,
   historyShipmentStatus,
@@ -626,7 +627,8 @@ async function loadExisting(
   }>(
     `SELECT c.id::text AS id, c.code, c.cn_pattern, a.id::text AS account_id, a.cn_prefix
      FROM couriers AS c
-     LEFT JOIN courier_accounts AS a ON a.courier_id = c.id AND a.is_active
+     LEFT JOIN courier_accounts AS a
+       ON canonical_courier_id(a.courier_id) = canonical_courier_id(c.id) AND a.is_active
      WHERE c.is_active
      ORDER BY c.code, a.account_no`,
   );
@@ -673,6 +675,8 @@ async function loadExisting(
     if (row.account_id) current.accounts.push({ id: row.account_id, prefix: row.cn_prefix });
     couriersByCode.set(row.code, current);
   }
+  const trax = couriersByCode.get("trax");
+  if (trax) couriersByCode.set("sonic", trax);
 
   return {
     kind,
@@ -680,7 +684,7 @@ async function loadExisting(
     links: new Map(links.rows.map((row) => [row.source_key, row.content_sha256])),
     ordersBySourceKey,
     couriersByCode,
-    takenCn: new Set(taken.rows.map((row) => cnKey(row.code, row.cn))),
+    takenCn: new Set(taken.rows.map((row) => cnKey(canonicalCourierCode(row.code), row.cn))),
     ordersWithShipment: new Set(busy.rows.map((row) => row.order_id)),
   };
 }

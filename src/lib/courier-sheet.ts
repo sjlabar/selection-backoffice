@@ -28,8 +28,13 @@ const COURIER_CODES: Record<string, string> = {
   "post ex": "postex",
   tcs: "tcs",
   trax: "trax",
-  sonic: "sonic",
+  sonic: "trax",
 };
+
+// Sonic and Trax are one courier. Sheet text "Sonic" maps to Trax.
+export function canonicalCourierCode(code: string): string {
+  return code === "sonic" ? "trax" : code;
+}
 
 const COURIER_NAMES: Record<string, string> = {
   mnp: "M&P",

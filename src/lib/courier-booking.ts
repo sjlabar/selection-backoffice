@@ -1,4 +1,5 @@
 import { normalizeCn } from "@/lib/cn";
+import { canonicalCourierCode } from "@/lib/courier-sheet";
 import { bookingAdapter } from "@/lib/couriers/index";
 import { readCourierCredentials } from "@/lib/couriers/credentials";
 import { redactSecrets } from "@/lib/couriers/http";
@@ -341,7 +342,7 @@ async function duplicateMessage(client: SqlClient, courierId: string, cn: string
     FROM shipments AS s
     LEFT JOIN shipment_orders AS so ON so.shipment_id = s.id AND so.is_active
     LEFT JOIN orders AS o ON o.id = so.order_id
-    WHERE s.courier_id = $1::bigint
+    WHERE canonical_courier_id(s.courier_id) = canonical_courier_id($1::bigint)
       AND s.cn = normalize_cn($2)
     `,
     [courierId, cn],
@@ -446,7 +447,11 @@ async function bookGroup(
       failed: { orderNos, error: `${account.courier_name} has no booking API. Type the CN.` },
     };
   }
-  const credentials = readCourierCredentials(account.courier_code, account.api_credential_ref ?? "", ctx.env);
+  const credentials = readCourierCredentials(
+    canonicalCourierCode(account.courier_code),
+    account.api_credential_ref ?? "",
+    ctx.env,
+  );
   if (!credentials.ok) {
     const names = credentials.missing.length > 0 ? credentials.missing.join(", ") : "the credential prefix";
     return { booked: null, failed: { orderNos, error: `${names} is not set.` } };
@@ -587,13 +592,14 @@ export async function cancelApiBooking(
   const adapter = bookingAdapter(text(row.courier_code));
   if (!adapter) return { ok: false, error: `${text(row.courier_name)} has no booking API.` };
   const ctx = callContext(options);
-  if (!adapter.supportsCancel && text(row.courier_code) === "tcs" && !ctx.env.TCS_CANCEL_URL?.trim()) {
+  const cancelCode = canonicalCourierCode(text(row.courier_code));
+  if (!adapter.supportsCancel && cancelCode === "tcs" && !ctx.env.TCS_CANCEL_URL?.trim()) {
     return { ok: false, error: "TCS cancel is not called until TCS_CANCEL_URL is set." };
   }
-  if (!adapter.supportsCancel && text(row.courier_code) !== "tcs") {
+  if (!adapter.supportsCancel && cancelCode !== "tcs") {
     return { ok: false, error: `${text(row.courier_name)} cancel is not available. The booking stays.` };
   }
-  const credentials = readCourierCredentials(text(row.courier_code), text(row.api_credential_ref), ctx.env);
+  const credentials = readCourierCredentials(cancelCode, text(row.api_credential_ref), ctx.env);
   if (!credentials.ok) {
     return { ok: false, error: `${credentials.missing.join(", ") || "the credential prefix"} is not set.` };
   }
@@ -682,7 +688,7 @@ export async function generateApiLoadsheet(
   const adapter = bookingAdapter(text(first.courier_code));
   if (!adapter) return { ok: false, error: `${text(first.courier_name)} has no booking API.` };
   const ctx = callContext(options);
-  const code = text(first.courier_code);
+  const code = canonicalCourierCode(text(first.courier_code));
   const configured =
     (code === "trax" && Boolean(ctx.env.TRAX_LOADSHEET_URL?.trim())) ||
     (code === "tcs" && Boolean(ctx.env.TCS_LOADSHEET_URL?.trim()));

@@ -14,7 +14,7 @@ import { mnpAdapter } from "../src/lib/couriers/mnp";
 import { postexAdapter } from "../src/lib/couriers/postex";
 import { tcsAdapter } from "../src/lib/couriers/tcs";
 import { traxAdapter } from "../src/lib/couriers/trax";
-import { cancelSupported, loadsheetSupported } from "../src/lib/couriers/index";
+import { bookingAdapter, cancelSupported, loadsheetSupported } from "../src/lib/couriers/index";
 import type { BookShipmentInput, CourierSecrets, TrackContext } from "../src/lib/couriers/types";
 
 loadLocalEnv();
@@ -295,6 +295,9 @@ describe("courier booking adapters", () => {
     assert.equal(result.log, null);
     assert.equal(loadsheetSupported("trax", testEnv()), false);
     assert.equal(loadsheetSupported("trax", testEnv({ TRAX_LOADSHEET_URL: "https://courier.test/trax/load" })), true);
+    assert.equal(bookingAdapter("sonic"), traxAdapter);
+    assert.equal(bookingAdapter("trax"), traxAdapter);
+    assert.equal(loadsheetSupported("sonic", testEnv()), false);
   });
 
   it("books Trax when the ids are set and treats status 0 as success", async () => {
@@ -1001,6 +1004,94 @@ describe("courier API booking rules", { skip: databaseUrl ? false : "DATABASE_UR
     assert.equal(manual.ok, false);
     if (manual.ok) return;
     assert.match(manual.error, /manual loadsheet/);
+  });
+
+  it("books a Sonic-labelled parcel through the Trax adapter and leaves Trax booking unchanged", async () => {
+    const accountId = await openAccount("trax", "EX-BOOK-SONIC", "TRAX_SONIC");
+    const sonicOrder = await confirmedOrder("#920201", "03009202001");
+    const traxOrder = await confirmedOrder("#920202", "03009202002");
+    const user = await actor();
+    const env = testEnv({
+      TRAX_SONIC_API_KEY: "fixture-trax-key",
+      TRAX_CITIES_URL: "https://courier.test/trax/cities",
+      TRAX_BOOK_URL: "https://courier.test/trax/book",
+      TRAX_PICKUP_ADDRESS_ID: "15",
+      TRAX_PRODUCT_TYPE_ID: "24",
+      TRAX_SERVICE_TYPE_ID: "1",
+      TRAX_SHIPPING_MODE_ID: "1",
+      TRAX_CHARGES_MODE_ID: "4",
+      TRAX_PAYMENT_MODE_COD: "1",
+      TRAX_PAYMENT_MODE_PREPAID: "2",
+    });
+    const { fetchImpl, calls } = createFetch((call) => {
+      if (call.url.includes("/cities")) {
+        return { status: 200, body: JSON.stringify({ status: 0, cities: [{ id: 56, name: "Lahore" }] }) };
+      }
+      const cn = call.body?.includes("#920201") ? "150000920201" : "150000920202";
+      return { status: 200, body: JSON.stringify({ status: 0, message: "booked", tracking_number: cn }) };
+    });
+
+    const sonicBook = await bookingAdapter("sonic")?.bookShipment(
+      { ...parcel, orderRef: "#920201", accountNo: "EX-BOOK-SONIC" },
+      secrets({ API_KEY: "fixture-trax-key" }),
+      ctx(fetchImpl, env),
+    );
+    assert.equal(sonicBook?.ok, true);
+    if (!sonicBook?.ok) return;
+    await client.query(
+      `
+      SELECT book_api_shipment(
+        ARRAY[$1::bigint],
+        (SELECT id FROM couriers WHERE code = 'sonic'),
+        $2::bigint,
+        $3::text,
+        $4::bigint,
+        NULL::text,
+        NULL::text,
+        1::smallint,
+        500,
+        'Lahore'::text
+      )
+      `,
+      [sonicOrder, accountId, sonicBook.cn, user],
+    );
+    const sonicRow = await client.query<{ code: string; account_no: string; source: string }>(
+      `
+      SELECT c.code, a.account_no, s.booking_source::text AS source
+      FROM shipments AS s
+      JOIN couriers AS c ON c.id = s.courier_id
+      JOIN courier_accounts AS a ON a.id = s.courier_account_id
+      WHERE s.cn = '150000920201'
+      `,
+    );
+    assert.deepEqual(sonicRow.rows[0], { code: "sonic", account_no: "EX-BOOK-SONIC", source: "api" });
+
+    const traxOutcome = await bookOrdersViaApi(
+      client,
+      {
+        orderIds: [traxOrder],
+        accountId,
+        mode: "one",
+        pieces: 1,
+        weightGrams: 500,
+        actorId: user,
+        expectedCod: { [traxOrder]: "1500.00" },
+      },
+      { fetch: fetchImpl, env, maxAttempts: 1, backoffMs: 1, gapMs: 0, timeoutMs: 1000 },
+    );
+    assert.equal(traxOutcome.failed.length, 0);
+    assert.equal(traxOutcome.booked[0]?.cn, "150000920202");
+    const traxRow = await client.query<{ code: string }>(
+      `SELECT c.code FROM shipments AS s JOIN couriers AS c ON c.id = s.courier_id WHERE s.cn = '150000920202'`,
+    );
+    assert.equal(traxRow.rows[0]?.code, "trax");
+    assert.equal(calls.every((call) => new URL(call.url).host === "courier.test"), true);
+    assert.equal(calls.some((call) => call.url.includes("/trax/book")), true);
+    const live = await client.query<{ api_enabled: boolean; booking: boolean }>(
+      `SELECT api_enabled, booking_api_enabled AS booking FROM courier_accounts WHERE account_no = '002272'`,
+    );
+    assert.equal(live.rows[0]?.api_enabled, false);
+    assert.equal(live.rows[0]?.booking, false);
   });
 
   it("turns booking on without turning tracking on, and rejects a booking ref on a manual CN", async () => {

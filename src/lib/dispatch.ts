@@ -136,11 +136,12 @@ function actorIdOn(_client: PoolClient, permission: Permission = "book_dispatch"
 export async function cnPatternMismatch(courierId: string, cnRaw: string): Promise<boolean> {
   const rows = await query<{ mismatch: boolean }>(
     `
-    SELECT (normalize_cn($2) !~ cn_pattern) IS TRUE AS mismatch
-    FROM couriers
-    WHERE id = $1::bigint
-      AND cn_pattern IS NOT NULL
-      AND is_active
+    SELECT (normalize_cn($2) !~ canon.cn_pattern) IS TRUE AS mismatch
+    FROM couriers AS c
+    JOIN couriers AS canon ON canon.id = canonical_courier_id(c.id)
+    WHERE c.id = $1::bigint
+      AND canon.cn_pattern IS NOT NULL
+      AND c.is_active
     `,
     [courierId, cnRaw],
   );
@@ -154,7 +155,7 @@ async function duplicateCnMessage(courierId: string, cnRaw: string): Promise<str
     FROM shipments AS s
     LEFT JOIN shipment_orders AS so ON so.shipment_id = s.id AND so.is_active
     LEFT JOIN orders AS o ON o.id = so.order_id
-    WHERE s.courier_id = $1::bigint
+    WHERE canonical_courier_id(s.courier_id) = canonical_courier_id($1::bigint)
       AND s.cn = normalize_cn($2)
     `,
     [courierId, cnRaw],
@@ -175,6 +176,7 @@ export async function getDispatchBoard(): Promise<DispatchBoard> {
       SELECT id::text, code, name, cn_pattern
       FROM couriers
       WHERE is_active
+        AND alias_of_id IS NULL
       ORDER BY name
     `),
     query<AccountOption>(`
@@ -504,7 +506,9 @@ export async function addPendingCn(shipmentId: string, cnRaw: string): Promise<D
 
 export async function courierHasAccounts(courierId: string): Promise<boolean> {
   const rows = await query<{ id: string }>(
-    `SELECT id::text FROM courier_accounts WHERE courier_id = $1::bigint AND is_active LIMIT 1`,
+    `SELECT id::text FROM courier_accounts
+     WHERE canonical_courier_id(courier_id) = canonical_courier_id($1::bigint) AND is_active
+     LIMIT 1`,
     [courierId],
   );
   return rows.length > 0;
