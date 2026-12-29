@@ -87,6 +87,7 @@ export type RunSkuImportOptions = {
   sourceName?: string;
   snapshotTakenAt?: Date;
   example?: boolean;
+  sheetName?: string;
   /** CLI commits. Tests pass false and roll the surrounding transaction back. */
   manageTransaction?: boolean;
 };
@@ -389,7 +390,7 @@ function rowsFromSheet(rows: SheetRow[], headers: HeaderMap & { ok: true }): Sku
 }
 
 export async function runSkuImport(client: SqlClient, options: RunSkuImportOptions): Promise<SkuImportResult> {
-  const file = await readLocalExport(options.filePath);
+  const file = await readLocalExport(options.filePath, { sheet: options.sheetName });
   const example = resolveExampleFlag(file.path, options.sourceName, options.example);
   const sourceName = resolveSourceName(options.sourceName, example);
   const snapshot = options.snapshotTakenAt ?? new Date();

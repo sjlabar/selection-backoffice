@@ -62,6 +62,7 @@ export type SettlementImportArgs = {
   received: boolean;
   sourceName?: string;
   snapshotTakenAt?: Date;
+  sheetName?: string;
 };
 
 export type SettlementImportResult = {
@@ -85,7 +86,8 @@ export function settlementImportUsage(): string {
     "Dry run is the default. It does not connect to a courier portal.",
     "Optional: --statement-date YYYY-MM-DD --period-from --period-to --invoice-no --courier-status",
     "         --net --gross-cod --charges --taxes --adjustments --ibft-fee <deduction> --adjustment <signed> --adjustment-note",
-    "         --kind statement_detail --replace --received --source --snapshot",
+    "         --kind statement_detail --replace --received --source --snapshot --sheet <tab>",
+    "A Leopards cheque .xls that is HTML is read directly. --sheet picks a workbook tab.",
   ].join("\n");
 }
 
@@ -117,6 +119,7 @@ export function parseSettlementImportArgs(
   let received = false;
   let sourceName: string | undefined;
   let snapshot: string | undefined;
+  let sheetName: string | undefined;
 
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i] ?? "";
@@ -257,6 +260,12 @@ export function parseSettlementImportArgs(
       snapshot = value.value;
       continue;
     }
+    if (token === "--sheet" || token.startsWith("--sheet=")) {
+      const value = take("--sheet");
+      if (!value.ok) return value;
+      sheetName = value.value.trim();
+      continue;
+    }
     if (token === "--apply") {
       apply = true;
       continue;
@@ -327,6 +336,7 @@ export function parseSettlementImportArgs(
       received,
       sourceName,
       snapshotTakenAt,
+      sheetName,
     },
   };
 }
@@ -358,7 +368,7 @@ export async function runSettlementImport(
 ): Promise<SettlementImportResult> {
   let file: Awaited<ReturnType<typeof readLocalExport>>;
   try {
-    file = await readLocalExport(options.filePath);
+    file = await readLocalExport(options.filePath, { sheet: options.sheetName });
   } catch (error) {
     if (error instanceof ImportFileError) {
       return {

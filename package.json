@@ -25,6 +25,7 @@
     "import:opening-stock": "tsx scripts/import-opening-stock.ts",
     "import:courier-statement": "tsx scripts/import-courier-statement.ts",
     "import:parties": "tsx scripts/import-parties.ts",
+    "import:expenses": "tsx scripts/import-expenses.ts",
     "shopify:sync": "tsx scripts/shopify-sync.ts",
     "shopify:sync-products": "tsx scripts/shopify-sync-products.ts",
     "shopify:push-stock": "tsx scripts/shopify-push-stock.ts",

@@ -140,6 +140,7 @@ export type RunShipmentImportOptions = {
   ordersSourceName?: string;
   snapshotTakenAt?: Date;
   example?: boolean;
+  sheetName?: string;
   manageTransaction?: boolean;
 };
 
@@ -473,7 +474,7 @@ export function buildShipmentReport(rows: PlannedShipmentRow[], kind: OrderImpor
 }
 
 export async function runShipmentImport(client: SqlClient, options: RunShipmentImportOptions): Promise<ShipmentImportResult> {
-  const file = await readLocalExport(options.filePath);
+  const file = await readLocalExport(options.filePath, { sheet: options.sheetName });
   const example = resolveExampleFlag(file.path, options.sourceName, options.example);
   const kind = options.kind ?? "orders";
   const sourceName = resolveSourceName(options.sourceName?.trim() || defaultShipmentSourceName(kind), example);
@@ -971,6 +972,7 @@ export type ShipmentCliArgs = {
   ordersSourceName?: string;
   snapshotTakenAt?: Date;
   kind: OrderImportKind;
+  sheetName?: string;
 };
 
 export function parseShipmentImportArgs(argv: string[]): { ok: true; args: ShipmentCliArgs } | { ok: false; error: string } {
@@ -980,6 +982,7 @@ export function parseShipmentImportArgs(argv: string[]): { ok: true; args: Shipm
   let ordersSourceName: string | undefined;
   let snapshot: string | undefined;
   let kind: OrderImportKind = "orders";
+  let sheetName: string | undefined;
   let apply = false;
   let dryRun = false;
 
@@ -1025,6 +1028,12 @@ export function parseShipmentImportArgs(argv: string[]): { ok: true; args: Shipm
       snapshot = value;
       continue;
     }
+    if (token === "--sheet" || token.startsWith("--sheet=")) {
+      const value = next();
+      if (!value) return { ok: false, error: "--sheet needs a tab name." };
+      sheetName = value;
+      continue;
+    }
     if (token === "--apply") {
       apply = true;
       continue;
@@ -1046,7 +1055,7 @@ export function parseShipmentImportArgs(argv: string[]): { ok: true; args: Shipm
     if (Number.isNaN(parsed.getTime())) return { ok: false, error: "--snapshot needs a date (YYYY-MM-DD) or an ISO time." };
     snapshotTakenAt = parsed;
   }
-  return { ok: true, args: { filePath, mode, sourceName, ordersSourceName, snapshotTakenAt, kind } };
+  return { ok: true, args: { filePath, mode, sourceName, ordersSourceName, snapshotTakenAt, kind, sheetName } };
 }
 
 export function shipmentsExampleFilePath(): string {

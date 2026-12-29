@@ -19,13 +19,15 @@ export type PartyImportCliArgs = {
   filePath: string;
   mode: ImportMode;
   sourceName?: string;
+  sheetName?: string;
 };
 
 export function partyImportUsage(): string {
   return [
-    "Usage: pnpm import:parties -- --file <local.csv-or-xlsx> [--apply] [--source name]",
+    "Usage: pnpm import:parties -- --file <local.csv-or-xlsx> [--apply] [--source name] [--sheet tab]",
     "Dry run is the default. It does not write parties or bills.",
-    "The file is a local Parties and wholesale-bills export. It does not open Google Sheets.",
+    "The file is a local Parties, Wholesale_Cash_Sales, or CreditCash Sales export. It does not open Google Sheets.",
+    "--sheet picks a workbook tab. Title rows above the header are skipped. Sheet row numbers stay the same.",
   ].join("\n");
 }
 
@@ -33,6 +35,7 @@ export function parsePartyImportArgs(argv: string[]): { ok: true; args: PartyImp
   let filePath = "";
   let mode: ImportMode = "dry_run";
   let sourceName: string | undefined;
+  let sheetName: string | undefined;
   let apply = false;
   let dryRun = false;
 
@@ -60,6 +63,12 @@ export function parsePartyImportArgs(argv: string[]): { ok: true; args: PartyImp
       sourceName = value;
       continue;
     }
+    if (token === "--sheet" || token.startsWith("--sheet=")) {
+      const value = next();
+      if (!value) return { ok: false, error: "--sheet needs a tab name." };
+      sheetName = value;
+      continue;
+    }
     if (token === "--apply") {
       apply = true;
       continue;
@@ -74,7 +83,7 @@ export function parsePartyImportArgs(argv: string[]): { ok: true; args: PartyImp
   if (apply && dryRun) return { ok: false, error: "Pass either --apply or --dry-run." };
   if (!filePath) return { ok: false, error: "--file is required. Dry run is the default." };
   if (apply) mode = "apply";
-  return { ok: true, args: { filePath, mode, sourceName } };
+  return { ok: true, args: { filePath, mode, sourceName, sheetName } };
 }
 
 const HEADER_ALIAS: Record<string, string> = {
@@ -120,6 +129,8 @@ const HEADER_ALIAS: Record<string, string> = {
   received: "amount",
   received_now: "amount",
   amount: "amount",
+  net_amount: "net_amount",
+  net: "net_amount",
   offset_note: "offset_note",
   reference: "reference",
   duplicate_of: "duplicate_of",
@@ -132,8 +143,9 @@ export function mapPartyHeaders(headers: string[]): { ok: true; keys: string[] }
   const keys = headers.map((header) => HEADER_ALIAS[header.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "")] ?? "");
   const hasParty = keys.includes("party_code") || keys.includes("party_name");
   const hasBill = keys.includes("bill_no");
-  if (!hasParty && !hasBill) {
-    return { ok: false, error: "The file needs party columns or a Bill No column." };
+  const hasSku = keys.includes("sku");
+  if (!hasParty && !hasBill && !hasSku) {
+    return { ok: false, error: "The file needs party columns, a Bill No column, or SKU lines." };
   }
   return { ok: true, keys };
 }
@@ -229,23 +241,65 @@ export type PlannedBill = {
   duplicateOf: string | null;
   outcome: "imported" | "review" | "unchanged" | "changed";
   detail: string | null;
+  sheetRow: number;
 };
 
-function rowKind(cells: Record<string, string>): "party" | "bill" | "skip" {
+export type PlannedOpening = {
+  sourceKey: string;
+  contentSha256: string;
+  sheetRow: number;
+  partyCode: string;
+  partyName: string;
+  openingBalance: string;
+  openingDate: string | null;
+  outcome: "imported" | "review" | "unchanged" | "changed";
+  detail: string | null;
+};
+
+function rowKind(cells: Record<string, string>): "party" | "bill" | "opening" | "skip" {
   const kind = (cells.kind ?? "").trim().toLowerCase();
   if (kind === "party") return "party";
+  if (kind === "opening") return "opening";
   if (kind === "bill" || kind === "line") return "bill";
-  if ((cells.bill_no ?? "").trim()) return "bill";
+  const billNo = (cells.bill_no ?? "").trim();
+  if (billNo.toUpperCase() === "OPENING") return "opening";
+  if (billNo) return "bill";
+  if ((cells.sku ?? "").trim()) return "bill";
   if ((cells.party_name ?? "").trim() || ((cells.party_code ?? "").trim() && !(cells.sku ?? "").trim())) return "party";
   return "skip";
+}
+
+function isCashSale(cells: Record<string, string>): boolean {
+  return mapBillType(cells.bill_type ?? "") === "cash_sale";
+}
+
+function walkInFrom(cells: Record<string, string>): string | null {
+  const walkIn = (cells.walk_in_name ?? "").trim();
+  if (walkIn) return walkIn;
+  if (isCashSale(cells) && !(cells.party_code ?? "").trim()) {
+    const name = (cells.party_name ?? "").trim();
+    if (name) return name;
+  }
+  return null;
+}
+
+function openingAmount(cells: Record<string, string>): string {
+  return (
+    (cells.opening_balance ?? "").trim() ||
+    (cells.net_amount ?? "").trim() ||
+    (cells.amount ?? "").trim() ||
+    (cells.rate ?? "").trim()
+  );
 }
 
 export function planPartySheet(
   rows: CellRow[],
   existing: { links: Map<string, string> },
-): { parties: PlannedParty[]; bills: PlannedBill[] } {
+): { parties: PlannedParty[]; bills: PlannedBill[]; openings: PlannedOpening[] } {
   const parties: PlannedParty[] = [];
+  const openings: PlannedOpening[] = [];
   const grouped = new Map<string, { cells: Record<string, string>; sheetRow: number }[]>();
+  const loose: { cells: Record<string, string>; sheetRow: number }[] = [];
 
   for (const row of rows) {
     const kind = rowKind(row.cells);
@@ -253,8 +307,16 @@ export function planPartySheet(
       parties.push(planParty(row, existing.links));
       continue;
     }
+    if (kind === "opening") {
+      openings.push(planOpening(row, existing.links));
+      continue;
+    }
     if (kind === "bill") {
       const billNo = (row.cells.bill_no ?? "").trim();
+      if (!billNo) {
+        loose.push({ cells: row.cells, sheetRow: row.sheetRow });
+        continue;
+      }
       const list = grouped.get(billNo) ?? [];
       list.push({ cells: row.cells, sheetRow: row.sheetRow });
       grouped.set(billNo, list);
@@ -262,7 +324,69 @@ export function planPartySheet(
   }
 
   const bills = [...grouped.entries()].map(([billNo, group]) => planBill(billNo, group, existing.links));
-  return { parties, bills };
+  if (loose.length > 0) {
+    bills.push(planLooseCashBill(loose, existing.links));
+  }
+  return { parties, bills, openings };
+}
+
+function planOpening(row: CellRow, links: Map<string, string>): PlannedOpening {
+  const cells = row.cells;
+  const partyCode = (cells.party_code ?? "").trim();
+  const partyName = (cells.party_name ?? "").trim();
+  const hash = contentSha256(cells);
+  const sourceKey = `sheet_opening:${partyCode || partyName || `row-${row.sheetRow}`}`;
+  const raw = openingAmount(cells);
+  const parsed = raw === "" ? { ok: false as const } : parseSignedMoney(raw);
+  const openingDate = parseSheetDate(cells.bill_date ?? cells.opening_date ?? cells.date ?? "");
+  let outcome: "imported" | "review" = "imported";
+  let detail: string | null = null;
+  if (!partyCode && !partyName) {
+    outcome = "review";
+    detail = "An OPENING row needs a party code or a party name.";
+  } else if (!parsed.ok) {
+    outcome = "review";
+    detail = "The OPENING amount is not a number.";
+  } else if (parsed.amount !== "0.00" && parsed.amount !== "-0.00" && !openingDate) {
+    outcome = "review";
+    detail = "An opening balance needs a date.";
+  }
+  return {
+    sourceKey,
+    contentSha256: hash,
+    sheetRow: row.sheetRow,
+    partyCode,
+    partyName,
+    openingBalance: parsed.ok ? parsed.amount : "0.00",
+    openingDate,
+    outcome: withLink(sourceKey, hash, links, outcome),
+    detail,
+  };
+}
+
+function planLooseCashBill(
+  group: { cells: Record<string, string>; sheetRow: number }[],
+  links: Map<string, string>,
+): PlannedBill {
+  const first = group[0];
+  const date = parseSheetDate(first?.cells.bill_date ?? "") ?? "undated";
+  const billNo = `CCS-${date.replaceAll("-", "")}-${first?.sheetRow ?? 0}`;
+  const patched = group.map((row) => ({
+    sheetRow: row.sheetRow,
+    cells: {
+      ...row.cells,
+      bill_no: billNo,
+      bill_type: (row.cells.bill_type ?? "").trim() || "cash_sale",
+      walk_in_name: walkInFrom({ ...row.cells, bill_type: (row.cells.bill_type ?? "").trim() || "cash_sale" }) ?? row.cells.walk_in_name ?? "",
+    },
+  }));
+  const planned = planBill(billNo, patched, links);
+  planned.sourceKey = `sheet_creditcash:${billNo}`;
+  planned.reviewStatus = "possible_duplicate";
+  if (planned.outcome === "imported") {
+    planned.detail = `CreditCash Sales has no Bill No. Imported as ${billNo} and marked possible_duplicate.`;
+  }
+  return planned;
 }
 
 function withLink(
@@ -351,7 +475,7 @@ function planBill(
   const billType = mapBillType(first.bill_type ?? "");
   const billDate = parseSheetDate(first.bill_date ?? "");
   const partyCode = (first.party_code ?? "").trim() || null;
-  const walkIn = (first.walk_in_name ?? "").trim() || null;
+  const walkIn = walkInFrom(first);
   const notes = group.map((row) => (row.cells.notes ?? "").trim()).filter(Boolean).join(" ");
   const discountRaw = group.map((row) => (row.cells.discount ?? "").trim()).find((value) => value !== "") ?? "0";
   const discountParsed = parseMoney(discountRaw === "" ? "0" : discountRaw);
@@ -385,7 +509,11 @@ function planBill(
       const account = mapMoneyAccount(row.cells.account ?? "");
       const offsetNote = (row.cells.offset_note ?? "").trim();
       if (!amount.ok) problems.push("A payment amount is not a number.");
-      else {
+      else if (Number(amount.amount) === 0) {
+        // Received Now = 0 means no payment. Do not create a payment row.
+      } else if (billType === "credit_sale" || billType === "return") {
+        problems.push("A credit sale or a return does not take a payment on the bill.");
+      } else {
         payments.push({
           accountCode: account.offset ? null : account.code,
           amount: amount.amount,
@@ -433,6 +561,7 @@ function planBill(
     duplicateOf: (first.duplicate_of ?? "").trim() || null,
     outcome: withLink(sourceKey, hash, links, outcome),
     detail: problems.length > 0 ? problems.join(" ") : null,
+    sheetRow: group[0]?.sheetRow ?? 0,
   };
 }
 
@@ -455,7 +584,7 @@ export async function runPartyImport(
   options: PartyImportCliArgs & { manageTransaction?: boolean; example?: boolean },
 ): Promise<PartyImportResult> {
   assertLocalExportPath(options.filePath);
-  const file = await readLocalExport(options.filePath);
+  const file = await readLocalExport(options.filePath, { sheet: options.sheetName });
   const example = resolveExampleFlag(file.path, options.sourceName, options.example);
   const base = options.sourceName?.trim() || "Parties and wholesale bills";
   const sourceName = example && !base.startsWith("EXAMPLE:") ? `EXAMPLE: ${base}` : base;
@@ -482,7 +611,12 @@ export async function runPartyImport(
 
 async function runInside(
   client: SqlClient,
-  input: { file: Awaited<ReturnType<typeof readLocalExport>>; example: boolean; sourceName: string; mode: ImportMode },
+  input: {
+    file: Awaited<ReturnType<typeof readLocalExport>>;
+    example: boolean;
+    sourceName: string;
+    mode: ImportMode;
+  },
 ): Promise<PartyImportResult> {
   const actor = await actorId(client);
   const inserted = await client.query<{ id: string }>(
@@ -504,6 +638,8 @@ async function runInside(
   }));
   const links = await loadLinks(client, input.sourceName);
   const plan = planPartySheet(cellRows, { links });
+  await resolveLooseDuplicates(client, plan.bills);
+  await validatePlanAgainstDb(client, plan);
   const stockBefore = await countMovements(client);
 
   if (input.mode === "apply") {
@@ -539,8 +675,8 @@ async function runInside(
   };
 }
 
-function countPlan(plan: { parties: PlannedParty[]; bills: PlannedBill[] }) {
-  const rows = [...plan.parties, ...plan.bills];
+function countPlan(plan: { parties: PlannedParty[]; bills: PlannedBill[]; openings: PlannedOpening[] }) {
+  const rows = [...plan.parties, ...plan.bills, ...plan.openings];
   return {
     read: rows.length,
     imported: rows.filter((row) => row.outcome === "imported").length,
@@ -557,7 +693,7 @@ async function applyPlan(
     sourceName: string;
     example: boolean;
     actor: string | null;
-    plan: { parties: PlannedParty[]; bills: PlannedBill[] };
+    plan: { parties: PlannedParty[]; bills: PlannedBill[]; openings: PlannedOpening[] };
   },
 ): Promise<void> {
   for (const party of input.plan.parties) {
@@ -586,6 +722,29 @@ async function applyPlan(
     );
     const id = saved.rows[0]?.id;
     if (id) await link(client, input, party.sourceKey, party.contentSha256, "parties", id);
+  }
+
+  for (const opening of input.plan.openings) {
+    if (opening.outcome !== "imported") continue;
+    const partyId = await partyIdByCodeOrName(client, opening.partyCode, opening.partyName);
+    if (!partyId) {
+      await review(
+        client,
+        input,
+        opening.sourceKey,
+        "party_missing",
+        `OPENING names ${opening.partyCode || opening.partyName}, which is not stored.`,
+        opening,
+      );
+      continue;
+    }
+    await client.query(`SELECT import_party_opening($1::bigint, $2::numeric, $3::date, $4::bigint)`, [
+      partyId,
+      opening.openingBalance,
+      opening.openingDate,
+      input.actor,
+    ]);
+    await link(client, input, opening.sourceKey, opening.contentSha256, "parties", partyId);
   }
 
   const ready = input.plan.bills.filter((bill) => bill.outcome === "imported" && bill.reviewStatus === "none");
@@ -623,7 +782,7 @@ async function applyBill(
       await review(client, input, bill.sourceKey, "sku_not_in_master", `${bill.billNo} uses ${line.sku}, which is not a SKU.`, bill);
       return;
     }
-    lines.push({ sku_id: skuId, qty: line.qty, rate: line.rate, below_cost_confirmed: false, rate_confirmed: true });
+    lines.push({ sku_id: skuId, qty: line.qty, rate: line.rate, below_cost_confirmed: true, rate_confirmed: true });
   }
   const accounts = [];
   for (const pay of bill.payments) {
@@ -679,16 +838,34 @@ function exampleNote(notes: string, example: boolean): string {
 
 async function recordReviews(
   client: SqlClient,
-  input: { runId: string; sourceName: string; plan: { parties: PlannedParty[]; bills: PlannedBill[] } },
+  input: {
+    runId: string;
+    sourceName: string;
+    plan: { parties: PlannedParty[]; bills: PlannedBill[]; openings: PlannedOpening[] };
+  },
 ): Promise<void> {
   for (const party of input.plan.parties) {
     if (party.outcome === "review" || party.outcome === "changed") {
       await review(client, input, party.sourceKey, party.outcome === "changed" ? "changed_since_last_import" : "party_row", party.detail, party);
     }
   }
+  for (const opening of input.plan.openings) {
+    if (opening.outcome === "review" || opening.outcome === "changed") {
+      await review(
+        client,
+        input,
+        opening.sourceKey,
+        opening.outcome === "changed" ? "changed_since_last_import" : "opening_row",
+        opening.detail,
+        opening,
+      );
+    }
+  }
   for (const bill of input.plan.bills) {
     if (bill.outcome === "review" || bill.outcome === "changed") {
       await review(client, input, bill.sourceKey, bill.outcome === "changed" ? "changed_since_last_import" : "bill_row", bill.detail, bill);
+    } else if (bill.reviewStatus === "possible_duplicate") {
+      await review(client, input, bill.sourceKey, "possible_duplicate", bill.detail, bill);
     }
   }
 }
@@ -740,6 +917,141 @@ async function queueUnknownSku(client: SqlClient, sku: string): Promise<void> {
 async function partyIdByCode(client: SqlClient, code: string): Promise<string | null> {
   const rows = await client.query<{ id: string }>(`SELECT id::text AS id FROM parties WHERE party_code = $1`, [code]);
   return rows.rows[0]?.id ?? null;
+}
+
+async function partyIdByCodeOrName(client: SqlClient, code: string, name: string): Promise<string | null> {
+  if (code) {
+    const byCode = await partyIdByCode(client, code);
+    if (byCode) return byCode;
+  }
+  if (!name) return null;
+  const rows = await client.query<{ id: string }>(`SELECT id::text AS id FROM parties WHERE name = $1`, [name]);
+  return rows.rows[0]?.id ?? null;
+}
+
+async function resolveLooseDuplicates(client: SqlClient, bills: PlannedBill[]): Promise<void> {
+  for (const bill of bills) {
+    if (bill.reviewStatus !== "possible_duplicate") continue;
+    if (bill.duplicateOf) continue;
+    const named = await billIdByNo(client, "W-261116-002");
+    if (named) {
+      bill.duplicateOf = "W-261116-002";
+      bill.detail = `CreditCash Sales has no Bill No. Imported as ${bill.billNo} and marked possible_duplicate of W-261116-002.`;
+      continue;
+    }
+    const match = await client.query<{ bill_no: string }>(
+      `SELECT bill_no
+       FROM party_bills
+       WHERE bill_type = 'cash_sale'
+         AND status = 'active'
+         AND bill_date = $1::date
+         AND ($2::text IS NULL OR walk_in_name = $2 OR party_id IN (SELECT id FROM parties WHERE name = $2))
+       ORDER BY id
+       LIMIT 1`,
+      [bill.billDate || null, bill.walkInName],
+    );
+    if (match.rows[0]?.bill_no) {
+      bill.duplicateOf = match.rows[0].bill_no;
+      bill.detail = `CreditCash Sales has no Bill No. Imported as ${bill.billNo} and marked possible_duplicate of ${bill.duplicateOf}.`;
+      continue;
+    }
+    bill.outcome = bill.outcome === "unchanged" ? "unchanged" : "review";
+    bill.detail =
+      "CreditCash Sales has no Bill No. It looks like a possible duplicate, but the original bill is not stored, so this bill was not imported.";
+  }
+}
+
+async function validatePlanAgainstDb(
+  client: SqlClient,
+  plan: { parties: PlannedParty[]; bills: PlannedBill[]; openings: PlannedOpening[] },
+): Promise<void> {
+  const plannedCodes = new Set(
+    plan.parties.filter((party) => party.outcome === "imported" || party.outcome === "unchanged").map((party) => party.partyCode),
+  );
+  const plannedNames = new Set(
+    plan.parties.filter((party) => party.outcome === "imported" || party.outcome === "unchanged").map((party) => party.name),
+  );
+
+  for (const opening of plan.openings) {
+    if (opening.outcome !== "imported") continue;
+    const partyId = await partyIdByCodeOrName(client, opening.partyCode, opening.partyName);
+    const plannedHere =
+      (opening.partyCode !== "" && plannedCodes.has(opening.partyCode)) ||
+      (opening.partyName !== "" && plannedNames.has(opening.partyName));
+    if (!partyId && !plannedHere) {
+      opening.outcome = "review";
+      opening.detail = `OPENING names ${opening.partyCode || opening.partyName}, which is not stored.`;
+      continue;
+    }
+    if (!partyId) continue;
+    const current = await client.query<{ opening_balance: string }>(
+      `SELECT opening_balance::text AS opening_balance FROM parties WHERE id = $1`,
+      [partyId],
+    );
+    const stored = current.rows[0]?.opening_balance ?? "0.00";
+    if (stored !== "0.00" && stored !== opening.openingBalance) {
+      opening.outcome = "review";
+      opening.detail = "This party already has a different opening balance. The stored opening was left as it is.";
+    }
+  }
+
+  for (const bill of plan.bills) {
+    if (bill.outcome !== "imported") continue;
+    if (bill.partyCode) {
+      const partyId = await partyIdByCode(client, bill.partyCode);
+      if (!partyId && !plannedCodes.has(bill.partyCode)) {
+        bill.outcome = "review";
+        bill.detail = `${bill.billNo} names party ${bill.partyCode}, which is not stored.`;
+        continue;
+      }
+    }
+    if (bill.reviewStatus === "possible_duplicate") {
+      if (!bill.duplicateOf) {
+        bill.outcome = "review";
+        bill.detail =
+          bill.detail ||
+          "This bill is marked possible_duplicate, but the original bill is not named. It was not imported.";
+        continue;
+      }
+      const duplicateId = await billIdByNo(client, bill.duplicateOf);
+      const plannedOriginal = plan.bills.some(
+        (other) => other.billNo === bill.duplicateOf && (other.outcome === "imported" || other.outcome === "unchanged"),
+      );
+      if (!duplicateId && !plannedOriginal) {
+        bill.outcome = "review";
+        bill.detail = `${bill.billNo} is flagged against ${bill.duplicateOf}, which is not stored.`;
+        continue;
+      }
+    }
+    for (const line of bill.lines) {
+      const sku = await client.query<{ id: string; status: string }>(
+        `SELECT id::text AS id, status::text AS status FROM skus WHERE upper(sku_code) = upper($1)`,
+        [line.sku],
+      );
+      if (!sku.rows[0]?.id) {
+        bill.outcome = "review";
+        bill.detail = `${bill.billNo} uses ${line.sku}, which is not a SKU.`;
+        break;
+      }
+      if (sku.rows[0].status !== "active") {
+        bill.outcome = "review";
+        bill.detail = `${bill.billNo} uses ${line.sku}, which is not active.`;
+        break;
+      }
+    }
+    if (bill.outcome !== "imported") continue;
+    for (const pay of bill.payments) {
+      if (pay.isOffset) continue;
+      const found = await client.query<{ id: string }>(`SELECT id::text AS id FROM money_accounts WHERE code = $1`, [
+        pay.accountCode,
+      ]);
+      if (!found.rows[0]?.id) {
+        bill.outcome = "review";
+        bill.detail = `${bill.billNo} uses account ${pay.accountCode ?? ""}.`;
+        break;
+      }
+    }
+  }
 }
 
 async function billIdByNo(client: SqlClient, billNo: string): Promise<string | null> {

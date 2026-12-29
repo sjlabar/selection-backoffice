@@ -1,0 +1,5 @@
+Date,Category,Amount,Vendor,Description,Payment Method,Paid From,Entry ID
+2026-08-31,Meta Ads,100.00,Meta,EXAMPLE: August ads,,,E-EX-8001
+2026-08-31,SadaPay Tax/Charges,9.00,SadaPay,EXAMPLE: August tax on the sheet,,SADAPAY,E-EX-8001-TAX
+2026-09-15,Staff Salary,50.00,Staff,EXAMPLE: salary with no paid from,,,E-EX-8002
+2026-12-07,Misc,1.00,Test,EXAMPLE: PKR 1 test row,Cash,Cash,E-EX-8003
