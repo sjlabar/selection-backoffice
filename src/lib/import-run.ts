@@ -42,6 +42,7 @@ export type SkuImportCliArgs = {
   mode: ImportMode;
   sourceName?: string;
   snapshotTakenAt?: Date;
+  sheetName?: string;
 };
 
 export function parseSkuImportArgs(argv: string[]): { ok: true; args: SkuImportCliArgs } | { ok: false; error: string } {
@@ -49,6 +50,7 @@ export function parseSkuImportArgs(argv: string[]): { ok: true; args: SkuImportC
   let mode: ImportMode = "dry_run";
   let sourceName: string | undefined;
   let snapshot: string | undefined;
+  let sheetName: string | undefined;
   let apply = false;
   let dryRun = false;
 
@@ -84,6 +86,12 @@ export function parseSkuImportArgs(argv: string[]): { ok: true; args: SkuImportC
       snapshot = value;
       continue;
     }
+    if (token === "--sheet" || token.startsWith("--sheet=")) {
+      const value = next();
+      if (!value) return { ok: false, error: "--sheet needs a tab name." };
+      sheetName = value;
+      continue;
+    }
     if (token === "--apply") {
       apply = true;
       continue;
@@ -106,7 +114,7 @@ export function parseSkuImportArgs(argv: string[]): { ok: true; args: SkuImportC
     snapshotTakenAt = parsed;
   }
 
-  return { ok: true, args: { filePath, mode, sourceName, snapshotTakenAt } };
+  return { ok: true, args: { filePath, mode, sourceName, snapshotTakenAt, sheetName } };
 }
 
 function parseSnapshot(value: string): Date | null {

@@ -1,5 +1,5 @@
 import { normalizeCn } from "@/lib/cn";
-import { parseMoney, headerKey } from "@/lib/import-skus";
+import { headerKey } from "@/lib/import-skus";
 import { contentSha256 } from "@/lib/import-run";
 
 export const STATEMENT_FORMATS = ["mnp", "leopards", "tcs", "postex", "trax"] as const;
@@ -89,9 +89,72 @@ export function normalizeSettlementCn(raw: string | null | undefined): string | 
 export function toPaisa(amount: string): number {
   const trimmed = amount.trim();
   const negative = trimmed.startsWith("-");
-  const [whole, frac = ""] = trimmed.replace("-", "").split(".");
+  const rounded = roundHalfUpToPaisa(trimmed.replace("-", ""));
+  const [whole, frac = ""] = rounded.split(".");
   const paisa = Number(whole) * 100 + Number((frac + "00").slice(0, 2));
   return negative ? -paisa : paisa;
+}
+
+// Courier tax figures can have 3 decimals. Schema stores PKR to 2 decimals
+// (numeric(12,2)), so each component is rounded half-up. Line net is computed
+// from the original figures and then rounded, so the statement net stays
+// aligned with the file rather than with a sum of already-rounded taxes.
+export function parseSettlementMoney(
+  raw: string,
+  signed = false,
+): { ok: true; amount: string; exact: string } | { ok: false } {
+  let trimmed = raw.trim().replace(/,/g, "").replace(/^rs\.?\s*/i, "");
+  if (trimmed === "") return { ok: false };
+  trimmed = trimmed.replace(/^\u2212/, "-");
+  let negative = false;
+  if (trimmed.startsWith("(") && trimmed.endsWith(")")) {
+    negative = true;
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+  if (trimmed.startsWith("-")) {
+    negative = true;
+    trimmed = trimmed.slice(1).trim();
+  }
+  if (negative && !signed) return { ok: false };
+  if (!/^\d+(\.\d+)?$/.test(trimmed)) return { ok: false };
+  const [whole, frac = ""] = trimmed.split(".");
+  if (whole === undefined || whole.length > 10 || !Number.isSafeInteger(Number(whole))) return { ok: false };
+  const exact = `${negative ? "-" : ""}${String(Number(whole))}${frac === "" ? "" : `.${frac}`}`;
+  const amount = `${negative ? "-" : ""}${roundHalfUpToPaisa(`${String(Number(whole))}.${frac}`)}`;
+  return { ok: true, amount, exact };
+}
+
+function roundHalfUpToPaisa(raw: string): string {
+  const trimmed = raw.trim();
+  const [wholeRaw, frac = ""] = trimmed.split(".");
+  const whole = Number(wholeRaw);
+  if (!Number.isFinite(whole)) return "0.00";
+  if (frac.length <= 2) return `${String(whole)}.${frac.padEnd(2, "0")}`;
+  const head = frac.slice(0, 2).padEnd(2, "0");
+  const next = Number(frac[2] ?? "0");
+  let paisa = Number(head);
+  let carry = 0;
+  if (next >= 5) paisa += 1;
+  if (paisa >= 100) {
+    paisa -= 100;
+    carry = 1;
+  }
+  return `${String(whole + carry)}.${String(paisa).padStart(2, "0")}`;
+}
+
+function toMilli(amount: string): number {
+  const trimmed = amount.trim();
+  const negative = trimmed.startsWith("-");
+  const [whole, frac = ""] = trimmed.replace("-", "").split(".");
+  const milli = Number(whole) * 1000 + Number((frac + "000").slice(0, 3));
+  return negative ? -milli : milli;
+}
+
+function fromMilliRounded(milli: number): string {
+  const negative = milli < 0;
+  const abs = Math.abs(milli);
+  const paisa = Math.round(abs / 10);
+  return `${negative ? "-" : ""}${Math.floor(paisa / 100)}.${String(paisa % 100).padStart(2, "0")}`;
 }
 
 export function fromPaisa(paisa: number): string {
@@ -107,17 +170,17 @@ export function addMoney(left: string, right: string): string {
 // Line net as the statement balance view computes it. A printed net, when the
 // file has one, is stored separately and is not forced to equal this.
 export function lineNet(amounts: Amounts): string {
-  const paisa =
-    toPaisa(amounts.cod) -
-    toPaisa(amounts.delivery) -
-    toPaisa(amounts.fuel) -
-    toPaisa(amounts.gst) -
-    toPaisa(amounts.whtIncome) -
-    toPaisa(amounts.whtSales) -
-    toPaisa(amounts.codFee) -
-    toPaisa(amounts.returnCharge) +
-    toPaisa(amounts.other);
-  return fromPaisa(paisa);
+  const milli =
+    toMilli(amounts.cod) -
+    toMilli(amounts.delivery) -
+    toMilli(amounts.fuel) -
+    toMilli(amounts.gst) -
+    toMilli(amounts.whtIncome) -
+    toMilli(amounts.whtSales) -
+    toMilli(amounts.codFee) -
+    toMilli(amounts.returnCharge) +
+    toMilli(amounts.other);
+  return fromMilliRounded(milli);
 }
 
 // PKR 1 is not a mismatch. PKR 1.01 is. Bank matching does not use this rule.
@@ -187,20 +250,15 @@ function cell(row: string[], columns: Map<AliasName, number>, name: AliasName): 
   return (row[index] ?? "").trim();
 }
 
-function component(raw: string): { ok: true; amount: string } | { ok: false } {
-  if (raw.trim() === "") return { ok: true, amount: "0.00" };
-  const parsed = parseMoney(raw);
+function component(raw: string, signed = false): { ok: true; amount: string; exact: string } | { ok: false } {
+  if (raw.trim() === "") return { ok: true, amount: "0.00", exact: "0.00" };
+  const parsed = parseSettlementMoney(raw, signed);
   if (!parsed.ok) return { ok: false };
-  return { ok: true, amount: parsed.amount };
+  return { ok: true, amount: parsed.amount, exact: parsed.exact };
 }
 
-function signed(raw: string): { ok: true; amount: string } | { ok: false } {
-  const trimmed = raw.trim();
-  if (trimmed === "") return { ok: true, amount: "0.00" };
-  const negative = trimmed.startsWith("-");
-  const parsed = parseMoney(negative ? trimmed.slice(1) : trimmed);
-  if (!parsed.ok) return { ok: false };
-  return { ok: true, amount: negative ? `-${parsed.amount}` : parsed.amount };
+function signed(raw: string): { ok: true; amount: string; exact: string } | { ok: false } {
+  return component(raw, true);
 }
 
 function normalizeSection(raw: string): string {
@@ -333,17 +391,18 @@ function readAmounts(
   section: string,
   reason: string,
 ): { ok: true; amounts: Amounts } | { ok: false } {
-  const cod = component(cell(values, columns, "cod"));
-  const delivery = component(cell(values, columns, "delivery"));
-  const fuel = component(cell(values, columns, "fuel"));
-  const gst = component(cell(values, columns, "gst"));
-  const whtIncome = component(cell(values, columns, "whtIncome"));
-  const whtSales = component(cell(values, columns, "whtSales"));
-  const wth = component(cell(values, columns, "wth"));
-  const codFee = component(cell(values, columns, "codFee"));
-  const returnCharge = component(cell(values, columns, "returnCharge"));
+  const adjustment = section === "adjustment" || section === "return";
+  const cod = component(cell(values, columns, "cod"), adjustment);
+  const delivery = component(cell(values, columns, "delivery"), adjustment);
+  const fuel = component(cell(values, columns, "fuel"), adjustment);
+  const gst = component(cell(values, columns, "gst"), adjustment);
+  const whtIncome = component(cell(values, columns, "whtIncome"), adjustment);
+  const whtSales = component(cell(values, columns, "whtSales"), adjustment);
+  const wth = component(cell(values, columns, "wth"), adjustment);
+  const codFee = component(cell(values, columns, "codFee"), adjustment);
+  const returnCharge = component(cell(values, columns, "returnCharge"), adjustment);
   const other = signed(cell(values, columns, "other"));
-  const invoice = component(cell(values, columns, "invoice"));
+  const invoice = component(cell(values, columns, "invoice"), adjustment);
   const total = signed(cell(values, columns, "total"));
   const netRaw = cell(values, columns, "net");
   if (
@@ -371,14 +430,22 @@ function readAmounts(
   }
 
   let whtIncomeAmount = whtIncome.amount;
-  if (toPaisa(whtIncome.amount) === 0 && toPaisa(whtSales.amount) === 0 && toPaisa(wth.amount) > 0) {
+  let whtIncomeExact = whtIncome.exact;
+  if (toPaisa(whtIncome.amount) === 0 && toPaisa(whtSales.amount) === 0 && toPaisa(wth.amount) !== 0) {
     whtIncomeAmount = wth.amount;
+    whtIncomeExact = wth.exact;
   }
   let deliveryAmount = delivery.amount;
-  if (toPaisa(delivery.amount) === 0 && toPaisa(invoice.amount) > 0) deliveryAmount = invoice.amount;
+  let deliveryExact = delivery.exact;
+  if (toPaisa(delivery.amount) === 0 && toPaisa(invoice.amount) > 0) {
+    deliveryAmount = invoice.amount;
+    deliveryExact = invoice.exact;
+  }
 
   let returnAmount = returnCharge.amount;
+  let returnExact = returnCharge.exact;
   let otherAmount = other.amount;
+  let otherExact = other.exact;
   const componentsBlank =
     toPaisa(deliveryAmount) === 0 &&
     toPaisa(fuel.amount) === 0 &&
@@ -388,25 +455,52 @@ function readAmounts(
     toPaisa(total.amount) !== 0;
   if (componentsBlank && (section === "adjustment" || section === "return")) {
     const reasonReturn = reason.toLowerCase().includes("return") || section === "return";
-    if (reasonReturn) returnAmount = fromPaisa(Math.abs(toPaisa(total.amount)));
-    else otherAmount = total.amount;
+    if (reasonReturn) {
+      returnAmount = fromPaisa(Math.abs(toPaisa(total.amount)));
+      returnExact = returnAmount;
+    } else {
+      otherAmount = total.amount;
+      otherExact = total.exact;
+    }
   }
 
-  return {
-    ok: true,
-    amounts: {
-      cod: cod.amount,
-      delivery: deliveryAmount,
-      fuel: fuel.amount,
-      gst: gst.amount,
-      whtIncome: whtIncomeAmount,
-      whtSales: whtSales.amount,
-      codFee: codFee.amount,
-      returnCharge: returnAmount,
-      other: otherAmount,
-      net,
-    },
+  const amounts: Amounts = {
+    cod: nonNegativeStored(cod.amount, adjustment),
+    delivery: nonNegativeStored(deliveryAmount, adjustment),
+    fuel: nonNegativeStored(fuel.amount, adjustment),
+    gst: nonNegativeStored(gst.amount, adjustment),
+    whtIncome: nonNegativeStored(whtIncomeAmount, adjustment),
+    whtSales: nonNegativeStored(whtSales.amount, adjustment),
+    codFee: nonNegativeStored(codFee.amount, adjustment),
+    returnCharge: nonNegativeStored(returnAmount, adjustment),
+    other: otherAmount,
+    net,
   };
+  if (adjustment && toPaisa(cod.amount) < 0) {
+    amounts.other = fromPaisa(toPaisa(amounts.other) + toPaisa(cod.amount));
+    amounts.cod = "0.00";
+  }
+  if (net === null) {
+    amounts.net = lineNet({
+      ...amounts,
+      cod: adjustment && toMilli(cod.exact) < 0 ? "0.00" : amounts.cod,
+      delivery: deliveryExact.startsWith("-") ? amounts.delivery : deliveryExact,
+      fuel: fuel.exact.startsWith("-") ? amounts.fuel : fuel.exact,
+      gst: gst.exact.startsWith("-") ? amounts.gst : gst.exact,
+      whtIncome: whtIncomeExact.startsWith("-") ? amounts.whtIncome : whtIncomeExact,
+      whtSales: whtSales.exact.startsWith("-") ? amounts.whtSales : whtSales.exact,
+      other: otherExact,
+      returnCharge: returnExact.startsWith("-") ? amounts.returnCharge : returnExact,
+      net: null,
+    });
+  }
+
+  return { ok: true, amounts };
+}
+
+function nonNegativeStored(amount: string, adjustment: boolean): string {
+  if (!adjustment) return amount.startsWith("-") ? "0.00" : amount;
+  return amount.startsWith("-") ? "0.00" : amount;
 }
 
 const ISSUE_DETAIL: Record<string, string> = {

@@ -140,6 +140,7 @@ export type RunReturnImportOptions = {
   sourceName?: string;
   snapshotTakenAt?: Date;
   example?: boolean;
+  sheetName?: string;
   manageTransaction?: boolean;
 };
 
@@ -453,7 +454,7 @@ export function buildReturnReport(rows: PlannedReturnRow[]): ReturnImportReport 
 }
 
 export async function runReturnImport(client: SqlClient, options: RunReturnImportOptions): Promise<ReturnImportResult> {
-  const file = await readLocalExport(options.filePath);
+  const file = await readLocalExport(options.filePath, { sheet: options.sheetName });
   const example = resolveExampleFlag(file.path, options.sourceName, options.example);
   const sourceName = resolveSourceName(options.sourceName?.trim() || defaultReturnSourceName(), example);
   const snapshot = options.snapshotTakenAt ?? new Date();

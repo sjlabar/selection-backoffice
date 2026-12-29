@@ -24,12 +24,16 @@ export type TabularFile = {
   rows: SheetRow[];
 };
 
+export type ReadExportOptions = {
+  sheet?: string;
+};
+
 // A local export on disk. URLs are rejected so a run cannot reach a live sheet,
 // Shopify, or a courier portal.
 export function assertLocalExportPath(filePath: string): string {
   const trimmed = filePath.trim();
   if (trimmed === "") {
-    throw new ImportFileError("Pass a local .csv or .xlsx file.");
+    throw new ImportFileError("Pass a local .csv, .xlsx, or .xls file.");
   }
   if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) || trimmed.includes("://")) {
     throw new ImportFileError(
@@ -39,7 +43,7 @@ export function assertLocalExportPath(filePath: string): string {
   return path.resolve(trimmed);
 }
 
-export async function readLocalExport(filePath: string): Promise<TabularFile> {
+export async function readLocalExport(filePath: string, options?: ReadExportOptions): Promise<TabularFile> {
   const resolved = assertLocalExportPath(filePath);
   const info = await stat(resolved).catch(() => null);
   if (!info || !info.isFile()) {
@@ -49,34 +53,146 @@ export async function readLocalExport(filePath: string): Promise<TabularFile> {
     throw new ImportFileError("The import file is larger than 20 MB.");
   }
   const bytes = await readFile(resolved);
-  const parsed = parseTabularBytes(resolved, bytes);
+  const parsed = parseTabularBytes(resolved, bytes, options);
   return { path: resolved, ...parsed };
 }
 
 export function parseTabularBytes(
   filePath: string,
   bytes: Buffer,
+  options?: ReadExportOptions,
 ): { sha256: string; headers: string[]; rows: SheetRow[] } {
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   const ext = path.extname(filePath).toLowerCase();
-  const matrix = ext === ".csv" ? parseCsvBytes(bytes) : ext === ".xlsx" ? parseXlsxBytes(bytes) : null;
+  const sheet = options?.sheet?.trim() || undefined;
+  let matrix: MatrixRow[] | null = null;
+  if (ext === ".csv") {
+    if (sheet) throw new ImportFileError("--sheet is only for an .xlsx workbook.");
+    matrix = parseCsvBytes(bytes);
+  } else if (ext === ".xlsx") {
+    matrix = parseXlsxBytes(bytes, sheet);
+  } else if (ext === ".xls" || looksLikeHtml(bytes)) {
+    if (sheet) throw new ImportFileError("--sheet is only for an .xlsx workbook.");
+    matrix = parseHtmlOrXlsBytes(bytes);
+  }
   if (!matrix) {
-    throw new ImportFileError("Import reads a .csv or .xlsx file.");
+    throw new ImportFileError("Import reads a .csv, .xlsx, or Leopards HTML .xls file.");
   }
   return { sha256, ...matrixToTable(matrix) };
 }
 
 type MatrixRow = { sheetRow: number; values: string[] };
 
+const HEADER_HINTS = new Set([
+  "sku",
+  "sku code",
+  "code",
+  "quantity",
+  "qty",
+  "cost price",
+  "cost",
+  "unit cost",
+  "cost/pc",
+  "counted",
+  "counted qty",
+  "count",
+  "location",
+  "location code",
+  "loc",
+  "date",
+  "order date",
+  "order #",
+  "order no",
+  "order number",
+  "source",
+  "channel",
+  "customer name",
+  "phone",
+  "city",
+  "product",
+  "sale amount",
+  "advance received",
+  "cod amount",
+  "cod",
+  "payment mode",
+  "payment received",
+  "courier",
+  "cn",
+  "cn/tracking #",
+  "cn/tracking",
+  "tracking #",
+  "tracking",
+  "tracking number",
+  "order stage",
+  "status",
+  "date/time",
+  "batch id",
+  "batch",
+  "raw scan",
+  "consignment number",
+  "consginment number",
+  "order ref no",
+  "order ref",
+  "customer reference",
+  "shipping charges",
+  "shipping chg",
+  "income tax",
+  "sales tax",
+  "wth tax",
+  "section",
+  "wht it 2%",
+  "wht st 2%",
+  "net charges",
+  "bill no",
+  "bill number",
+  "bill date",
+  "bill type",
+  "party id",
+  "party code",
+  "party name",
+  "walk-in name",
+  "walk in name",
+  "received now",
+  "payment method",
+  "category",
+  "amount",
+  "vendor",
+  "description",
+  "paid from",
+  "expense no",
+  "entry id",
+  "kind",
+  "rate",
+  "discount",
+  "net amount",
+  "opening balance",
+]);
+
+function headerHintKey(value: string): string {
+  return value.trim().toLowerCase().replace(/[_]+/g, " ").replace(/\s+/g, " ");
+}
+
+function looksLikeHeader(values: string[]): boolean {
+  const keys = values.map(headerHintKey).filter((key) => key !== "");
+  if (keys.length < 2) return false;
+  const hits = keys.filter((key) => HEADER_HINTS.has(key)).length;
+  return hits >= 2;
+}
+
 function matrixToTable(matrix: MatrixRow[]): { headers: string[]; rows: SheetRow[] } {
   const filled = matrix.filter((row) => row.values.some((value) => value.trim() !== ""));
-  const headerRow = filled[0];
+  if (filled.length === 0) {
+    throw new ImportFileError("The file has no header row.");
+  }
+  const headerIndex = filled.findIndex((row) => looksLikeHeader(row.values));
+  const headerRow = filled[headerIndex >= 0 ? headerIndex : 0];
   if (!headerRow) {
     throw new ImportFileError("The file has no header row.");
   }
   const headers = headerRow.values.map((value) => value.trim());
+  const start = (headerIndex >= 0 ? headerIndex : 0) + 1;
   const rows: SheetRow[] = [];
-  for (const row of filled.slice(1)) {
+  for (const row of filled.slice(start)) {
     const cells: Record<string, string> = {};
     headers.forEach((header, index) => {
       if (header === "") return;
@@ -141,8 +257,175 @@ function parseCsvBytes(bytes: Buffer): MatrixRow[] {
   }));
 }
 
-function parseXlsxBytes(bytes: Buffer): MatrixRow[] {
+function looksLikeHtml(bytes: Buffer): boolean {
+  const head = bytes.subarray(0, 256).toString("utf8").replace(/^\uFEFF/, "").trimStart().toLowerCase();
+  return head.startsWith("<!doctype html") || head.startsWith("<html") || head.startsWith("<table") || head.includes("<table");
+}
+
+function parseHtmlOrXlsBytes(bytes: Buffer): MatrixRow[] {
+  if (bytes.length >= 4 && bytes[0] === 0xd0 && bytes[1] === 0xcf) {
+    throw new ImportFileError("This .xls file is a binary workbook. Save it as .xlsx or CSV.");
+  }
+  if (!looksLikeHtml(bytes) && !bytes.toString("utf8").toLowerCase().includes("<table")) {
+    throw new ImportFileError("The .xls file is not HTML that this import can read.");
+  }
+  const html = bytes.toString("utf8");
+  const tables = parseHtmlTables(html);
+  if (tables.length === 0) {
+    throw new ImportFileError("The HTML file has no table.");
+  }
+  const leopards = leopardsHtmlToMatrix(html, tables);
+  if (leopards) return leopards;
+  return htmlTablesToMatrix(tables)[0] ?? [];
+}
+
+type HtmlTable = { caption: string; rows: string[][] };
+
+function parseHtmlTables(html: string): HtmlTable[] {
+  const tables: HtmlTable[] = [];
+  const tableRe = /<table\b[^>]*>([\s\S]*?)<\/table>/gi;
+  let tableMatch: RegExpExecArray | null;
+  while ((tableMatch = tableRe.exec(html))) {
+    const before = html.slice(0, tableMatch.index);
+    const caption = htmlText(before.slice(Math.max(0, before.length - 400)));
+    const body = tableMatch[1] ?? "";
+    const rows: string[][] = [];
+    const rowRe = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
+    let rowMatch: RegExpExecArray | null;
+    while ((rowMatch = rowRe.exec(body))) {
+      const cells: string[] = [];
+      const cellRe = /<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]>/gi;
+      let cellMatch: RegExpExecArray | null;
+      while ((cellMatch = cellRe.exec(rowMatch[1] ?? ""))) {
+        cells.push(htmlText(cellMatch[1] ?? ""));
+      }
+      if (cells.length > 0) rows.push(cells);
+    }
+    tables.push({ caption, rows });
+  }
+  return tables;
+}
+
+function htmlTablesToMatrix(tables: HtmlTable[]): MatrixRow[][] {
+  return tables.map((table) =>
+    table.rows.map((values, rowIndex) => ({
+      sheetRow: rowIndex + 1,
+      values,
+    })),
+  );
+}
+
+function htmlText(raw: string): string {
+  return decodeXml(
+    raw
+      .replace(/<br\s*\/?>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/&nbsp;/gi, " ")
+      .replace(/\s+/g, " ")
+      .trim(),
+  );
+}
+
+const LEOPARDS_HEADERS = [
+  "Section",
+  "CN",
+  "Order Ref",
+  "Status",
+  "COD Amount",
+  "WHT IT 2%",
+  "WHT ST 2%",
+  "Net Charges",
+  "Fuel",
+  "GST",
+  "Total",
+  "Reason",
+];
+
+function leopardsHtmlToMatrix(html: string, tables: HtmlTable[]): MatrixRow[] | null {
+  const classified = tables
+    .map((table) => ({ table, section: classifyLeopardsTable(table) }))
+    .filter((entry) => entry.section !== null);
+  const looksLikeCheque =
+    classified.length >= 2 ||
+    /leopard|cheque detail|cod collected|billed charges/i.test(html);
+  if (classified.length === 0 || !looksLikeCheque) return null;
+  const matrix: MatrixRow[] = [{ sheetRow: 1, values: LEOPARDS_HEADERS }];
+  let sheetRow = 2;
+  for (const entry of classified) {
+    const rows = htmlTablesToMatrix([entry.table])[0] ?? [];
+    const headerIndex = rows.findIndex((row) => looksLikeLeopardsHeader(row.values));
+    if (headerIndex < 0) continue;
+    const headers = rows[headerIndex]?.values ?? [];
+    for (const row of rows.slice(headerIndex + 1)) {
+      if (!row.values.some((value) => value.trim() !== "")) continue;
+      const mapped = mapLeopardsHtmlRow(entry.section ?? "cod", headers, row.values);
+      if (!mapped) continue;
+      matrix.push({ sheetRow, values: mapped });
+      sheetRow += 1;
+    }
+  }
+  return matrix.length > 1 ? matrix : null;
+}
+
+function looksLikeLeopardsHeader(values: string[]): boolean {
+  const keys = values.map(headerHintKey);
+  const hasCn = keys.some((key) => key === "cn" || key.includes("consignment") || key.includes("tracking") || key === "cn no" || key === "cn number");
+  return hasCn && keys.filter((key) => key !== "").length >= 2;
+}
+
+function classifyLeopardsTable(table: HtmlTable): "cod" | "billed" | "adjustment" | null {
+  const header = table.rows.find((values) => looksLikeLeopardsHeader(values) || values.some((value) => value.trim() !== ""));
+  const keys = (header ?? []).map(headerHintKey).join(" ");
+  const blob = `${table.caption} ${keys} ${table.rows
+    .slice(0, 3)
+    .map((row) => row.join(" "))
+    .join(" ")}`.toLowerCase();
+  if (/\badjust/.test(blob) || /\breason\b/.test(blob)) return "adjustment";
+  if (/\bbilled/.test(blob) || /\bnet charges\b/.test(blob) || /\bshipping/.test(blob) || /\bfuel\b/.test(blob)) {
+    return "billed";
+  }
+  if (/\bcod\b/.test(blob) || /\bwht\b/.test(blob) || /\bgross collected\b/.test(blob)) return "cod";
+  if (looksLikeLeopardsHeader(header ?? [])) return "cod";
+  return null;
+}
+
+function mapLeopardsHtmlRow(section: string, headers: string[], values: string[]): string[] | null {
+  const cells = new Map<string, string>();
+  headers.forEach((header, index) => {
+    cells.set(headerHintKey(header), (values[index] ?? "").trim());
+  });
+  const pick = (...names: string[]) => {
+    for (const name of names) {
+      const value = cells.get(name);
+      if (value) return value;
+    }
+    return "";
+  };
+  const cn = pick("cn", "cn no", "cn number", "consignment number", "consignment no", "tracking number", "tracking no");
+  if (!cn) return null;
+  return [
+    section,
+    cn,
+    pick("order ref", "order ref no", "order reference", "customer reference"),
+    pick("status", "cn status", "delivery status"),
+    pick("cod amount", "cod", "cod collected", "gross collected"),
+    pick("wht it 2%", "wht it", "wht.it 2%", "income tax"),
+    pick("wht st 2%", "wht st", "sales tax"),
+    pick("net charges", "shipping charges", "shipping chg", "delivery charges"),
+    pick("fuel", "fuel surcharge"),
+    pick("gst"),
+    pick("total", "net amount", "amount"),
+    pick("reason", "remarks", "narration"),
+  ];
+}
+
+function stripElementNamespaces(xml: string): string {
+  return xml.replace(/<\/?([A-Za-z_][\w.-]*):/g, (match) => match.replace(/[A-Za-z_][\w.-]*:/, ""));
+}
+
+function parseXlsxBytes(bytes: Buffer, sheetName?: string): MatrixRow[] {
   if (bytes.length < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
+    if (looksLikeHtml(bytes)) return parseHtmlOrXlsBytes(bytes);
     throw new ImportFileError("The file is not an xlsx workbook.");
   }
   const files = readZip(bytes);
@@ -150,29 +433,46 @@ function parseXlsxBytes(bytes: Buffer): MatrixRow[] {
   if (!workbookName) {
     throw new ImportFileError("The xlsx workbook has no workbook.xml.");
   }
-  const workbook = files.get(workbookName)?.toString("utf8") ?? "";
+  const workbook = stripElementNamespaces(files.get(workbookName)?.toString("utf8") ?? "");
   const relsName = findZipName(files, /^xl\/_rels\/workbook\.xml\.rels$/i);
-  const rels = relsName ? (files.get(relsName)?.toString("utf8") ?? "") : "";
-  const sheetTarget = firstSheetTarget(workbook, rels);
-  if (!sheetTarget) {
+  const rels = relsName ? stripElementNamespaces(files.get(relsName)?.toString("utf8") ?? "") : "";
+  const sheets = listWorkbookSheets(workbook, rels);
+  if (sheets.length === 0) {
     throw new ImportFileError("The xlsx workbook has no worksheet.");
   }
-  const sheetName = joinZipPath(workbookName, sheetTarget);
-  const sheet = files.get(sheetName) ?? files.get(findZipName(files, new RegExp(`^${escapeRegExp(sheetName)}$`, "i")) ?? "");
+  const chosen = sheetName
+    ? sheets.find((entry) => entry.name.toLowerCase() === sheetName.toLowerCase())
+    : sheets[0];
+  if (!chosen) {
+    throw new ImportFileError(
+      `The workbook has no sheet named ${sheetName}. Sheets: ${sheets.map((entry) => entry.name).join(", ")}.`,
+    );
+  }
+  const sheetPath = joinZipPath(workbookName, chosen.target);
+  const sheet = files.get(sheetPath) ?? files.get(findZipName(files, new RegExp(`^${escapeRegExp(sheetPath)}$`, "i")) ?? "");
   if (!sheet) {
     throw new ImportFileError("The xlsx worksheet could not be read.");
   }
   const sharedName = sharedStringsName(rels, workbookName, files);
-  const shared = sharedName ? readSharedStrings(files.get(sharedName)?.toString("utf8") ?? "") : [];
-  return readSheetRows(sheet.toString("utf8"), shared);
+  const shared = sharedName ? readSharedStrings(stripElementNamespaces(files.get(sharedName)?.toString("utf8") ?? "")) : [];
+  return readSheetRows(stripElementNamespaces(sheet.toString("utf8")), shared);
 }
 
-function firstSheetTarget(workbookXml: string, relsXml: string): string | null {
-  const sheet = /<sheet\b[^>]*\br:id="([^"]+)"/.exec(workbookXml);
-  const relId = sheet?.[1];
-  if (!relId) return null;
-  const rel = new RegExp(`<Relationship\\b[^>]*Id="${escapeRegExp(relId)}"[^>]*Target="([^"]+)"`).exec(relsXml);
-  return rel?.[1] ?? null;
+function listWorkbookSheets(workbookXml: string, relsXml: string): { name: string; target: string }[] {
+  const sheets: { name: string; target: string }[] = [];
+  const sheetRe = /<sheet\b([^>]*)\/?>/g;
+  for (const match of workbookXml.matchAll(sheetRe)) {
+    const attrs = match[1] ?? "";
+    const relId = attr(attrs, "r:id") ?? attr(attrs, "id");
+    const name = attr(attrs, "name") ?? "";
+    if (!relId) continue;
+    const rel = new RegExp(`<Relationship\\b[^>]*Id="${escapeRegExp(relId)}"[^>]*Target="([^"]+)"`).exec(relsXml)
+      ?? new RegExp(`<Relationship\\b[^>]*Target="([^"]+)"[^>]*Id="${escapeRegExp(relId)}"`).exec(relsXml);
+    const target = rel?.[1];
+    if (!target) continue;
+    sheets.push({ name, target });
+  }
+  return sheets;
 }
 
 function sharedStringsName(relsXml: string, workbookName: string, files: Map<string, Buffer>): string | null {

@@ -501,6 +501,7 @@ export type RunOpeningStockOptions = {
   sourceName?: string;
   snapshotTakenAt?: Date;
   example?: boolean;
+  sheetName?: string;
   manageTransaction?: boolean;
 };
 
@@ -508,7 +509,7 @@ export async function runOpeningStockImport(
   client: SqlClient,
   options: RunOpeningStockOptions,
 ): Promise<OpeningStockResult> {
-  const file = await readLocalExport(options.filePath);
+  const file = await readLocalExport(options.filePath, { sheet: options.sheetName });
   const example = resolveExampleFlag(file.path, options.sourceName, options.example);
   const sourceName = resolveSourceName(options.sourceName ?? "Physical count", example);
   const snapshot = options.snapshotTakenAt ?? new Date();

@@ -257,6 +257,7 @@ export type RunOrderImportOptions = {
   sourceName?: string;
   snapshotTakenAt?: Date;
   example?: boolean;
+  sheetName?: string;
   /** CLI commits. Tests pass false and roll the surrounding transaction back. */
   manageTransaction?: boolean;
 };
@@ -1004,7 +1005,7 @@ function sheetCodAmount(row: PlannedOrderRow): string | null {
 }
 
 export async function runOrderImport(client: SqlClient, options: RunOrderImportOptions): Promise<OrderImportResult> {
-  const file = await readLocalExport(options.filePath);
+  const file = await readLocalExport(options.filePath, { sheet: options.sheetName });
   const example = resolveExampleFlag(file.path, options.sourceName, options.example);
   const sourceName = resolveSourceName(options.sourceName?.trim() || defaultOrderSourceName(options.kind), example);
   const snapshot = options.snapshotTakenAt ?? new Date();

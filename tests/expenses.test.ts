@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { Client } from "pg";
 import { loadLocalEnv } from "../scripts/load-env";
 import { expenseMetadataSha256, parseExpenseFilters, pnlGroupLabel } from "../src/lib/expense-format";
+import { runExpenseImport } from "../src/lib/import-expenses";
 
 loadLocalEnv();
 const databaseUrl = process.env.DATABASE_URL;
@@ -288,14 +290,14 @@ describe("expenses", { skip: databaseUrl ? false : "DATABASE_URL is not set", co
     assert.equal(notListed.rowCount, 0);
 
     const sheet = await client.query<{ id: string }>(
-      `SELECT import_sheet_expense_row(4, DATE '2026-08-31', 'Meta Ads', 57422.21, 'Meta', NULL, NULL, $1)::text AS id`,
+      `SELECT import_sheet_expense_row(40, DATE '2026-08-31', 'Meta Ads', 57422.21, 'Meta', NULL, NULL, $1)::text AS id`,
       [accountant],
     );
     await client.query(`SELECT approve_expense($1::bigint, $2::bigint)`, [sheet.rows[0]?.id, owner]);
     const child = await client.query(`SELECT 1 FROM expenses WHERE parent_expense_id = $1`, [sheet.rows[0]?.id]);
     assert.equal(child.rowCount, 0);
     const aliased = await client.query<{ id: string }>(
-      `SELECT import_sheet_expense_row(9, DATE '2026-08-31', 'Staff Salary', 100, 'Staff', NULL, NULL, $1)::text AS id`,
+      `SELECT import_sheet_expense_row(90, DATE '2026-08-31', 'Staff Salary', 100, 'Staff', NULL, NULL, $1)::text AS id`,
       [accountant],
     );
     const code = await client.query<{ code: string }>(`
@@ -362,5 +364,57 @@ describe("expenses", { skip: databaseUrl ? false : "DATABASE_URL is not set", co
       WHERE br.bank_reference = 'TEST-WITH-ACCT'
     `);
     assert.equal(stored.rows[0]?.code, "BANK");
+  });
+
+  it("imports the example Expenses file, flags a blank paid-from, and leaves a second run unchanged", async () => {
+    const filePath = path.join(process.cwd(), "examples/expenses.example.csv");
+    const before = await client.query<{ count: string }>(
+      `SELECT count(*)::text AS count FROM expenses WHERE source_key LIKE 'sheet_expenses:%'`,
+    );
+    const dry = await runExpenseImport(client, { filePath, mode: "dry_run", manageTransaction: false });
+    assert.equal(dry.status, "finished");
+    assert.equal(dry.mode, "dry_run");
+    const none = await client.query<{ count: string }>(
+      `SELECT count(*)::text AS count FROM expenses WHERE source_key LIKE 'sheet_expenses:%'`,
+    );
+    assert.equal(none.rows[0]?.count, before.rows[0]?.count);
+
+    const applied = await runExpenseImport(client, {
+      filePath,
+      mode: "apply",
+      manageTransaction: false,
+      sourceName: "EXAMPLE: expenses file",
+    });
+    assert.equal(applied.status, "finished");
+    assert.equal(applied.rowsImported, 3);
+    assert.equal(applied.rowsToReview, 3);
+    const meta = await client.query<{ source_key: string; paid: string | null }>(
+      `SELECT source_key, paid_from_account_id::text AS paid
+       FROM expenses WHERE source_key = 'sheet_expenses:2'`,
+    );
+    assert.equal(meta.rows[0]?.source_key, "sheet_expenses:2");
+    assert.equal(meta.rows[0]?.paid, null);
+    const taxKids = await client.query(
+      `SELECT 1 FROM expenses WHERE parent_expense_id = (SELECT id FROM expenses WHERE source_key = 'sheet_expenses:2')`,
+    );
+    assert.equal(taxKids.rowCount, 0);
+    const testRow = await client.query(`SELECT 1 FROM expenses WHERE source_key = 'sheet_expenses:5'`);
+    assert.equal(testRow.rowCount, 0);
+    const review = await client.query(
+      `SELECT issue_code FROM import_review_items WHERE source_key IN ('sheet_expenses:2', 'sheet_expenses:4', 'sheet_expenses:5') ORDER BY source_key`,
+    );
+    assert.deepEqual(
+      review.rows.map((row) => row.issue_code),
+      ["paid_from_blank", "paid_from_blank", "test_row"],
+    );
+
+    const again = await runExpenseImport(client, {
+      filePath,
+      mode: "apply",
+      manageTransaction: false,
+      sourceName: "EXAMPLE: expenses file",
+    });
+    assert.equal(again.rowsUnchanged, 3);
+    assert.equal(again.rowsImported, 0);
   });
 });

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { Client } from "pg";
@@ -522,5 +524,62 @@ describe("parties", { skip: databaseUrl ? false : "DATABASE_URL is not set", con
     const again = await runPartyImport(client, { filePath, mode: "apply", manageTransaction: false });
     assert.equal(again.rowsUnchanged, 6);
     assert.equal(again.rowsImported, 0);
+  });
+
+  it("applies walk-in cash sales, skips a zero received amount, and sets OPENING balances", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "selection-party-"));
+    const partiesPath = path.join(dir, "parties.example.csv");
+    await writeFile(
+      partiesPath,
+      "Party ID,Party Name\nP-WALK-1,Walk House\n",
+    );
+    const parties = await runPartyImport(client, {
+      filePath: partiesPath,
+      mode: "apply",
+      manageTransaction: false,
+      sourceName: "EXAMPLE: walk parties",
+    });
+    assert.equal(parties.status, "finished");
+
+    const wholesalePath = path.join(dir, "wholesale.example.csv");
+    await writeFile(
+      wholesalePath,
+      [
+        "Bill No,Bill Date,Bill Type,Party ID,Party Name,SKU,Qty,Rate,Payment Method,Received Now,Net Amount",
+        "OPENING,2026-08-01,Opening,P-WALK-1,Walk House,,,,,,1500",
+        "W-WALK-001,2026-11-16,Cash Sale,,Cash customer,SEL-9001A,1,2000,Cash,2000,2000",
+        "W-WALK-002,2026-12-02,Credit Sale,P-WALK-1,Walk House,SEL-9001A,1,2450,Cash,0,2450",
+      ].join("\n") + "\n",
+    );
+
+    const dry = await runPartyImport(client, {
+      filePath: wholesalePath,
+      mode: "dry_run",
+      manageTransaction: false,
+      sourceName: "EXAMPLE: walk wholesale",
+    });
+    assert.equal(dry.status, "finished");
+    assert.equal(dry.rowsToReview, 0);
+    const none = await client.query(`SELECT 1 FROM party_bills WHERE bill_no = 'W-WALK-001'`);
+    assert.equal(none.rowCount, 0);
+
+    const applied = await runPartyImport(client, {
+      filePath: wholesalePath,
+      mode: "apply",
+      manageTransaction: false,
+      sourceName: "EXAMPLE: walk wholesale",
+    });
+    assert.equal(applied.status, "finished");
+    const walkIn = await client.query<{ walk_in_name: string; party_id: string | null }>(
+      `SELECT walk_in_name, party_id::text AS party_id FROM party_bills WHERE bill_no = 'W-WALK-001'`,
+    );
+    assert.equal(walkIn.rows[0]?.walk_in_name, "Cash customer");
+    assert.equal(walkIn.rows[0]?.party_id, null);
+    const pays = await client.query(`SELECT 1 FROM party_bill_payments WHERE bill_id = (SELECT id FROM party_bills WHERE bill_no = 'W-WALK-002')`);
+    assert.equal(pays.rowCount, 0);
+    const opening = await client.query<{ opening_balance: string }>(
+      `SELECT opening_balance::text AS opening_balance FROM parties WHERE party_code = 'P-WALK-1'`,
+    );
+    assert.equal(opening.rows[0]?.opening_balance, "1500.00");
   });
 });
