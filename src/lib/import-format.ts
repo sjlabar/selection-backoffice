@@ -61,10 +61,20 @@ export function issueLabel(code: string): string {
       return "Status not mapped";
     case "status_booked_or_pending":
       return "Booked or Pending";
+    case "cancel_pending_kept_open":
+      return "Cancel pending, kept open";
+    case "cancelled_merged":
+      return "Cancelled (Merged)";
     case "amount_invalid":
       return "Amount invalid";
+    case "amount_unknown":
+      return "Sale amount unknown";
+    case "replacement_parcel":
+      return "Replacement parcel";
     case "qty_invalid":
       return "Qty invalid";
+    case "qty_blank_or_zero":
+      return "Qty blank or zero";
     case "qty_sku_mismatch":
       return "Qty does not match SKUs";
     case "date_invalid":

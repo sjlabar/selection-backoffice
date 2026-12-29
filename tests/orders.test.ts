@@ -93,6 +93,10 @@ describe("normalizePkPhone", () => {
     assert.equal(normalizePkPhone("0300-900-1001"), "03009001001");
     assert.equal(normalizePkPhone("+92 300 9001001"), "03009001001");
     assert.equal(normalizePkPhone("3009001001"), "03009001001");
+    assert.equal(normalizePkPhone("+9203009001001"), "03009001001");
+    assert.equal(normalizePkPhone("00923009001001"), "03009001001");
+    assert.equal(normalizePkPhone("+923009001001"), "03009001001");
+    assert.equal(normalizePkPhone("+15550001111"), null);
     assert.equal(normalizePkPhone("0212345678"), null);
     assert.equal(normalizePkPhone(""), null);
   });

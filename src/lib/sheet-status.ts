@@ -1,7 +1,8 @@
 // Sheet values for the orders importer.
 // mapSheetOrderStatus and mapSheetPaymentStatus stay in lockstep with
-// map_sheet_order_status() and map_sheet_payment_status() in
-// db/migrations/005_customers_and_orders.sql. A database test compares them.
+// map_sheet_order_status() and map_sheet_payment_status(). The status map was
+// last replaced in db/migrations/025_orders_import_blockers.sql. A database
+// test compares them.
 // The importer itself asks Postgres, so a drift fails that test rather than
 // writing a status the database would not choose.
 
@@ -34,6 +35,8 @@ export function mapSheetOrderStatus(raw: string): SheetOrderStatus | null {
     case "cancelled":
     case "canceled":
     case "cancelled (formal cancelledat)":
+    case "cancelled (merged)":
+    case "canceled (merged)":
       return "cancelled";
     case "remitted":
       return "delivered";
@@ -71,12 +74,18 @@ export function sheetStatusFlag(raw: string): SheetStatusFlag | null {
   }
 }
 
+function sheetKey(raw: string): string {
+  return raw.trim().toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ");
+}
+
 export function mapOrderChannel(raw: string): OrderChannel | null {
-  switch (raw.trim().toLowerCase().replace(/\s+/g, " ")) {
+  switch (sheetKey(raw)) {
     case "shopify":
       return "shopify";
     case "whatsapp":
     case "whats app":
+    case "whatsapp retail":
+    case "whats app retail":
       return "whatsapp";
     case "instagram":
     case "insta":
@@ -85,6 +94,8 @@ export function mapOrderChannel(raw: string): OrderChannel | null {
     case "fb":
       return "facebook";
     case "reseller":
+    case "whatsapp reseller":
+    case "whats app reseller":
       return "reseller";
     case "manual":
       return "manual";
@@ -93,16 +104,33 @@ export function mapOrderChannel(raw: string): OrderChannel | null {
   }
 }
 
-export function mapPaymentMode(raw: string): { mode: "cod" | "bank_prepaid"; blank: boolean } | null {
-  const text = raw.trim().toLowerCase().replace(/\s+/g, " ");
-  if (text === "") return { mode: "cod", blank: true };
+export function mapPaymentMode(
+  raw: string,
+): { mode: "cod" | "bank_prepaid"; blank: boolean; replacement: boolean } | null {
+  const text = sheetKey(raw);
+  if (text === "") return { mode: "cod", blank: true, replacement: false };
   if (text === "cod" || text === "c.o.d" || text === "c.o.d." || text === "cash on delivery") {
-    return { mode: "cod", blank: false };
+    return { mode: "cod", blank: false, replacement: false };
   }
-  if (text === "bank prepaid" || text === "bank_prepaid" || text === "prepaid" || text === "bank") {
-    return { mode: "bank_prepaid", blank: false };
+  if (
+    text === "bank prepaid" ||
+    text === "prepaid" ||
+    text === "bank" ||
+    text === "bank deposit" ||
+    text === "non cod" ||
+    text === "noncod"
+  ) {
+    return { mode: "bank_prepaid", blank: false, replacement: false };
+  }
+  if (text === "replacement") {
+    return { mode: "bank_prepaid", blank: false, replacement: true };
   }
   return null;
+}
+
+export function isMergedCancelStage(raw: string): boolean {
+  const text = sheetKey(raw);
+  return text === "cancelled (merged)" || text === "canceled (merged)";
 }
 
 // The sheet column decides this. The order date does not: a row dated before

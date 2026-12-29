@@ -438,6 +438,8 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
           (' pending '),
           ('Remitted'),
           ('Cancel Pending (tag)'),
+          ('Cancel Pending'),
+          ('Cancelled (Merged)'),
           ('Returned (courier)'),
           ('In Transit'),
           ('Fulfilled'),
@@ -449,6 +451,8 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
       { raw: " pending ", status: "confirmed" },
       { raw: "Remitted", status: "delivered" },
       { raw: "Cancel Pending (tag)", status: null },
+      { raw: "Cancel Pending", status: null },
+      { raw: "Cancelled (Merged)", status: "cancelled" },
       { raw: "Returned (courier)", status: null },
       { raw: "In Transit", status: "dispatched" },
       { raw: "Fulfilled", status: "dispatched" },
@@ -480,6 +484,9 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
       "",
       "EXAMPLE",
       "00923009001001",
+      "+9203009001001",
+      "+923009001001",
+      "+15550001111",
     ];
     for (const sample of samples) {
       const result = await client.query<{ phone: string | null }>(
@@ -589,10 +596,15 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
     assert.ok(otherChannel);
 
     await expectDbError(
-      `INSERT INTO order_lines (order_id, line_no, qty, sku_text_raw) VALUES ($1, 1, 0, 'x')`,
+      `INSERT INTO order_lines (order_id, line_no, qty, sku_text_raw) VALUES ($1, 1, -1, 'x')`,
       [codOrder],
-      /order_lines_qty_positive/,
+      /order_lines_qty_nonneg/,
     );
+    const zeroQty = await client.query(
+      `INSERT INTO order_lines (order_id, line_no, qty, sku_text_raw) VALUES ($1, 99, 0, 'EXAMPLE: zero qty') RETURNING qty`,
+      [codOrder],
+    );
+    assert.equal(zeroQty.rows[0]?.qty, 0);
     await expectDbError(
       `INSERT INTO order_lines (order_id, line_no, qty) VALUES ($1, 1, 1)`,
       [codOrder],

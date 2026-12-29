@@ -32,6 +32,7 @@ import { normalizeSkuText, parseSkuCode } from "@/lib/sku";
 import {
   formatManualOrderNo,
   manualOrderSerial,
+  isMergedCancelStage,
   mapOrderChannel,
   mapPaymentMode,
   parseOldBusiness,
@@ -55,17 +56,26 @@ const ISSUE_DETAIL: Record<string, string> = {
   order_already_exists:
     "An order with this Shopify order id, channel and external ref, or order number is already stored and has no import link for this source. It was left as it is.",
   phone_not_normalisable:
-    "The phone is not a Pakistani mobile, so it cannot match a customer. This row was not imported.",
+    "The phone is not a Pakistani mobile. The order is imported with the raw phone, and no customer is matched.",
   status_unmapped: "The order stage does not map to a status. This row was not imported.",
   status_booked_or_pending:
     "Manual Orders status Booked or Pending is stored as Confirmed. A person can confirm that mapping.",
-  amount_invalid: "Sale amount or advance is missing, negative, or advance is greater than the sale. This row was not imported.",
-  qty_invalid: "Qty is not a positive whole number for each SKU. This row was not imported.",
+  cancel_pending_kept_open:
+    "Order Stage is Cancel Pending and no other stage is on the row. The order is kept open as Confirmed with cancel_pending set.",
+  cancelled_merged: "Order Stage is Cancelled (Merged). The order is stored as Cancelled, and the notes keep that it was merged.",
+  amount_invalid: "Sale amount or advance is negative, not a PKR figure, or advance is greater than the sale. This row was not imported.",
+  amount_unknown:
+    "Sale Amount is blank. The order is imported with sale 0.00 and sale_amount_unknown, so P&L leaves it out of sales until the amount is filled.",
+  replacement_parcel:
+    "Payment Mode is Replacement. The parcel is stored as bank prepaid with sale 0.00 and COD 0.00, and flagged for review.",
+  qty_invalid: "Qty is not a whole number for each SKU. This row was not imported.",
+  qty_blank_or_zero:
+    "Qty is blank or 0. The line is imported with qty 0 and flagged. Pieces are not invented.",
   qty_sku_mismatch:
     "Qty does not split across the SKUs. Each SKU was imported as 1 piece. The sheet qty is on this review row.",
   date_invalid: "Date is blank or not a date. This row was not imported.",
   channel_unknown: "Source is not Shopify, WhatsApp, Instagram, Facebook, reseller, or manual. This row was not imported.",
-  payment_mode_unknown: "Payment Mode is not COD or Bank prepaid. This row was not imported.",
+  payment_mode_unknown: "Payment Mode is not COD, Bank prepaid, Bank Deposit, Non-COD, or Replacement. This row was not imported.",
   payment_status_unmapped: "Payment Received is not Pending, Paid, or Remitted. This row was not imported.",
   shopify_id_invalid: "Shopify Order Id is not a positive whole number. This row was not imported.",
   sku_blank_or_missing:
@@ -182,9 +192,12 @@ export type PlannedOrderRow = {
   cancelPending: boolean;
   courierReturnedAt: string | null;
   saleAmount: string | null;
+  saleAmountUnknown: boolean;
   advanceReceived: string;
   paymentMode: "cod" | "bank_prepaid" | null;
   paymentModeBlank: boolean;
+  replacement: boolean;
+  mergedCancel: boolean;
   paymentStatus: SheetPaymentStatus | null;
   shopifyStatus: string;
   stageSource: string;
@@ -375,6 +388,18 @@ function splitList(raw: string): string[] {
   return raw.split(",").map((part) => part.trim());
 }
 
+// Thousands commas stay inside one amount. "2,250" is one cost. "1750, 1800" is two.
+function splitMoneyList(raw: string): string[] {
+  if (raw.trim() === "") return [""];
+  let protectedText = raw;
+  let previous = "";
+  while (protectedText !== previous) {
+    previous = protectedText;
+    protectedText = protectedText.replace(/(\d),(\d{3})(?!\d)/g, "$1\u0000$2");
+  }
+  return protectedText.split(",").map((part) => part.trim().replace(/\u0000/g, ","));
+}
+
 function parseQty(raw: string): number | null {
   const text = raw.trim();
   if (!/^[1-9]\d{0,5}$/.test(text)) return null;
@@ -383,13 +408,21 @@ function parseQty(raw: string): number | null {
   return qty;
 }
 
+function parseQtyOrZero(raw: string): { qty: number; blankOrZero: boolean } | null {
+  const text = raw.trim();
+  if (text === "" || text === "0") return { qty: 0, blankOrZero: true };
+  const qty = parseQty(text);
+  if (qty === null) return null;
+  return { qty, blankOrZero: false };
+}
+
 function sourcePieces(raw: string): number | null {
-  if (raw.trim() === "") return null;
+  if (raw.trim() === "") return 0;
   let total = 0;
   for (const part of splitList(raw)) {
-    const qty = parseQty(part);
-    if (qty === null) return null;
-    total += qty;
+    const parsed = parseQtyOrZero(part);
+    if (parsed === null) return null;
+    total += parsed.qty;
   }
   return total;
 }
@@ -417,29 +450,38 @@ function skuProbe(raw: string): string {
   return raw.trim().replace(/^EXAMPLE:\s*/i, "");
 }
 
-function pairQty(skuParts: string[], qtyRaw: string): { ok: true; qtys: number[]; mismatch: boolean } | { ok: false } {
+function pairQty(
+  skuParts: string[],
+  qtyRaw: string,
+): { ok: true; qtys: number[]; mismatch: boolean; blankOrZero: boolean } | { ok: false } {
   const parts = splitList(qtyRaw);
+  if (qtyRaw.trim() === "" || (parts.length === 1 && (parts[0] ?? "").trim() === "0")) {
+    return { ok: true, qtys: skuParts.map(() => 0), mismatch: false, blankOrZero: true };
+  }
   if (parts.length === skuParts.length) {
     const qtys: number[] = [];
+    let blankOrZero = false;
     for (const part of parts) {
-      const qty = parseQty(part);
-      if (qty === null) return { ok: false };
-      qtys.push(qty);
+      const parsed = parseQtyOrZero(part);
+      if (parsed === null) return { ok: false };
+      qtys.push(parsed.qty);
+      if (parsed.blankOrZero) blankOrZero = true;
     }
-    return { ok: true, qtys, mismatch: false };
+    return { ok: true, qtys, mismatch: false, blankOrZero };
   }
   if (parts.length === 1 && skuParts.length > 1) {
-    const qty = parseQty(parts[0] ?? "");
-    if (qty === null) return { ok: false };
-    if (qty === skuParts.length) return { ok: true, qtys: skuParts.map(() => 1), mismatch: false };
-    return { ok: true, qtys: skuParts.map(() => 1), mismatch: true };
+    const parsed = parseQtyOrZero(parts[0] ?? "");
+    if (parsed === null) return { ok: false };
+    if (parsed.blankOrZero) return { ok: true, qtys: skuParts.map(() => 0), mismatch: false, blankOrZero: true };
+    if (parsed.qty === skuParts.length) return { ok: true, qtys: skuParts.map(() => 1), mismatch: false, blankOrZero: false };
+    return { ok: true, qtys: skuParts.map(() => 1), mismatch: true, blankOrZero: false };
   }
   return { ok: false };
 }
 
 function unitCosts(costRaw: string, qtys: number[]): { costs: (string | null)[]; invalid: boolean } {
   if (costRaw.trim() === "") return { costs: qtys.map(() => null), invalid: false };
-  const parts = splitList(costRaw);
+  const parts = splitMoneyList(costRaw);
   if (parts.length === qtys.length) {
     const costs: (string | null)[] = [];
     let invalid = false;
@@ -509,27 +551,48 @@ function resolveStatus(
   primary: string,
   secondary: string,
   orderMap: ReadonlyMap<string, string | null>,
-): { status: SheetOrderStatus | null; cancelPending: boolean; courierReturned: boolean; remitted: boolean } {
+): {
+  status: SheetOrderStatus | null;
+  cancelPending: boolean;
+  cancelPendingKeptOpen: boolean;
+  courierReturned: boolean;
+  remitted: boolean;
+} {
   const primaryFlag = sheetStatusFlag(primary);
   const secondaryFlag = sheetStatusFlag(secondary);
   if (primaryFlag === "cancel_pending") {
+    const secondaryStatus = asOrderStatus(lookupStatus(orderMap, secondary));
     return {
-      status: asOrderStatus(lookupStatus(orderMap, secondary)),
+      status: secondaryStatus ?? "confirmed",
       cancelPending: true,
+      cancelPendingKeptOpen: secondaryStatus === null,
       courierReturned: secondaryFlag === "courier_returned",
       remitted: false,
     };
   }
   if (primaryFlag === "courier_returned") {
-    return { status: "dispatched", cancelPending: false, courierReturned: true, remitted: false };
+    return {
+      status: "dispatched",
+      cancelPending: false,
+      cancelPendingKeptOpen: false,
+      courierReturned: true,
+      remitted: false,
+    };
   }
   const mapped = asOrderStatus(lookupStatus(orderMap, primary));
   if (!mapped) {
-    return { status: null, cancelPending: secondaryFlag === "cancel_pending", courierReturned: false, remitted: false };
+    return {
+      status: null,
+      cancelPending: secondaryFlag === "cancel_pending",
+      cancelPendingKeptOpen: false,
+      courierReturned: false,
+      remitted: false,
+    };
   }
   return {
     status: mapped,
     cancelPending: secondaryFlag === "cancel_pending",
+    cancelPendingKeptOpen: false,
     courierReturned: false,
     remitted: primary.trim().toLowerCase() === "remitted",
   };
@@ -539,10 +602,10 @@ function buildLines(
   row: OrderSheetRow,
   sale: string,
   existing: OrderPlanExisting,
-): { lines: PlannedOrderLine[]; mismatch: boolean; costInvalid: boolean; qtyInvalid: boolean } {
+): { lines: PlannedOrderLine[]; mismatch: boolean; costInvalid: boolean; qtyInvalid: boolean; qtyBlankOrZero: boolean } {
   const skuParts = splitList(row.skuRaw);
   const paired = pairQty(skuParts, row.qtyRaw);
-  if (!paired.ok) return { lines: [], mismatch: false, costInvalid: false, qtyInvalid: true };
+  if (!paired.ok) return { lines: [], mismatch: false, costInvalid: false, qtyInvalid: true, qtyBlankOrZero: false };
   const prices = splitSale(sale, paired.qtys);
   const costs = unitCosts(row.productCostRaw, paired.qtys);
   const title = blankToNull(row.product);
@@ -585,7 +648,7 @@ function buildLines(
       queueText,
     };
   });
-  return { lines, mismatch: paired.mismatch, costInvalid: costs.invalid, qtyInvalid: false };
+  return { lines, mismatch: paired.mismatch, costInvalid: costs.invalid, qtyInvalid: false, qtyBlankOrZero: paired.blankOrZero };
 }
 
 export function orderSourceKey(kind: OrderImportKind, sheetRow: number, orderNo: string, seen: Map<string, number>): string {
@@ -625,8 +688,17 @@ export function planOrderSheet(rows: OrderSheetRow[], existing: OrderPlanExistin
     const isOldBusiness = parseOldBusiness(row.oldBusinessRaw);
     const cnNorm = normalizeCn(row.cn);
     const pieces = sourcePieces(row.qtyRaw);
-    const amountsOk = sale.ok && advance.ok && toPaisa(advance.amount) <= toPaisa(sale.amount);
-    const cod = amountsOk && paymentMode ? computedCod(paymentMode.mode, sale.amount, advance.amount) : null;
+    const replacement = paymentMode?.replacement ?? false;
+    const saleBlank = !sale.ok && sale.blank;
+    const saleAmountUnknown = saleBlank && !replacement;
+    const saleAmount = replacement ? "0.00" : sale.ok ? sale.amount : saleAmountUnknown ? "0.00" : null;
+    const advanceAmount = replacement ? "0.00" : advance.ok ? advance.amount : "0.00";
+    const amountsOk =
+      saleAmount !== null &&
+      (replacement || advance.ok) &&
+      toPaisa(advanceAmount) <= toPaisa(saleAmount);
+    const cod = amountsOk && paymentMode && saleAmount ? computedCod(paymentMode.mode, saleAmount, advanceAmount) : null;
+    const mergedCancel = isMergedCancelStage(row.statusRaw) || isMergedCancelStage(row.secondaryStatusRaw);
 
     const plannedRow: PlannedOrderRow = {
       sheetRow: row.sheetRow,
@@ -649,10 +721,13 @@ export function planOrderSheet(rows: OrderSheetRow[], existing: OrderPlanExistin
       status: status.status,
       cancelPending: status.cancelPending,
       courierReturnedAt: status.courierReturned && orderDate ? `${orderDate}T00:00:00+05:00` : null,
-      saleAmount: sale.ok ? sale.amount : null,
-      advanceReceived: advance.ok ? advance.amount : "0.00",
+      saleAmount,
+      saleAmountUnknown,
+      advanceReceived: advanceAmount,
       paymentMode: paymentMode?.mode ?? null,
       paymentModeBlank: paymentMode?.blank ?? false,
+      replacement,
+      mergedCancel,
       paymentStatus,
       shopifyStatus: row.shopifyStatus,
       stageSource: row.stageSource,
@@ -673,7 +748,6 @@ export function planOrderSheet(rows: OrderSheetRow[], existing: OrderPlanExistin
     if (!orderDate) blocking.push("date_invalid");
     if (!channel) blocking.push("channel_unknown");
     if (existing.kind === "orders" && row.orderNo === "") blocking.push("order_no_missing");
-    if (!phoneNorm) blocking.push("phone_not_normalisable");
     if (!status.status) blocking.push("status_unmapped");
     if (!amountsOk) blocking.push("amount_invalid");
     if (!paymentMode) blocking.push("payment_mode_unknown");
@@ -706,8 +780,8 @@ export function planOrderSheet(rows: OrderSheetRow[], existing: OrderPlanExistin
       accept = false;
     }
 
-    if (accept && sale.ok) {
-      const built = buildLines(row, sale.amount, existing);
+    if (accept && saleAmount !== null) {
+      const built = buildLines(row, saleAmount, existing);
       if (built.qtyInvalid) {
         plannedRow.issueCodes = ["qty_invalid"];
         accept = false;
@@ -723,11 +797,17 @@ export function planOrderSheet(rows: OrderSheetRow[], existing: OrderPlanExistin
         if (existing.kind === "manual" && (primary === "booked" || primary === "pending")) {
           flags.push("status_booked_or_pending");
         }
+        if (!phoneNorm) flags.push("phone_not_normalisable");
+        if (saleAmountUnknown) flags.push("amount_unknown");
+        if (replacement) flags.push("replacement_parcel");
+        if (mergedCancel) flags.push("cancelled_merged");
+        if (status.cancelPendingKeptOpen) flags.push("cancel_pending_kept_open");
+        if (built.qtyBlankOrZero) flags.push("qty_blank_or_zero");
         if (cod && row.codRaw.trim() !== "") {
           const sheetCod = parseMoney(row.codRaw);
           if (sheetCod.ok && toPaisa(sheetCod.amount) !== toPaisa(cod)) flags.push("cod_sheet_differs");
         }
-        if (paymentMode?.mode === "cod" && advance.ok && toPaisa(advance.amount) > 0) flags.push("advance_on_cod");
+        if (paymentMode?.mode === "cod" && !replacement && advance.ok && toPaisa(advance.amount) > 0) flags.push("advance_on_cod");
         if (built.mismatch) flags.push("qty_sku_mismatch");
         if (built.costInvalid) flags.push("cost_invalid");
         plannedRow.issueCodes = flags;
@@ -820,10 +900,13 @@ export function buildOrderReport(rows: PlannedOrderRow[], kind: OrderImportKind,
     ordersByStatus[statusKey] += 1;
     if (landed) expectedByStatus[statusKey] += 1;
     else gapKeysByStatus[statusKey].push(row.sourceKey);
-    if (row.saleAmount) {
-      sourceSale += toPaisa(row.saleAmount);
-      if (landed) expectedSale += toPaisa(row.saleAmount);
-      else saleGap.push({ source_key: row.sourceKey, amount_pkr: row.saleAmount });
+    const sheetSale = parseMoney(row.saleRaw);
+    if (sheetSale.ok) {
+      sourceSale += toPaisa(sheetSale.amount);
+      if (landed && row.saleAmount) expectedSale += toPaisa(row.saleAmount);
+      else if (!landed) saleGap.push({ source_key: row.sourceKey, amount_pkr: sheetSale.amount });
+    } else if (landed && row.saleAmount) {
+      expectedSale += toPaisa(row.saleAmount);
     }
     const codCell = sheetCodAmount(row);
     const sheetCodPaisa = codCell ? toPaisa(codCell) : null;
@@ -1145,6 +1228,17 @@ async function loadExisting(client: SqlClient, sourceName: string, mode: ImportM
   };
 }
 
+function notesWithImportMarks(row: PlannedOrderRow): string {
+  let notes = row.notes;
+  if (row.mergedCancel && !/cancelled \(merged\)|canceled \(merged\)/i.test(notes)) {
+    notes = notes === "" ? "Cancelled (Merged)" : `${notes} | Cancelled (Merged)`;
+  }
+  if (row.replacement && !/replacement parcel/i.test(notes)) {
+    notes = notes === "" ? "Replacement parcel" : `${notes} | Replacement parcel`;
+  }
+  return notes;
+}
+
 function storedNotes(example: boolean, notes: string): string | null {
   if (!example) return notes === "" ? null : notes;
   if (notes.startsWith("EXAMPLE:")) return notes;
@@ -1164,25 +1258,25 @@ async function applyOrder(
   },
 ): Promise<void> {
   const row = input.row;
-  if (!row.orderNo || !row.channel || !row.phoneNorm || !row.orderDate || !row.status || !row.saleAmount || !row.paymentMode || !row.paymentStatus) {
+  if (!row.orderNo || !row.channel || !row.orderDate || !row.status || row.saleAmount === null || !row.paymentMode || !row.paymentStatus) {
     throw new Error(`Row ${row.sheetRow} is missing a value the order table requires.`);
   }
-  const customerId = await upsertCustomer(client, row, input.example);
+  const customerId = row.phoneNorm ? await upsertCustomer(client, row, input.example) : null;
   const inserted = await client.query<{ id: string }>(
     `INSERT INTO orders (
        order_no, channel, shopify_order_id, external_ref, customer_id,
        ship_name, ship_phone, ship_city, ship_address,
        order_date, status, cancel_pending, courier_returned_at,
-       sale_amount, discount_amount, advance_received,
+       sale_amount, sale_amount_unknown, discount_amount, advance_received,
        payment_mode, payment_status, shopify_status_raw,
        notes, is_old_business, created_by
      ) VALUES (
        $1, $2, $3, $4, $5,
        $6, $7, $8, $9,
        $10, $11, $12, $13,
-       $14, 0, $15,
-       $16, $17, $18,
-       $19, $20, $21
+       $14, $15, 0, $16,
+       $17, $18, $19,
+       $20, $21, $22
      )
      RETURNING id::text AS id`,
     [
@@ -1200,11 +1294,12 @@ async function applyOrder(
       row.cancelPending,
       row.courierReturnedAt,
       row.saleAmount,
+      row.saleAmountUnknown,
       row.advanceReceived,
       row.paymentMode,
       row.paymentStatus,
       blankToNull(row.shopifyStatus),
-      storedNotes(input.example, row.notes),
+      storedNotes(input.example, notesWithImportMarks(row)),
       row.isOldBusiness,
       input.startedBy,
     ],
@@ -1212,7 +1307,7 @@ async function applyOrder(
   const orderId = inserted.rows[0]?.id;
   if (!orderId) throw new Error(`Order ${row.orderNo} was not created.`);
   await insertLink(client, input, row.sourceKey, "orders", orderId);
-  await insertLink(client, input, row.sourceKey, "customers", customerId);
+  if (customerId) await insertLink(client, input, row.sourceKey, "customers", customerId);
 
   const history = await client.query<{ id: string }>(
     `INSERT INTO order_status_history (order_id, from_status, to_status, change_source, source_detail, changed_by)
