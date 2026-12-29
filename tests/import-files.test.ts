@@ -411,6 +411,27 @@ describe("party sheet planning", () => {
     assert.match(unpaid.bills[0]?.detail ?? "", /payment is left for a person to confirm/);
     assert.doesNotMatch(unpaid.bills[0]?.detail ?? "", /Imported as/);
   });
+
+  it("reads Party/Customer as the CreditCash walk-in name", () => {
+    for (const header of ["Party/Customer", "Party / Customer", "Customer"]) {
+      const headers = ["Date", header, "SKU", "Qty", "Rate", "Received Now"];
+      const mapped = mapPartyHeaders(headers);
+      assert.equal(mapped.ok, true, header);
+      if (!mapped.ok) return;
+      assert.equal(mapped.keys.includes("walk_in_name"), true, header);
+      const values = ["2026-11-16", "Cash customer", "SEL-9001A", "1", "2000", "2000"];
+      const cells: Record<string, string> = {};
+      mapped.keys.forEach((key, index) => {
+        if (key) cells[key] = values[index] ?? "";
+      });
+      const plan = planPartySheet([{ sheetRow: 2, cells }], { links: new Map() });
+      assert.equal(plan.bills[0]?.walkInName, "Cash customer", header);
+      assert.equal(plan.bills[0]?.outcome, "imported", header);
+      assert.equal(plan.bills[0]?.reviewStatus, "possible_duplicate", header);
+      assert.equal(plan.bills[0]?.payments.length, 0, header);
+      assert.match(plan.bills[0]?.detail ?? "", /payment is left for a person to confirm/);
+    }
+  });
 });
 
 describe("expense sheet planning", () => {
