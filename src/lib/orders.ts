@@ -15,6 +15,7 @@ export type OrderListRow = {
   cancel_pending: boolean;
   courier_returned: boolean;
   is_old_business: boolean;
+  exchange_type: string | null;
   customer_name: string | null;
   customer_phone: string | null;
   notes: string | null;
@@ -49,6 +50,10 @@ export type OrderHeader = {
   customer_phone: string | null;
   customer_city: string | null;
   customer_address: string | null;
+  exchange_type: string | null;
+  original_order_id: string | null;
+  original_order_no: string | null;
+  original_order_no_raw: string | null;
 };
 
 export type OrderLineRow = {
@@ -62,6 +67,7 @@ export type OrderLineRow = {
   sku_text_raw: string | null;
   needs_review: boolean;
   removed_at: Date | null;
+  is_exchange_item: boolean;
   unit_cost_snapshot?: string | null;
   line_profit?: string | null;
   margin_pct?: string | null;
@@ -108,6 +114,7 @@ export async function listOrders(filters: OrderListFilters): Promise<OrderListRe
       o.cancel_pending,
       o.courier_returned_at IS NOT NULL AS courier_returned,
       o.is_old_business,
+      o.exchange_type::text AS exchange_type,
       COALESCE(c.name, o.ship_name) AS customer_name,
       COALESCE(c.phone_norm, o.ship_phone) AS customer_phone,
       o.notes,
@@ -205,8 +212,13 @@ export async function getOrderDetail(id: string, includeCost = false): Promise<{
       COALESCE(o.ship_name, c.name) AS customer_name,
       COALESCE(o.ship_phone, c.phone_norm) AS customer_phone,
       COALESCE(o.ship_city, c.city) AS customer_city,
-      COALESCE(o.ship_address, c.address) AS customer_address
+      COALESCE(o.ship_address, c.address) AS customer_address,
+      o.exchange_type::text AS exchange_type,
+      o.original_order_id::text AS original_order_id,
+      orig.order_no AS original_order_no,
+      o.original_order_no_raw
     FROM orders AS o
+    LEFT JOIN orders AS orig ON orig.id = o.original_order_id
     LEFT JOIN customers AS c ON c.id = o.customer_id
     WHERE o.id = $1::bigint
       AND o.deleted_at IS NULL
@@ -229,7 +241,8 @@ export async function getOrderDetail(id: string, includeCost = false): Promise<{
         s.sku_code,
         ol.sku_text_raw,
         ol.sku_id IS NULL AS needs_review,
-        ol.removed_at
+        ol.removed_at,
+        ol.is_exchange_item
       FROM order_lines AS ol
       LEFT JOIN skus AS s ON s.id = ol.sku_id
       WHERE ol.order_id = $1::bigint

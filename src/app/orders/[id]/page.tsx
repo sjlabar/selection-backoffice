@@ -18,28 +18,52 @@ import { hasPermission } from "@/lib/permissions";
 import { getSession } from "@/lib/session";
 import { listOrderReturnLines, type OrderReturnLine } from "@/lib/returns";
 import { returnKindLabel, returnReasonLabel } from "@/lib/returns-format";
+import { classifyExchange } from "@/app/orders/actions";
+import { CsrfField } from "@/components/csrf-field";
+import {
+  STAFF_EXCHANGE_TYPES,
+  exchangeTypeLabel,
+} from "@/lib/exchange-format";
+import { listLinkedReplacements, type LinkedReplacement } from "@/lib/exchanges";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export const metadata = { title: "Order" };
 
-export default async function OrderDetailPage({ params }: { params: Promise<{ id: string }> }) {
+function one(value: string | string[] | undefined): string {
+  const raw = Array.isArray(value) ? value[0] : value;
+  return raw ?? "";
+}
+
+export default async function OrderDetailPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const { id } = await params;
+  const query = await searchParams;
+  const notice = one(query.notice);
+  const formError = one(query.error);
   if (!isOrderId(id)) notFound();
 
   let detail: Awaited<ReturnType<typeof getOrderDetail>> = null;
   let returnLines: OrderReturnLine[] = [];
+  let replacements: LinkedReplacement[] = [];
   let error: string | null = null;
 
   const session = await getSession().catch(() => null);
   const includeCost = session ? hasPermission(session.roles, "view_cost_and_profit") : false;
+  const canEdit = session ? hasPermission(session.roles, "edit_orders") : false;
 
   try {
     detail = await getOrderDetail(id, includeCost);
     if (detail) {
       detail = { ...detail, lines: detail.lines.map((line) => omitCostFields(line, includeCost)) };
       returnLines = await listOrderReturnLines(id);
+      replacements = await listLinkedReplacements(id);
     }
   } catch (err) {
     error = safeDbError(err);
@@ -61,6 +85,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
       </p>
 
       {error ? <p className="error">{error}</p> : null}
+      {formError ? <p className="error">{formError}</p> : null}
+      {notice ? <p className="banner">{notice}</p> : null}
 
       {order ? (
         <>
@@ -80,6 +106,11 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               ) : null}
               {order.cancel_pending ? <span className="badge warn">Cancel pending</span> : null}
               {order.is_old_business ? <span className="badge">Old business</span> : null}
+              {order.exchange_type ? (
+                <span className={order.exchange_type === "unknown" ? "badge warn" : "badge"}>
+                  {exchangeTypeLabel(order.exchange_type)}
+                </span>
+              ) : null}
             </div>
           </header>
 
@@ -170,7 +201,10 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                           {line.removed_at ? <span className="badge"> Removed</span> : null}
                         </td>
                         <td>{line.product_title ?? "—"}</td>
-                        <td>{line.qty}</td>
+                        <td>
+                          {line.qty}
+                          {line.is_exchange_item ? <span className="badge"> Exchange</span> : null}
+                        </td>
                         <td>{formatPkr(line.unit_price)}</td>
                         <td>{formatPkr(line.line_discount)}</td>
                         {includeCost ? <td>{formatPkr(line.unit_cost_snapshot ?? "")}</td> : null}
@@ -183,6 +217,109 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               </table>
             </div>
           </section>
+
+          {order.exchange_type || replacements.length > 0 ? (
+            <section className="panel">
+              <h2>Exchange</h2>
+              {order.exchange_type ? (
+                <dl className="kv">
+                  <dt>Type</dt>
+                  <dd>{exchangeTypeLabel(order.exchange_type)}</dd>
+                  <dt>Original order</dt>
+                  <dd>
+                    {order.original_order_id && order.original_order_no ? (
+                      <Link href={`/orders/${order.original_order_id}`}>
+                        <code>{order.original_order_no}</code>
+                      </Link>
+                    ) : (
+                      order.original_order_no_raw ?? "Not linked yet"
+                    )}
+                  </dd>
+                </dl>
+              ) : null}
+              {replacements.length > 0 ? (
+                <p>
+                  Replacement{" "}
+                  {replacements.map((row, index) => (
+                    <span key={row.replacement_order_id}>
+                      {index > 0 ? ", " : null}
+                      <Link href={`/orders/${row.replacement_order_id}`}>
+                        <code>{row.replacement_order_no}</code>
+                      </Link>
+                    </span>
+                  ))}
+                  . Receive the original parcel as an exchange and enter that replacement order.{" "}
+                  <Link href={`/returns?order=${order.id}`}>Open returns</Link>
+                </p>
+              ) : null}
+              {order.exchange_type && canEdit ? (
+                <form className="form-grid" action={classifyExchange}>
+                  <CsrfField />
+                  <input type="hidden" name="order_id" value={order.id} />
+                  <label>
+                    Original order
+                    <input
+                      name="original_order_no"
+                      defaultValue={order.original_order_no ?? order.original_order_no_raw ?? ""}
+                      placeholder="#11126 or M-9001"
+                      autoComplete="off"
+                      required
+                    />
+                  </label>
+                  <fieldset>
+                    <legend>Exchange type</legend>
+                    {STAFF_EXCHANGE_TYPES.map((type) => (
+                      <label className="choice" key={type}>
+                        <input
+                          type="radio"
+                          name="exchange_type"
+                          value={type}
+                          required
+                          defaultChecked={order.exchange_type === type}
+                        />
+                        {exchangeTypeLabel(type)}
+                      </label>
+                    ))}
+                  </fieldset>
+                  <label>
+                    Payment
+                    <select name="payment_mode" defaultValue={order.payment_mode}>
+                      <option value="cod">COD</option>
+                      <option value="bank_prepaid">Bank prepaid</option>
+                    </select>
+                  </label>
+                  <label>
+                    Amount the customer pays
+                    <input name="sale_amount" inputMode="decimal" defaultValue={order.sale_amount} />
+                  </label>
+                  {lines.length > 1 ? (
+                    <fieldset>
+                      <legend>New items on this parcel</legend>
+                      <p className="muted">Tick these only for an exchange plus new items. The other lines stay the exchanged piece.</p>
+                      {lines
+                        .filter((line) => !line.removed_at)
+                        .map((line) => (
+                          <label className="choice" key={line.id}>
+                            <input
+                              type="checkbox"
+                              name="added_line_id"
+                              value={line.id}
+                              defaultChecked={!line.is_exchange_item}
+                            />
+                            {line.sku_code ?? line.sku_text_raw ?? "Line"} · qty {line.qty}
+                          </label>
+                        ))}
+                    </fieldset>
+                  ) : null}
+                  <button type="submit">Save exchange type</button>
+                </form>
+              ) : null}
+            </section>
+          ) : canEdit ? (
+            <p>
+              <Link href={`/orders/exchange?original=${encodeURIComponent(order.order_no)}`}>New exchange for this order</Link>
+            </p>
+          ) : null}
 
           <section className="panel">
             <h2>Amounts</h2>

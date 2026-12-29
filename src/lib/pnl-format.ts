@@ -60,7 +60,7 @@ export const PNL_MONEY_KEYS: readonly PnlLineKey[] = [
 ];
 
 export const REVENUE_BASIS =
-  "Retail sales count when the order becomes Delivered, in the Asia/Karachi month of that change. Wholesale sales count on the bill date, net of returns. A return reduces the month the order became Returned, or the wholesale return's bill date. Cancelled orders are shown and are not sales. Old-business orders are left out.";
+  "Retail sales count when the order becomes Delivered, in the Asia/Karachi month of that change. Wholesale sales count on the bill date, net of returns. A return reduces the month the order became Returned, or the wholesale return's bill date. Cancelled orders are shown and are not sales. Old-business orders are left out. An exchange counts only the charges, the price difference, or the newly added items.";
 
 export function currentPktMonth(now = new Date()): string {
   const formatted = new Intl.DateTimeFormat("en-CA", {

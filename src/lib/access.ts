@@ -20,6 +20,7 @@ type RouteRule = {
 const ROUTE_RULES: readonly RouteRule[] = [
   { prefix: "/users", permission: "manage_users" },
   { prefix: "/orders/new", permission: "edit_orders" },
+  { prefix: "/orders/exchange", permission: "edit_orders" },
   { prefix: "/orders", permission: "view_orders" },
   { prefix: "/products", permission: "view_products" },
   { prefix: "/stock", permission: "view_stock" },

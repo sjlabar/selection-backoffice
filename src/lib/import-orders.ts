@@ -18,6 +18,8 @@ import {
   type RowOutcome,
   type SourceGap,
 } from "@/lib/import-report";
+import { parseOriginalOrderNo } from "@/lib/exchange-format";
+import { linkImportedOriginal } from "@/lib/exchange-write";
 import { headerKey, parseMoney } from "@/lib/import-skus";
 import {
   IMPORT_LOCK_KEY,
@@ -67,7 +69,7 @@ const ISSUE_DETAIL: Record<string, string> = {
   amount_unknown:
     "Sale Amount is blank. The order is imported with sale 0.00 and sale_amount_unknown, so P&L leaves it out of sales until the amount is filled.",
   replacement_parcel:
-    "Payment Mode is Replacement. The parcel is stored as bank prepaid with sale 0.00 and COD 0.00, and flagged for review.",
+    "Payment Mode is Replacement. The parcel is stored as an exchange with type unknown, bank prepaid, sale 0.00 and COD 0.00. The type is not guessed. A person reviews it.",
   qty_invalid: "Qty is not a whole number for each SKU. This row was not imported.",
   qty_blank_or_zero:
     "Qty is blank or 0. The line is imported with qty 0 and flagged. Pieces are not invented.",
@@ -197,6 +199,7 @@ export type PlannedOrderRow = {
   paymentMode: "cod" | "bank_prepaid" | null;
   paymentModeBlank: boolean;
   replacement: boolean;
+  originalOrderNo: string | null;
   mergedCancel: boolean;
   paymentStatus: SheetPaymentStatus | null;
   shopifyStatus: string;
@@ -690,6 +693,7 @@ export function planOrderSheet(rows: OrderSheetRow[], existing: OrderPlanExistin
     const cnNorm = normalizeCn(row.cn);
     const pieces = sourcePieces(row.qtyRaw);
     const replacement = paymentMode?.replacement ?? false;
+    const originalOrderNo = replacement ? parseOriginalOrderNo(notes.notes) : null;
     const saleBlank = !sale.ok && sale.blank;
     const saleAmountUnknown = saleBlank && !replacement;
     const saleAmount = replacement ? "0.00" : sale.ok ? sale.amount : saleAmountUnknown ? "0.00" : null;
@@ -728,6 +732,7 @@ export function planOrderSheet(rows: OrderSheetRow[], existing: OrderPlanExistin
       paymentMode: paymentMode?.mode ?? null,
       paymentModeBlank: paymentMode?.blank ?? false,
       replacement,
+      originalOrderNo,
       mergedCancel,
       paymentStatus,
       shopifyStatus: row.shopifyStatus,
@@ -1089,6 +1094,17 @@ async function runInside(
         await applyReview(client, { runId, sourceName: input.sourceName, row });
       }
     }
+    await client.query(`
+      UPDATE orders AS replacement
+      SET original_order_id = original.id
+      FROM orders AS original
+      WHERE replacement.exchange_type IS NOT NULL
+        AND replacement.original_order_id IS NULL
+        AND replacement.original_order_no_raw IS NOT NULL
+        AND original.deleted_at IS NULL
+        AND original.order_no = replacement.original_order_no_raw
+        AND original.id <> replacement.id
+    `);
     await client.query("SET CONSTRAINTS orders_status_matches_history IMMEDIATE");
     await client.query("SET CONSTRAINTS orders_status_matches_history DEFERRED");
     const stockAfter = await tableCount(client, "stock_movements");
@@ -1270,14 +1286,16 @@ async function applyOrder(
        order_date, status, cancel_pending, courier_returned_at,
        sale_amount, sale_amount_unknown, discount_amount, advance_received,
        payment_mode, payment_status, shopify_status_raw,
-       notes, is_old_business, created_by
+       notes, is_old_business, created_by,
+       exchange_type, original_order_no_raw
      ) VALUES (
        $1, $2, $3, $4, $5,
        $6, $7, $8, $9,
        $10, $11, $12, $13,
        $14, $15, 0, $16,
        $17, $18, $19,
-       $20, $21, $22
+       $20, $21, $22,
+       $23, $24
      )
      RETURNING id::text AS id`,
     [
@@ -1303,10 +1321,13 @@ async function applyOrder(
       storedNotes(input.example, notesWithImportMarks(row)),
       row.isOldBusiness,
       input.startedBy,
+      row.replacement ? "unknown" : null,
+      row.originalOrderNo,
     ],
   );
   const orderId = inserted.rows[0]?.id;
   if (!orderId) throw new Error(`Order ${row.orderNo} was not created.`);
+  if (row.replacement) await linkImportedOriginal(client, orderId, row.originalOrderNo);
   await insertLink(client, input, row.sourceKey, "orders", orderId);
   if (customerId) await insertLink(client, input, row.sourceKey, "customers", customerId);
 
@@ -1324,10 +1345,10 @@ async function applyOrder(
   for (const line of row.lines) {
     const insertedLine = await client.query<{ id: string }>(
       `INSERT INTO order_lines (
-         order_id, line_no, sku_id, sku_text_raw, product_title, qty, unit_price, line_discount, unit_cost_snapshot
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, 0, $8)
+         order_id, line_no, sku_id, sku_text_raw, product_title, qty, unit_price, line_discount, unit_cost_snapshot, is_exchange_item
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, 0, $8, $9)
        RETURNING id::text AS id`,
-      [orderId, line.lineNo, line.skuId, line.skuTextRaw, line.productTitle, line.qty, line.unitPrice, line.unitCost],
+      [orderId, line.lineNo, line.skuId, line.skuTextRaw, line.productTitle, line.qty, line.unitPrice, line.unitCost, row.replacement],
     );
     const lineId = insertedLine.rows[0]?.id;
     if (!lineId) throw new Error(`Order ${row.orderNo} line ${line.lineNo} was not created.`);

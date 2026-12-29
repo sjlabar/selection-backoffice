@@ -70,7 +70,7 @@ export function issueLabel(code: string): string {
     case "amount_unknown":
       return "Sale amount unknown";
     case "replacement_parcel":
-      return "Replacement parcel";
+      return "Exchange, type unknown";
     case "qty_invalid":
       return "Qty invalid";
     case "qty_blank_or_zero":
