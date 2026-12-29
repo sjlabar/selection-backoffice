@@ -582,4 +582,68 @@ describe("parties", { skip: databaseUrl ? false : "DATABASE_URL is not set", con
     );
     assert.equal(opening.rows[0]?.opening_balance, "1500.00");
   });
+
+  it("stores a CreditCash bill with no payment method as possible_duplicate", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "selection-ccs-"));
+    const originalPath = path.join(dir, "cash.example.csv");
+    await writeFile(
+      originalPath,
+      [
+        "Bill No,Bill Date,Bill Type,Party ID,Party Name,SKU,Qty,Rate,Payment Method,Received Now,Net Amount",
+        "W-CCS-001,2026-11-16,Cash Sale,,Cash customer,SEL-9001A,1,2000,Cash,2000,2000",
+      ].join("\n") + "\n",
+    );
+    const original = await runPartyImport(client, {
+      filePath: originalPath,
+      mode: "apply",
+      manageTransaction: false,
+      sourceName: "EXAMPLE: ccs original",
+    });
+    assert.equal(original.status, "finished");
+
+    const creditPath = path.join(dir, "creditcash.example.csv");
+    await writeFile(
+      creditPath,
+      ["Date,Customer,SKU,Qty,Rate,Received Now", "2026-11-16,Cash customer,SEL-9001A,1,2000,2000"].join("\n") + "\n",
+    );
+    const dry = await runPartyImport(client, {
+      filePath: creditPath,
+      mode: "dry_run",
+      manageTransaction: false,
+      sourceName: "EXAMPLE: ccs unpaid",
+    });
+    assert.equal(dry.status, "finished");
+    const none = await client.query(`SELECT 1 FROM party_bills WHERE bill_no LIKE 'CCS-%' AND source_key LIKE 'sheet_creditcash:%' AND walk_in_name = 'Cash customer' AND bill_date = DATE '2026-11-16' AND net_amount = 2000`);
+    assert.equal(none.rowCount, 0);
+
+    const applied = await runPartyImport(client, {
+      filePath: creditPath,
+      mode: "apply",
+      manageTransaction: false,
+      sourceName: "EXAMPLE: ccs unpaid",
+    });
+    assert.equal(applied.status, "finished");
+    const stored = await client.query<{ bill_no: string; review_status: string; pays: string }>(
+      `SELECT b.bill_no, b.review_status::text AS review_status,
+              (SELECT count(*)::text FROM party_bill_payments AS p WHERE p.bill_id = b.id) AS pays
+       FROM party_bills AS b
+       WHERE b.source_key LIKE 'sheet_creditcash:%' AND b.walk_in_name = 'Cash customer' AND b.bill_date = DATE '2026-11-16'`,
+    );
+    assert.equal(stored.rowCount, 1);
+    assert.equal(stored.rows[0]?.review_status, "possible_duplicate");
+    assert.equal(stored.rows[0]?.pays, "0");
+    const review = await client.query<{ detail: string }>(
+      `SELECT detail FROM import_review_items WHERE source_name = 'EXAMPLE: ccs unpaid' AND issue_code = 'possible_duplicate'`,
+    );
+    assert.match(review.rows[0]?.detail ?? "", /Stored as CCS-/);
+    assert.match(review.rows[0]?.detail ?? "", /payment is left for a person to confirm/);
+
+    const again = await runPartyImport(client, {
+      filePath: creditPath,
+      mode: "apply",
+      manageTransaction: false,
+      sourceName: "EXAMPLE: ccs unpaid",
+    });
+    assert.equal(again.rowsUnchanged, 1);
+  });
 });

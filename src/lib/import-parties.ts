@@ -174,6 +174,8 @@ export function mapMoneyAccount(raw: string): { code: string | null; offset: boo
 
 export function parseSheetDate(raw: string): string | null {
   const trimmed = raw.trim();
+  const isoDateTime = /^(\d{4}-\d{2}-\d{2})[T ]\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?$/.exec(trimmed);
+  if (isoDateTime?.[1]) return isoDateTime[1];
   if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
   const match = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/.exec(trimmed);
   if (!match) return null;
@@ -371,20 +373,35 @@ function planLooseCashBill(
   const first = group[0];
   const date = parseSheetDate(first?.cells.bill_date ?? "") ?? "undated";
   const billNo = `CCS-${date.replaceAll("-", "")}-${first?.sheetRow ?? 0}`;
-  const patched = group.map((row) => ({
+  const patched: CellRow[] = group.map((row) => ({
     sheetRow: row.sheetRow,
     cells: {
       ...row.cells,
       bill_no: billNo,
       bill_type: (row.cells.bill_type ?? "").trim() || "cash_sale",
+      review: "possible_duplicate",
       walk_in_name: walkInFrom({ ...row.cells, bill_type: (row.cells.bill_type ?? "").trim() || "cash_sale" }) ?? row.cells.walk_in_name ?? "",
     },
   }));
-  const planned = planBill(billNo, patched, links);
+  const missingAccount = patched.some((row) => {
+    const amount = (row.cells.amount ?? "").trim();
+    const account = (row.cells.account ?? "").trim();
+    return amount !== "" && Number(amount) !== 0 && account === "";
+  });
+  const noPaymentMethod = patched.every((row) => (row.cells.account ?? "").trim() === "");
+  const unpaid = missingAccount || noPaymentMethod;
+  const planned = planBill(billNo, patched, links, { allowUnpaidCash: unpaid });
   planned.sourceKey = `sheet_creditcash:${billNo}`;
   planned.reviewStatus = "possible_duplicate";
+  if (unpaid) planned.payments = [];
   if (planned.outcome === "imported") {
-    planned.detail = `CreditCash Sales has no Bill No. Imported as ${billNo} and marked possible_duplicate.`;
+    planned.detail = unpaid
+      ? `CreditCash Sales has no Bill No. Stored as ${billNo} and marked possible_duplicate. The payment is left for a person to confirm.`
+      : `CreditCash Sales has no Bill No. Stored as ${billNo} and marked possible_duplicate.`;
+  } else if (!planned.detail) {
+    planned.detail = `CreditCash Sales has no Bill No. ${billNo} was not stored.`;
+  } else if (!/not stored|not imported/i.test(planned.detail)) {
+    planned.detail = `${planned.detail} The bill was not stored.`;
   }
   return planned;
 }
@@ -460,6 +477,7 @@ function planBill(
   billNo: string,
   group: { cells: Record<string, string>; sheetRow: number }[],
   links: Map<string, string>,
+  options?: { allowUnpaidCash?: boolean },
 ): PlannedBill {
   const first = group[0]?.cells ?? {};
   const hash = contentSha256({
@@ -513,6 +531,8 @@ function planBill(
         // Received Now = 0 means no payment. Do not create a payment row.
       } else if (billType === "credit_sale" || billType === "return") {
         problems.push("A credit sale or a return does not take a payment on the bill.");
+      } else if (options?.allowUnpaidCash && !account.code && !account.offset) {
+        // CreditCash Sales can omit Payment Method. Leave the payment for a person.
       } else {
         payments.push({
           accountCode: account.offset ? null : account.code,
@@ -540,7 +560,9 @@ function planBill(
       ? Number(amount ?? 0)
       : lines.reduce((sum, line) => sum + line.qty * Number(line.rate), 0) - Number(discountParsed.ok ? discountParsed.amount : 0);
     const paid = payments.reduce((sum, pay) => sum + Number(pay.amount), 0);
-    if (Math.abs(paid - net) > 0.001) problems.push("The payments have to add up to the net.");
+    if (Math.abs(paid - net) > 0.001 && !(options?.allowUnpaidCash && payments.length === 0)) {
+      problems.push("The payments have to add up to the net.");
+    }
   }
 
   const outcome: "imported" | "review" = problems.length > 0 ? "review" : "imported";
@@ -929,6 +951,14 @@ async function partyIdByCodeOrName(client: SqlClient, code: string, name: string
   return rows.rows[0]?.id ?? null;
 }
 
+function creditCashStoredDetail(bill: PlannedBill, original: string): string {
+  const payment =
+    bill.payments.length === 0
+      ? " The payment is left for a person to confirm."
+      : "";
+  return `CreditCash Sales has no Bill No. Stored as ${bill.billNo} and marked possible_duplicate of ${original}.${payment}`;
+}
+
 async function resolveLooseDuplicates(client: SqlClient, bills: PlannedBill[]): Promise<void> {
   for (const bill of bills) {
     if (bill.reviewStatus !== "possible_duplicate") continue;
@@ -936,7 +966,9 @@ async function resolveLooseDuplicates(client: SqlClient, bills: PlannedBill[]): 
     const named = await billIdByNo(client, "W-261116-002");
     if (named) {
       bill.duplicateOf = "W-261116-002";
-      bill.detail = `CreditCash Sales has no Bill No. Imported as ${bill.billNo} and marked possible_duplicate of W-261116-002.`;
+      if (bill.outcome === "imported" || bill.outcome === "unchanged") {
+        bill.detail = creditCashStoredDetail(bill, "W-261116-002");
+      }
       continue;
     }
     const match = await client.query<{ bill_no: string }>(
@@ -952,12 +984,14 @@ async function resolveLooseDuplicates(client: SqlClient, bills: PlannedBill[]): 
     );
     if (match.rows[0]?.bill_no) {
       bill.duplicateOf = match.rows[0].bill_no;
-      bill.detail = `CreditCash Sales has no Bill No. Imported as ${bill.billNo} and marked possible_duplicate of ${bill.duplicateOf}.`;
+      if (bill.outcome === "imported" || bill.outcome === "unchanged") {
+        bill.detail = creditCashStoredDetail(bill, bill.duplicateOf);
+      }
       continue;
     }
     bill.outcome = bill.outcome === "unchanged" ? "unchanged" : "review";
     bill.detail =
-      "CreditCash Sales has no Bill No. It looks like a possible duplicate, but the original bill is not stored, so this bill was not imported.";
+      "CreditCash Sales has no Bill No. It looks like a possible duplicate, but the original bill is not stored, so this bill was not stored.";
   }
 }
 

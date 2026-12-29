@@ -4,8 +4,9 @@ import { describe, it } from "node:test";
 import { parseSkuImportArgs } from "../src/lib/import-run";
 import { parseSettlementMoney, planSettlementLines } from "../src/lib/settlement-sheet";
 import { mapPartyHeaders, planPartySheet } from "../src/lib/import-parties";
-import { parseExpenseImportArgs, planExpenseSheet } from "../src/lib/import-expenses";
+import { mapExpenseHeaders, parseExpenseImportArgs, planExpenseSheet } from "../src/lib/import-expenses";
 import { parseTabularBytes } from "../src/lib/spreadsheet";
+import { parseSheetDate as parseOrderSheetDate } from "../src/lib/sheet-status";
 
 function crc32(buf: Buffer): number {
   let crc = ~0;
@@ -109,6 +110,75 @@ const LEOPARDS_HTML = `<html><body>
 </table>
 </body></html>`;
 
+const LEOPARDS_CHEQUE_HTML = `<html><body>
+<p>COD collected</p>
+<table>
+<tr><th>CN#</th><th>Booking Date</th><th>Order Id</th><th>Destination</th><th>COD Amount (PKR)</th><th>WHT.IT 2%</th><th>WHT.ST 2%</th><th>Gross Collected Amount</th></tr>
+<tr><td>MX7590000199</td><td>2026-11-02</td><td>#9108</td><td>Lahore</td><td>4700</td><td>94</td><td>94</td><td>4512</td></tr>
+<tr><td>Grand Total</td><td></td><td></td><td></td><td>4700</td><td>94</td><td>94</td><td>4512</td></tr>
+</table>
+<p>Billed charges</p>
+<table>
+<tr><th>CN#</th><th>Billed Weight</th><th>Zone</th><th>Service Type</th><th>Net Charges</th><th>Fuel</th><th>Gst</th><th>Total</th></tr>
+<tr><td>MX7590000199</td><td>0.5</td><td>A</td><td>Overnight</td><td>180</td><td>20</td><td>36</td><td>236</td></tr>
+<tr><td>Grand Total</td><td></td><td></td><td></td><td>180</td><td>20</td><td>36</td><td>236</td></tr>
+</table>
+<p>Adjustments</p>
+<table>
+<tr><th>CN#</th><th>Weight</th><th>Charges (PKR)</th><th>Fuel</th><th>Gst</th><th>Total</th><th>Reason</th><th>Ref No #</th></tr>
+<tr><td>MX7590000198</td><td>1</td><td>0</td><td>0</td><td>0</td><td>-156.00</td><td>Weight difference</td><td>ADJ-1</td></tr>
+<tr><td>Grand Total</td><td></td><td></td><td></td><td></td><td>-156.00</td><td></td><td></td></tr>
+</table>
+</body></html>`;
+
+function googleSheetsLikeWorkbook(): Buffer {
+  const sheet = `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+    <row r="1">
+      <c r="A1" t="inlineStr"><is><t>Date</t></is></c>
+      <c r="B1" t="inlineStr"><is><t>Order #</t></is></c>
+      <c r="C1" t="inlineStr"><is><t>Qty</t></is></c>
+      <c r="D1" t="inlineStr"><is><t>Sale Amount</t></is></c>
+      <c r="E1" t="inlineStr"><is><t>CN</t></is></c>
+      <c r="F1" t="inlineStr"><is><t>Phone</t></is></c>
+      <c r="G1" t="inlineStr"><is><t>When</t></is></c>
+    </row>
+    <row r="2">
+      <c r="A2" s="1"><v>46328</v></c>
+      <c r="B2" t="inlineStr"><is><t>#9101</t></is></c>
+      <c r="C2"><v>1.0</v></c>
+      <c r="D2"><v>4500.0</v></c>
+      <c r="E2"><v>173045900099</v></c>
+      <c r="F2"><v>3001234567</v></c>
+      <c r="G2" s="2"><v>46362.791666666664</v></c>
+    </row>
+    <row r="3">
+      <c r="A3" t="inlineStr"><is><t>2026-11-03</t></is></c>
+      <c r="B3" t="inlineStr"><is><t>#9102</t></is></c>
+      <c r="C3" t="inlineStr"><is><t>2</t></is></c>
+      <c r="D3" t="inlineStr"><is><t>1500</t></is></c>
+      <c r="E3" t="inlineStr"><is><t>MX7590000199</t></is></c>
+      <c r="F3" t="inlineStr"><is><t>03001234567</t></is></c>
+      <c r="G3" t="inlineStr"><is><t>kept as text</t></is></c>
+    </row>
+  </sheetData></worksheet>`;
+  const styles = `<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+    <numFmts count="1"><numFmt numFmtId="164" formatCode="yyyy-mm-dd hh:mm:ss"/></numFmts>
+    <cellXfs count="3">
+      <xf numFmtId="0"/>
+      <xf numFmtId="14" applyNumberFormat="1"/>
+      <xf numFmtId="164" applyNumberFormat="1"/>
+    </cellXfs>
+  </styleSheet>`;
+  const workbook = `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Orders" sheetId="1" r:id="rId1"/></sheets></workbook>`;
+  const rels = `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`;
+  return buildXlsx([
+    { name: "xl/workbook.xml", data: workbook },
+    { name: "xl/_rels/workbook.xml.rels", data: rels },
+    { name: "xl/styles.xml", data: styles },
+    { name: "xl/worksheets/sheet1.xml", data: sheet },
+  ]);
+}
+
 describe("shared spreadsheet reader", () => {
   it("reads a namespaced TCS workbook", () => {
     const parsed = parseTabularBytes("tcs-payment.xlsx", namespacedWorkbook());
@@ -135,6 +205,43 @@ describe("shared spreadsheet reader", () => {
     );
     assert.equal(parsed.rows[2]?.cells.Total, "-156.00");
     assert.equal(parsed.rows[0]?.sheetRow, 2);
+  });
+
+  it("reads a Google Sheets numeric and date xlsx without dropping digits", () => {
+    const parsed = parseTabularBytes("master.xlsx", googleSheetsLikeWorkbook(), { sheet: "Orders" });
+    assert.equal(parsed.rows[0]?.cells.Date, "2026-11-02");
+    assert.equal(parsed.rows[0]?.cells.Qty, "1");
+    assert.equal(parsed.rows[0]?.cells["Sale Amount"], "4500");
+    assert.equal(parsed.rows[0]?.cells.CN, "173045900099");
+    assert.equal(parsed.rows[0]?.cells.Phone, "3001234567");
+    assert.equal(parsed.rows[0]?.cells.When, "2026-12-06T19:00:00");
+    assert.equal(parsed.rows[1]?.cells.CN, "MX7590000199");
+    assert.equal(parsed.rows[1]?.cells.Phone, "03001234567");
+    assert.equal(parsed.rows[1]?.cells.When, "kept as text");
+    assert.equal(parseOrderSheetDate(parsed.rows[0]?.cells.Date ?? ""), "2026-11-02");
+  });
+
+  it("reads a Leopards cheque whose header is CN# and skips Grand Total", () => {
+    const parsed = parseTabularBytes("cheque-cn.xls", Buffer.from(LEOPARDS_CHEQUE_HTML));
+    assert.equal(parsed.headers.includes("CN"), true);
+    assert.deepEqual(
+      parsed.rows.map((row) => row.cells.CN),
+      ["MX7590000199", "MX7590000199", "MX7590000198"],
+    );
+    assert.equal(parsed.rows.some((row) => /grand total/i.test(row.cells.CN ?? "")), false);
+    const planned = planSettlementLines({
+      headers: parsed.headers,
+      rows: parsed.rows,
+      format: "leopards",
+      statementRef: "EX-CNHASH",
+      existingCodPaid: new Set(),
+    });
+    assert.equal(planned.ok, true);
+    if (!planned.ok) return;
+    assert.equal(planned.lines.length, 3);
+    assert.equal(planned.lines[0]?.amounts.cod, "4700.00");
+    assert.equal(planned.lines[1]?.amounts.delivery, "180.00");
+    assert.equal(planned.lines[2]?.amounts.other, "-156.00");
   });
 
   it("accepts --sheet on the shared CLI parser", () => {
@@ -281,6 +388,28 @@ describe("party sheet planning", () => {
     assert.equal(creditCash.bills.length, 1);
     assert.equal(creditCash.bills[0]?.reviewStatus, "possible_duplicate");
     assert.match(creditCash.bills[0]?.billNo ?? "", /^CCS-/);
+
+    const unpaid = planPartySheet(
+      [
+        {
+          sheetRow: 2,
+          cells: {
+            bill_date: "2026-11-16",
+            walk_in_name: "Cash customer",
+            sku: "SEL-9001A",
+            qty: "1",
+            rate: "2000",
+            amount: "2000",
+          },
+        },
+      ],
+      { links: new Map() },
+    );
+    assert.equal(unpaid.bills[0]?.outcome, "imported");
+    assert.equal(unpaid.bills[0]?.reviewStatus, "possible_duplicate");
+    assert.equal(unpaid.bills[0]?.payments.length, 0);
+    assert.match(unpaid.bills[0]?.detail ?? "", /payment is left for a person to confirm/);
+    assert.doesNotMatch(unpaid.bills[0]?.detail ?? "", /Imported as/);
   });
 });
 
@@ -315,6 +444,40 @@ describe("expense sheet planning", () => {
     );
     assert.equal(plan[0]?.outcome, "imported_with_flag");
     assert.equal(plan[0]?.issueCodes[0], "paid_from_blank");
+    assert.equal(plan[1]?.outcome, "review");
+    assert.equal(plan[1]?.issueCodes[0], "test_row");
+  });
+
+  it("accepts Amount (PKR) and a date written with a time", () => {
+    const mapped = mapExpenseHeaders(["Date", "Category", "Amount (PKR)", "Vendor"]);
+    assert.equal(mapped.ok, true);
+    const plan = planExpenseSheet(
+      [
+        {
+          sheetRow: 2,
+          cells: {
+            expense_date: "2026-12-06 19:00:00",
+            category: "Misc",
+            amount: "50.00",
+            vendor: "Shop",
+            paid_from: "Cash",
+          },
+        },
+        {
+          sheetRow: 3,
+          cells: {
+            expense_date: "2026-12-06T19:00:00",
+            category: "Misc",
+            amount: "1.00",
+            vendor: "Test",
+            paid_from: "Cash",
+          },
+        },
+      ],
+      { links: new Map(), storedKeys: new Set() },
+    );
+    assert.equal(plan[0]?.outcome, "imported");
+    assert.equal(plan[0]?.expenseDate, "2026-12-06");
     assert.equal(plan[1]?.outcome, "review");
     assert.equal(plan[1]?.issueCodes[0], "test_row");
   });
