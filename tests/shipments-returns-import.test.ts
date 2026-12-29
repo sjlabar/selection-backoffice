@@ -363,13 +363,13 @@ describe("shipment and return import runs", { skip: databaseUrl ? false : "DATAB
     await runOrderImport(client, { filePath: ORDERS_CSV, kind: "orders", mode: "apply", manageTransaction: false });
     const applied = await runShipmentImport(client, { filePath: ORDERS_CSV, kind: "orders", mode: "apply", manageTransaction: false });
     assert.equal(applied.status, "finished");
-    assert.equal(applied.rowsImported, 10);
+    assert.equal(applied.rowsImported, 11);
     assert.equal(applied.rowsToReview, 16);
-    assert.equal(applied.report?.checks.cn_pattern_warning, 10);
+    assert.equal(applied.report?.checks.cn_pattern_warning, 11);
     assert.equal(applied.report?.checks.duplicate_cn, 1);
     assert.ok((applied.report?.checks.order_not_imported ?? 0) >= 1);
     const after = await counts();
-    assert.equal(after.shipments, before.shipments + 10);
+    assert.equal(after.shipments, before.shipments + 11);
     assert.equal(after.movements, before.movements);
     assert.equal(after.loadsheets, before.loadsheets);
     assert.equal(after.couriers, before.couriers);
@@ -411,7 +411,7 @@ describe("shipment and return import runs", { skip: databaseUrl ? false : "DATAB
     `);
     assert.equal(returned.rows[0]?.status, "returned");
     assert.equal(returned.rows[0]?.flagged, true);
-    assert.equal(after.orderHistory, before.orderHistory + 10);
+    assert.equal(after.orderHistory, before.orderHistory + 11);
 
     const again = await runShipmentImport(client, { filePath: ORDERS_CSV, kind: "orders", mode: "apply", manageTransaction: false });
     const afterAgain = await counts();

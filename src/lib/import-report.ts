@@ -184,8 +184,13 @@ export type OrderImportChecks = {
   phone_not_normalisable: number;
   status_unmapped: number;
   status_booked_or_pending: number;
+  cancel_pending_kept_open: number;
+  cancelled_merged: number;
   amount_invalid: number;
+  amount_unknown: number;
+  replacement_parcel: number;
   qty_invalid: number;
+  qty_blank_or_zero: number;
   qty_sku_mismatch: number;
   date_invalid: number;
   channel_unknown: number;
@@ -262,8 +267,13 @@ export function emptyOrderChecks(): OrderImportChecks {
     phone_not_normalisable: 0,
     status_unmapped: 0,
     status_booked_or_pending: 0,
+    cancel_pending_kept_open: 0,
+    cancelled_merged: 0,
     amount_invalid: 0,
+    amount_unknown: 0,
+    replacement_parcel: 0,
     qty_invalid: 0,
+    qty_blank_or_zero: 0,
     qty_sku_mismatch: 0,
     date_invalid: 0,
     channel_unknown: 0,

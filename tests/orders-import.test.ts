@@ -18,12 +18,15 @@ import {
 import { normalizeSkuText } from "../src/lib/sku";
 import {
   formatManualOrderNo,
+  mapOrderChannel,
+  mapPaymentMode,
   mapSheetOrderStatus,
   mapSheetPaymentStatus,
   parseOldBusiness,
   parseSheetDate,
   splitSheetNotes,
 } from "../src/lib/sheet-status";
+import { normalizePkPhone } from "../src/lib/phone";
 loadLocalEnv();
 const databaseUrl = process.env.DATABASE_URL;
 
@@ -45,8 +48,10 @@ const ORDER_STATUSES = [
   "Cancelled",
   "Canceled",
   "Cancelled (formal cancelledAt)",
+  "Cancelled (Merged)",
   "Remitted",
   "Cancel Pending (tag)",
+  "Cancel Pending",
   "Returned (courier)",
   "Mystery",
   "",
@@ -163,7 +168,7 @@ describe("order sheet decisions", () => {
     assert.equal(flagged[0]?.outcome, "imported");
   });
 
-  it("sends a bad phone, a blank order number, and a duplicate order number to review", () => {
+  it("sends a blank order number and a duplicate order number to review, and keeps a bad phone with a flag", () => {
     const rows = plan([
       sheetRow({ sheetRow: 2, orderNo: "#9101", phoneRaw: "03009101001" }),
       sheetRow({ sheetRow: 3, orderNo: "#9106", phoneRaw: "12345" }),
@@ -172,11 +177,14 @@ describe("order sheet decisions", () => {
     ]);
     assert.equal(rows[0]?.outcome, "imported");
     assert.equal(rows[0]?.sourceKey, "sheet_orders:#9101");
+    assert.equal(rows[1]?.outcome, "imported_with_flag");
     assert.deepEqual(rows[1]?.issueCodes, ["phone_not_normalisable"]);
+    assert.equal(rows[1]?.phoneNorm, null);
+    assert.equal(rows[1]?.phoneRaw, "12345");
+    assert.ok(rows[1]?.detail);
     assert.deepEqual(rows[2]?.issueCodes, ["order_no_missing"]);
     assert.equal(rows[2]?.sourceKey, "sheet_orders:r4");
     assert.deepEqual(rows[3]?.issueCodes, ["duplicate_order_in_file"]);
-    assert.equal(rows[1]?.outcome, "review");
     assert.equal(rows[3]?.outcome, "review");
   });
 
@@ -293,6 +301,114 @@ describe("order sheet decisions", () => {
     assert.equal(courier[0]?.courierReturnedAt, "2026-11-13T00:00:00+05:00");
   });
 
+  it("maps WhatsApp Retail, WhatsApp Reseller, Bank Deposit, Non-COD, and Replacement", () => {
+    assert.equal(mapOrderChannel("WhatsApp Retail"), "whatsapp");
+    assert.equal(mapOrderChannel("  whatsapp   retail "), "whatsapp");
+    assert.equal(mapOrderChannel("WhatsApp Reseller"), "reseller");
+    assert.equal(mapOrderChannel("WHATSAPP-RESELLER"), "reseller");
+    assert.deepEqual(mapPaymentMode("Bank Deposit"), { mode: "bank_prepaid", blank: false, replacement: false });
+    assert.deepEqual(mapPaymentMode("Non-COD"), { mode: "bank_prepaid", blank: false, replacement: false });
+    assert.deepEqual(mapPaymentMode("non cod"), { mode: "bank_prepaid", blank: false, replacement: false });
+    assert.deepEqual(mapPaymentMode("Replacement"), { mode: "bank_prepaid", blank: false, replacement: true });
+    const retail = plan(
+      [sheetRow({ sheetRow: 2, orderNo: "", channelRaw: "WhatsApp Retail", paymentModeRaw: "Non-COD", saleRaw: "1500", codRaw: "0" })],
+      existing({ kind: "manual" }),
+    );
+    assert.equal(retail[0]?.channel, "whatsapp");
+    assert.equal(retail[0]?.paymentMode, "bank_prepaid");
+    assert.equal(retail[0]?.computedCod, "0.00");
+    const reseller = plan(
+      [sheetRow({ sheetRow: 2, orderNo: "", channelRaw: "WhatsApp Reseller", paymentModeRaw: "Replacement", saleRaw: "", codRaw: "0" })],
+      existing({ kind: "manual" }),
+    );
+    assert.equal(reseller[0]?.channel, "reseller");
+    assert.equal(reseller[0]?.saleAmount, "0.00");
+    assert.equal(reseller[0]?.replacement, true);
+    assert.ok(reseller[0]?.issueCodes.includes("replacement_parcel"));
+    const deposit = plan([
+      sheetRow({ sheetRow: 2, orderNo: "#9301", paymentModeRaw: "Bank Deposit", saleRaw: "2200", codRaw: "0" }),
+    ]);
+    assert.equal(deposit[0]?.paymentMode, "bank_prepaid");
+    assert.equal(deposit[0]?.outcome, "imported");
+  });
+
+  it("imports a blank sale amount with amount_unknown and stores 0.00", () => {
+    const rows = plan([
+      sheetRow({ sheetRow: 2, orderNo: "#9302", saleRaw: "", paymentModeRaw: "Non-COD", codRaw: "" }),
+    ]);
+    assert.equal(rows[0]?.outcome, "imported_with_flag");
+    assert.ok(rows[0]?.issueCodes.includes("amount_unknown"));
+    assert.equal(rows[0]?.saleAmount, "0.00");
+    assert.equal(rows[0]?.saleAmountUnknown, true);
+    assert.ok(rows[0]?.detail?.includes("P&L"));
+  });
+
+  it("normalises Pakistani phone forms and keeps a foreign number as raw text", () => {
+    assert.equal(normalizePkPhone("+9203094010011"), "03094010011");
+    assert.equal(normalizePkPhone("00923094010012"), "03094010012");
+    assert.equal(normalizePkPhone("+923001234567"), "03001234567");
+    const local = plan([sheetRow({ sheetRow: 2, orderNo: "#9303", phoneRaw: "+9203094010011" })]);
+    assert.equal(local[0]?.phoneNorm, "03094010011");
+    assert.equal(local[0]?.outcome, "imported");
+    const foreign = plan([sheetRow({ sheetRow: 2, orderNo: "#9304", phoneRaw: "+15550001111" })]);
+    assert.equal(foreign[0]?.outcome, "imported_with_flag");
+    assert.equal(foreign[0]?.phoneNorm, null);
+    assert.equal(foreign[0]?.phoneRaw, "+15550001111");
+    assert.ok(foreign[0]?.issueCodes.includes("phone_not_normalisable"));
+  });
+
+  it("imports cancelled and blank qty rows with a flag instead of rejecting them", () => {
+    const cancelled = plan([
+      sheetRow({ sheetRow: 2, orderNo: "#9305", qtyRaw: "", statusRaw: "Cancelled", saleRaw: "1000", codRaw: "1000" }),
+    ]);
+    assert.equal(cancelled[0]?.status, "cancelled");
+    assert.equal(cancelled[0]?.outcome, "imported_with_flag");
+    assert.ok(cancelled[0]?.issueCodes.includes("qty_blank_or_zero"));
+    assert.equal(cancelled[0]?.lines[0]?.qty, 0);
+    const dispatched = plan([
+      sheetRow({ sheetRow: 2, orderNo: "#9306", qtyRaw: "0", statusRaw: "Dispatched" }),
+    ]);
+    assert.equal(dispatched[0]?.status, "dispatched");
+    assert.equal(dispatched[0]?.lines[0]?.qty, 0);
+    assert.ok(dispatched[0]?.issueCodes.includes("qty_blank_or_zero"));
+  });
+
+  it("maps Cancelled (Merged) to cancelled and keeps Cancel Pending open", () => {
+    const merged = plan([
+      sheetRow({ sheetRow: 2, orderNo: "#9307", statusRaw: "Cancelled (Merged)" }),
+    ]);
+    assert.equal(merged[0]?.status, "cancelled");
+    assert.equal(merged[0]?.mergedCancel, true);
+    assert.ok(merged[0]?.issueCodes.includes("cancelled_merged"));
+    const pending = plan([
+      sheetRow({ sheetRow: 2, orderNo: "#9308", statusRaw: "Cancel Pending", secondaryStatusRaw: "" }),
+    ]);
+    assert.equal(pending[0]?.status, "confirmed");
+    assert.equal(pending[0]?.cancelPending, true);
+    assert.ok(pending[0]?.issueCodes.includes("cancel_pending_kept_open"));
+    assert.equal(pending[0]?.outcome, "imported_with_flag");
+  });
+
+  it("accepts a Product Cost written with a thousands comma", () => {
+    const rows = plan([
+      sheetRow({ sheetRow: 2, orderNo: "#9309", productCostRaw: "2,250", qtyRaw: "1", saleRaw: "4500", codRaw: "4500" }),
+    ]);
+    assert.equal(rows[0]?.outcome, "imported");
+    assert.equal(rows[0]?.lines[0]?.unitCost, "2250.00");
+    const split = plan([
+      sheetRow({
+        sheetRow: 2,
+        orderNo: "#9310",
+        skuRaw: "SEL-9001A, SEL-9001A",
+        qtyRaw: "1, 1",
+        productCostRaw: "1,750, 1,800",
+        saleRaw: "6400",
+      }),
+    ]);
+    assert.equal(split[0]?.lines[0]?.unitCost, "1750.00");
+    assert.equal(split[0]?.lines[1]?.unitCost, "1800.00");
+  });
+
   it("requires the order columns and defaults the CLI to dry run", () => {
     const headers = mapOrderHeaders(["Date", "Source", "Order #", "Phone", "SKU", "Qty", "Sale Amount", "Order Stage"]);
     assert.equal(headers.ok, true);
@@ -393,16 +509,17 @@ describe("order import runs", { skip: databaseUrl ? false : "DATABASE_URL is not
     assert.equal(result.status, "finished");
     assert.equal(result.mode, "dry_run");
     assert.equal(result.rowsRead, 16);
-    assert.equal(result.rowsImported, 10);
+    assert.equal(result.rowsImported, 11);
     assert.equal(result.rowsToReview, 9);
     assert.equal(result.rowsUnchanged, 0);
     assert.equal(result.rowsChanged, 0);
     assert.equal(result.report?.totals.sale_pkr_source, "38500.00");
-    assert.equal(result.report?.totals.sale_pkr_would_import, "33500.00");
+    assert.equal(result.report?.totals.sale_pkr_would_import, "34500.00");
     assert.equal(result.report?.totals.cod_pkr_source, "29700.00");
-    assert.equal(result.report?.totals.cod_pkr_would_import, "27700.00");
+    assert.equal(result.report?.totals.cod_pkr_would_import, "28700.00");
     assert.equal(result.report?.totals.pieces_source, 17);
-    assert.equal(result.report?.totals.pieces_would_import, 11);
+    assert.equal(result.report?.totals.pieces_would_import, 12);
+    assert.equal(result.report?.reviewRows.some((row) => row.issueCodes.includes("phone_not_normalisable") && row.detail), true);
     assert.equal(result.report?.checks.old_business, 1);
     assert.equal(result.report?.parcels.some((parcel) => parcel.cn === "EXCN9101"), true);
     assert.equal(after.orders, before.orders);
@@ -421,12 +538,12 @@ describe("order import runs", { skip: databaseUrl ? false : "DATABASE_URL is not
     const before = await counts();
     const result = await runOrderImport(client, { filePath: ORDERS_CSV, kind: "orders", mode: "apply", manageTransaction: false });
     assert.equal(result.status, "finished");
-    assert.equal(result.rowsImported, 10);
+    assert.equal(result.rowsImported, 11);
     const after = await counts();
-    assert.equal(after.orders, before.orders + 10);
-    assert.equal(after.lines, before.lines + 11);
+    assert.equal(after.orders, before.orders + 11);
+    assert.equal(after.lines, before.lines + 12);
     assert.equal(after.customers, before.customers + 10);
-    assert.equal(after.history, before.history + 10);
+    assert.equal(after.history, before.history + 11);
     assert.equal(after.skus, before.skus);
     assert.equal(after.shipments, before.shipments);
     assert.equal(after.cn_review, before.cn_review);
@@ -650,10 +767,10 @@ describe("order import runs", { skip: databaseUrl ? false : "DATABASE_URL is not
     });
     assert.equal(result.status, "finished");
     assert.equal(result.rowsRead, 7);
-    assert.equal(result.rowsImported, 4);
+    assert.equal(result.rowsImported, 5);
     assert.equal(result.report?.reviewRows.some((row) => row.issueCodes.includes("duplicate_order_row")), true);
     const after = await counts();
-    assert.equal(after.orders, before.orders + 4);
+    assert.equal(after.orders, before.orders + 5);
     assert.equal(after.shipments, before.shipments);
     assert.equal(after.movements, before.movements);
     assert.equal(after.skus, before.skus);
@@ -700,5 +817,137 @@ describe("order import runs", { skip: databaseUrl ? false : "DATABASE_URL is not
     assert.equal(again.rowsUnchanged, 7);
     assert.equal(again.rowsImported, 0);
     assert.equal(afterAgain.orders, after.orders);
+
+    const badPhone = await client.query<{ customer_id: string | null; ship_phone: string }>(
+      "SELECT customer_id::text AS customer_id, ship_phone FROM orders WHERE ship_phone = '999'",
+    );
+    assert.equal(badPhone.rows[0]?.customer_id, null);
+    assert.equal(badPhone.rows[0]?.ship_phone, "999");
+  });
+
+  it("applies the chunk-1 sheet cases, keeps dry run off business tables, and does not duplicate on re-run", async () => {
+    const filePath = path.join(directory, "chunk1.example.csv");
+    const header =
+      "Date,Source,Order #,Customer Name,Phone,SKU,Qty,Sale Amount,Advance Received,COD Amount,Payment Mode,Payment Received,Order Stage,Product Cost,Notes\n";
+    const body = [
+      '2026-11-20,WhatsApp Retail,#9401,EXAMPLE Retail,03009401001,SEL-9001A,1,1500,0,0,Non-COD,Paid,Delivered,"2,250",EXAMPLE: retail non-cod',
+      "2026-11-20,WhatsApp Reseller,#9402,EXAMPLE Reseller,03009401002,SEL-9001A,1,,0,0,Replacement,Paid,Delivered,,EXAMPLE: replacement",
+      "2026-11-20,Shopify,#9403,EXAMPLE Deposit,03009401003,SEL-9001A,1,2200,0,0,Bank Deposit,Paid,Delivered,,EXAMPLE: bank deposit",
+      "2026-11-20,Shopify,#9404,EXAMPLE Blank Sale,03009401004,SEL-9001A,1,,0,0,Non-COD,Pending,Delivered,,EXAMPLE: blank sale",
+      "2026-11-20,Shopify,#9405,EXAMPLE Pk Phone,+9203094010015,SEL-9001A,1,1000,0,1000,COD,Pending,Placed,,EXAMPLE: pk phone",
+      "2026-11-20,Shopify,#9406,EXAMPLE Intl,00923094010016,SEL-9001A,1,1000,0,1000,COD,Pending,Placed,,EXAMPLE: 0092 phone",
+      "2026-11-20,Shopify,#9407,EXAMPLE Plus, +923001112223,SEL-9001A,1,1000,0,1000,COD,Pending,Placed,,EXAMPLE: plus 92",
+      "2026-11-20,Shopify,#9408,EXAMPLE Foreign,+15550001111,SEL-9001A,1,1000,0,1000,COD,Pending,Placed,,EXAMPLE: foreign phone",
+      "2026-11-20,Shopify,#9409,EXAMPLE Cancelled,03009401009,SEL-9001A,,1000,0,1000,COD,Pending,Cancelled,,EXAMPLE: cancelled blank qty",
+      "2026-11-20,Shopify,#9410,EXAMPLE Merged,03009401010,SEL-9001A,1,1000,0,1000,COD,Pending,Cancelled (Merged),,EXAMPLE: merged",
+      "2026-11-20,Shopify,#9411,EXAMPLE Pending,03009401011,SEL-9001A,1,1000,0,1000,COD,Pending,Cancel Pending,,EXAMPLE: cancel pending",
+    ].join("\n");
+    await writeFile(filePath, `${header}${body}\n`);
+    const sourceName = "EXAMPLE: chunk 1 blockers";
+    const before = await counts();
+    const dry = await runOrderImport(client, {
+      filePath,
+      kind: "orders",
+      mode: "dry_run",
+      sourceName,
+      example: true,
+      manageTransaction: false,
+    });
+    const afterDry = await counts();
+    assert.equal(dry.status, "finished");
+    assert.equal(dry.rowsRead, 11);
+    assert.equal(dry.rowsImported, 11);
+    assert.equal(afterDry.orders, before.orders);
+    assert.equal(afterDry.customers, before.customers);
+    assert.equal(afterDry.lines, before.lines);
+    assert.ok(dry.report?.reviewRows.every((row) => row.detail));
+    assert.ok(dry.report?.reviewRows.some((row) => row.issueCodes.includes("amount_unknown")));
+    assert.ok(dry.report?.reviewRows.some((row) => row.issueCodes.includes("replacement_parcel")));
+    assert.ok(dry.report?.reviewRows.some((row) => row.issueCodes.includes("phone_not_normalisable")));
+    assert.ok(dry.report?.reviewRows.some((row) => row.issueCodes.includes("qty_blank_or_zero")));
+    assert.ok(dry.report?.reviewRows.some((row) => row.issueCodes.includes("cancelled_merged")));
+    assert.ok(dry.report?.reviewRows.some((row) => row.issueCodes.includes("cancel_pending_kept_open")));
+
+    const applied = await runOrderImport(client, {
+      filePath,
+      kind: "orders",
+      mode: "apply",
+      sourceName,
+      example: true,
+      manageTransaction: false,
+    });
+    assert.equal(applied.rowsImported, 11);
+    const stored = await client.query<{
+      order_no: string;
+      channel: string;
+      payment_mode: string;
+      sale_amount: string;
+      sale_amount_unknown: boolean;
+      status: string;
+      cancel_pending: boolean;
+      customer_id: string | null;
+      ship_phone: string;
+      notes: string;
+      qty: number;
+      unit_cost: string | null;
+      phone_norm: string | null;
+    }>(`
+      SELECT o.order_no, o.channel::text AS channel, o.payment_mode::text AS payment_mode,
+             o.sale_amount::text AS sale_amount, o.sale_amount_unknown, o.status::text AS status,
+             o.cancel_pending, o.customer_id::text AS customer_id, o.ship_phone, o.notes,
+             ol.qty, ol.unit_cost_snapshot::text AS unit_cost, c.phone_norm
+      FROM orders AS o
+      JOIN order_lines AS ol ON ol.order_id = o.id
+      LEFT JOIN customers AS c ON c.id = o.customer_id
+      WHERE o.order_no BETWEEN '#9401' AND '#9411'
+      ORDER BY o.order_no
+    `);
+    const byNo = new Map(stored.rows.map((row) => [row.order_no, row]));
+    assert.equal(byNo.get("#9401")?.channel, "whatsapp");
+    assert.equal(byNo.get("#9401")?.payment_mode, "bank_prepaid");
+    assert.equal(Number(byNo.get("#9401")?.unit_cost), 2250);
+    assert.equal(byNo.get("#9402")?.channel, "reseller");
+    assert.equal(Number(byNo.get("#9402")?.sale_amount), 0);
+    assert.equal(byNo.get("#9402")?.sale_amount_unknown, false);
+    assert.match(byNo.get("#9402")?.notes ?? "", /Replacement parcel/);
+    assert.equal(byNo.get("#9403")?.payment_mode, "bank_prepaid");
+    assert.equal(byNo.get("#9404")?.sale_amount_unknown, true);
+    assert.equal(Number(byNo.get("#9404")?.sale_amount), 0);
+    assert.equal(byNo.get("#9405")?.phone_norm, "03094010015");
+    assert.equal(byNo.get("#9406")?.phone_norm, "03094010016");
+    assert.equal(byNo.get("#9407")?.phone_norm, "03001112223");
+    assert.equal(byNo.get("#9408")?.customer_id, null);
+    assert.equal(byNo.get("#9408")?.ship_phone, "+15550001111");
+    assert.equal(byNo.get("#9409")?.status, "cancelled");
+    assert.equal(byNo.get("#9409")?.qty, 0);
+    assert.equal(byNo.get("#9410")?.status, "cancelled");
+    assert.match(byNo.get("#9410")?.notes ?? "", /Cancelled \(Merged\)/);
+    assert.equal(byNo.get("#9411")?.status, "confirmed");
+    assert.equal(byNo.get("#9411")?.cancel_pending, true);
+
+    const gap = await client.query<{ kind: string; label: string }>(`
+      SELECT kind, label FROM pnl_data_gaps
+      WHERE kind = 'sale_amount_unknown' AND label LIKE '#9404%'
+    `);
+    assert.equal(gap.rowCount, 1);
+    const sales = await client.query<{ sale_amount: string }>(`
+      SELECT sale_amount::text AS sale_amount
+      FROM pnl_order_events
+      WHERE order_no = '#9404' AND to_status = 'delivered' AND sale_amount_unknown
+    `);
+    assert.equal(sales.rowCount, 1);
+
+    const again = await runOrderImport(client, {
+      filePath,
+      kind: "orders",
+      mode: "apply",
+      sourceName,
+      example: true,
+      manageTransaction: false,
+    });
+    const afterAgain = await counts();
+    assert.equal(again.rowsUnchanged, 11);
+    assert.equal(again.rowsImported, 0);
+    assert.equal(afterAgain.orders, before.orders + 11);
   });
 });

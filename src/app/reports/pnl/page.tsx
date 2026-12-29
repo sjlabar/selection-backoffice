@@ -93,6 +93,7 @@ function gapHrefLabel(kind: string): string {
   if (kind === "unapproved_expense") return "Not yet approved";
   if (kind === "wholesale_unconfirmed") return "Wholesale not confirmed";
   if (kind === "old_business_excluded") return "Old business excluded";
+  if (kind === "sale_amount_unknown") return "Sale amount unknown";
   return kind;
 }
 
