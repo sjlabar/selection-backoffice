@@ -207,7 +207,8 @@ function detailFor(codes: string[]): string | null {
 export function parseScanTimestamp(raw: string): string | null {
   const text = raw.trim();
   if (text === "") return null;
-  const parts = text.split(/\s+/);
+  const iso = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}(?::\d{2})?)$/.exec(text);
+  const parts = iso ? [iso[1] ?? "", iso[2] ?? ""] : text.split(/\s+/);
   const date = parseSheetDate(parts[0] ?? "");
   if (!date) return null;
   const time = parts[1];

@@ -200,7 +200,8 @@ export function parseSheetDate(raw: string): string | null {
   let month: number | null = null;
   let day: number | null = null;
 
-  const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  const isoDateTime = /^(\d{4})-(\d{2})-(\d{2})[T ]\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?$/.exec(text);
+  const iso = isoDateTime ?? /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
   const dmy = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(text);
   const named = /^(\d{1,2})[ -]([A-Za-z]{3,9})[ -](\d{4})$/.exec(text);
   if (iso) {

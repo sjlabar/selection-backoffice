@@ -40,6 +40,7 @@ const HEADER_ALIAS: Record<string, string> = {
   category: "category",
   expense_category: "category",
   amount: "amount",
+  amount_pkr: "amount",
   vendor: "vendor",
   vendor_name: "vendor",
   description: "description",
@@ -120,10 +121,18 @@ export function parseExpenseImportArgs(
   return { ok: true, args: { filePath, mode, sourceName, sheetName } };
 }
 
+function expenseHeaderKey(header: string): string {
+  return header
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_|_$/g, "")
+    .replace(/_pkr$/, "")
+    .replace(/_rs$/, "");
+}
+
 export function mapExpenseHeaders(headers: string[]): { ok: true; keys: string[] } | { ok: false; error: string } {
-  const keys = headers.map(
-    (header) => HEADER_ALIAS[header.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "")] ?? "",
-  );
+  const keys = headers.map((header) => HEADER_ALIAS[expenseHeaderKey(header)] ?? "");
   if (!keys.includes("expense_date") || !keys.includes("category") || !keys.includes("amount")) {
     return { ok: false, error: "The file needs Date, Category, and Amount columns." };
   }
