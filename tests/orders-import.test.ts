@@ -892,7 +892,7 @@ describe("order import runs", { skip: databaseUrl ? false : "DATABASE_URL is not
       payment_mode: string;
       sale_amount: string;
       sale_amount_unknown: boolean;
-      exchange_type: string | null;
+      exchange_reason: string | null;
       status: string;
       cancel_pending: boolean;
       customer_id: string | null;
@@ -903,7 +903,7 @@ describe("order import runs", { skip: databaseUrl ? false : "DATABASE_URL is not
       phone_norm: string | null;
     }>(`
       SELECT o.order_no, o.channel::text AS channel, o.payment_mode::text AS payment_mode,
-             o.sale_amount::text AS sale_amount, o.sale_amount_unknown, o.exchange_type::text AS exchange_type, o.status::text AS status,
+             o.sale_amount::text AS sale_amount, o.sale_amount_unknown, o.exchange_reason::text AS exchange_reason, o.status::text AS status,
              o.cancel_pending, o.customer_id::text AS customer_id, o.ship_phone, o.notes,
              ol.qty, ol.unit_cost_snapshot::text AS unit_cost, c.phone_norm
       FROM orders AS o
@@ -919,7 +919,7 @@ describe("order import runs", { skip: databaseUrl ? false : "DATABASE_URL is not
     assert.equal(byNo.get("#9402")?.channel, "reseller");
     assert.equal(Number(byNo.get("#9402")?.sale_amount), 0);
     assert.equal(byNo.get("#9402")?.sale_amount_unknown, false);
-    assert.equal(byNo.get("#9402")?.exchange_type, "unknown");
+    assert.equal(byNo.get("#9402")?.exchange_reason, "unknown");
     assert.match(byNo.get("#9402")?.notes ?? "", /Replacement parcel/);
     assert.equal(byNo.get("#9403")?.payment_mode, "bank_prepaid");
     assert.equal(byNo.get("#9404")?.sale_amount_unknown, true);

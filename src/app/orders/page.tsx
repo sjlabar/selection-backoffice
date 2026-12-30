@@ -15,7 +15,7 @@ import {
 import { listOrders, type OrderListRow } from "@/lib/orders";
 import { hasPermission } from "@/lib/permissions";
 import { getSession } from "@/lib/session";
-import { exchangeTypeLabel } from "@/lib/exchange-format";
+import { exchangeReasonLabel } from "@/lib/exchange-format";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -68,7 +68,7 @@ export default async function OrdersPage({
           {canEdit ? (
             <>
               {" · "}
-              <Link href="/orders/exchange">New exchange</Link>
+              <Link href="/orders/exchange">Exchange</Link>
             </>
           ) : null}
         </p>
@@ -195,8 +195,8 @@ export default async function OrdersPage({
                           Old
                         </span>
                       ) : null}
-                      {row.exchange_type ? (
-                        <span className={row.exchange_type === "unknown" ? "badge warn" : "badge"} title={exchangeTypeLabel(row.exchange_type)}>
+                      {row.exchange_reason ? (
+                        <span className={row.exchange_reason === "unknown" ? "badge warn" : "badge"} title={exchangeReasonLabel(row.exchange_reason)}>
                           EX
                         </span>
                       ) : null}

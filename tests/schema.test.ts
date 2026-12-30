@@ -72,6 +72,7 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
         "courier_tracking_sync_runs",
         "couriers",
         "customers",
+        "exchange_return_lines",
         "expense_attachments",
         "expense_categories",
         "expense_category_aliases",

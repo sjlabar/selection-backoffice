@@ -2,7 +2,7 @@
 
 import { rethrowAuth, requireActor } from "@/lib/guard";
 import { redirect } from "next/navigation";
-import { ExchangeError, saveClassifiedExchange, saveNewExchange } from "@/lib/exchanges";
+import { ExchangeError, saveClassifiedExchange, saveCustomerOrder, saveNewExchange } from "@/lib/exchanges";
 import { isOrderId } from "@/lib/order-format";
 
 function first(formData: FormData, name: string): string {
@@ -47,27 +47,27 @@ export async function createExchange(formData: FormData): Promise<void> {
     throw err;
   }
 
-  const addedLines = [];
-  for (const index of [1, 2]) {
-    const skuId = first(formData, `added_sku_${index}`);
-    if (skuId === "") continue;
-    addedLines.push({
-      skuId,
-      qty: qty(first(formData, `added_qty_${index}`) || "1"),
-      unitPrice: first(formData, `added_price_${index}`),
-      exchangeItem: false,
-    });
-  }
+  const original = first(formData, "original_order_no");
+  const returns = all(formData, "return_line_id").map((lineId) => ({
+    lineId,
+    qty: qty(first(formData, `return_qty_${lineId}`) || "1"),
+    unitPrice: first(formData, `return_price_${lineId}`),
+  }));
 
   try {
     const created = await saveNewExchange({
-      originalOrderNo: first(formData, "original_order_no"),
-      exchangeType: first(formData, "exchange_type"),
+      originalOrderNo: original,
+      reason: first(formData, "exchange_reason"),
       paymentMode: first(formData, "payment_mode"),
-      saleAmount: first(formData, "sale_amount"),
-      replacementSkuId: first(formData, "replacement_sku_id"),
-      replacementQty: qty(first(formData, "replacement_qty") || "1"),
-      addedLines,
+      courierCharge: first(formData, "courier_charge") || "0",
+      returns,
+      replacements: [
+        {
+          skuId: first(formData, "replacement_sku_id"),
+          qty: qty(first(formData, "replacement_qty") || "1"),
+          unitPrice: first(formData, "replacement_price"),
+        },
+      ],
       notes: first(formData, "notes"),
       actorId,
       orderDate: pktToday(),
@@ -76,7 +76,35 @@ export async function createExchange(formData: FormData): Promise<void> {
   } catch (err) {
     rethrowAuth(err);
     const message = err instanceof ExchangeError ? err.message : "The exchange order was not saved.";
-    go("/orders/exchange", { error: message });
+    go("/orders/exchange", { error: message, original });
+  }
+}
+
+export async function createExtraOrder(formData: FormData): Promise<void> {
+  let actorId: string;
+  try {
+    const session = await requireActor(formData, "edit_orders");
+    actorId = session.id;
+  } catch (err) {
+    rethrowAuth(err);
+    throw err;
+  }
+  const original = first(formData, "original_order_no");
+  try {
+    const created = await saveCustomerOrder({
+      originalOrderNo: original,
+      skuId: first(formData, "sku_id"),
+      qty: qty(first(formData, "qty") || "1"),
+      unitPrice: first(formData, "unit_price"),
+      paymentMode: first(formData, "payment_mode"),
+      actorId,
+      orderDate: pktToday(),
+    });
+    redirect(`/orders/${created.id}`);
+  } catch (err) {
+    rethrowAuth(err);
+    const message = err instanceof ExchangeError ? err.message : "The new order was not saved.";
+    go("/orders/exchange", { error: message, original });
   }
 }
 
@@ -97,16 +125,17 @@ export async function classifyExchange(formData: FormData): Promise<void> {
     await saveClassifiedExchange({
       orderId,
       originalOrderNo: first(formData, "original_order_no"),
-      exchangeType: first(formData, "exchange_type"),
+      reason: first(formData, "exchange_reason"),
       paymentMode: first(formData, "payment_mode"),
-      saleAmount: first(formData, "sale_amount"),
-      addedLineIds: all(formData, "added_line_id"),
+      courierCharge: first(formData, "courier_charge") || "0",
+      returnedValue: first(formData, "returned_value") || "0",
+      replacementValue: first(formData, "replacement_value") || "0",
       actorId,
     });
-    go(`/orders/${orderId}`, { notice: "Exchange type saved." });
+    go(`/orders/${orderId}`, { notice: "Exchange reason saved." });
   } catch (err) {
     rethrowAuth(err);
-    const message = err instanceof ExchangeError ? err.message : "The exchange type was not saved.";
+    const message = err instanceof ExchangeError ? err.message : "The exchange reason was not saved.";
     go(`/orders/${orderId}`, { error: message });
   }
 }

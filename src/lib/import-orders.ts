@@ -1098,7 +1098,7 @@ async function runInside(
       UPDATE orders AS replacement
       SET original_order_id = original.id
       FROM orders AS original
-      WHERE replacement.exchange_type IS NOT NULL
+      WHERE replacement.exchange_reason IS NOT NULL
         AND replacement.original_order_id IS NULL
         AND replacement.original_order_no_raw IS NOT NULL
         AND original.deleted_at IS NULL
@@ -1287,7 +1287,7 @@ async function applyOrder(
        sale_amount, sale_amount_unknown, discount_amount, advance_received,
        payment_mode, payment_status, shopify_status_raw,
        notes, is_old_business, created_by,
-       exchange_type, original_order_no_raw
+       exchange_reason, original_order_no_raw
      ) VALUES (
        $1, $2, $3, $4, $5,
        $6, $7, $8, $9,
@@ -1345,10 +1345,10 @@ async function applyOrder(
   for (const line of row.lines) {
     const insertedLine = await client.query<{ id: string }>(
       `INSERT INTO order_lines (
-         order_id, line_no, sku_id, sku_text_raw, product_title, qty, unit_price, line_discount, unit_cost_snapshot, is_exchange_item
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, 0, $8, $9)
+         order_id, line_no, sku_id, sku_text_raw, product_title, qty, unit_price, line_discount, unit_cost_snapshot
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, 0, $8)
        RETURNING id::text AS id`,
-      [orderId, line.lineNo, line.skuId, line.skuTextRaw, line.productTitle, line.qty, line.unitPrice, line.unitCost, row.replacement],
+      [orderId, line.lineNo, line.skuId, line.skuTextRaw, line.productTitle, line.qty, line.unitPrice, line.unitCost],
     );
     const lineId = insertedLine.rows[0]?.id;
     if (!lineId) throw new Error(`Order ${row.orderNo} line ${line.lineNo} was not created.`);

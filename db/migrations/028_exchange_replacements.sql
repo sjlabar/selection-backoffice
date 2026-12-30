@@ -1,68 +1,92 @@
--- Exchange and replacement orders. Four owner types, plus unknown for a
--- sheet row whose Payment Mode is Replacement.
+-- Exchanges. One replacement order linked to the original order.
 -- Plain Postgres. No extensions.
 --
--- Types:
---   customer_choice       customer pays courier charges (COD or prepaid)
---   price_difference      customer pays the price difference
---   exchange_plus_items   exchanged piece plus newly billed items on one parcel
---   defective_or_wrong    Selection.pk sent a bad or wrong item; no charge
---   unknown               imported Replacement row; type is not guessed
+-- Reasons:
+--   customer_choice  customer pays a dearer difference, and optional courier charges
+--   our_mistake      wrong or defective item; customer is charged nothing
+--   unknown          sheet Payment Mode Replacement; reason is not guessed
 --
--- sale_amount on an exchange is only what counts as a sale: the charges, the
--- difference, or the added items. The exchanged piece is stored at price 0
--- and marked is_exchange_item. COD stays the generated sale minus advance.
---
--- P&L keeps the existing delivered-sale and settlement-courier conventions.
--- An exchange receipt leaves the original order Delivered, so that sale and
--- its cost stay. Replacement-piece cost is counted only for defective_or_wrong.
--- Courier cost stays on the courier statement.
+-- P&L uses a net treatment. An exchange receipt leaves the original order
+-- Delivered, and the current report reverses a sale only when the order itself
+-- becomes Returned. A full gross reversal of each returned piece is therefore
+-- not what this report can do yet. The net treatment keeps net sales and net
+-- cost right, including when the two items have different costs:
+--   customer_choice: original sale stays; the signed price difference is added
+--     to net sales; courier charges collected are income; sellable pieces that
+--     come back reverse that piece's cost; the replacement cost is cost of goods.
+--   our_mistake: nothing is collected; sellable pieces reverse their cost;
+--     damaged pieces keep their cost, because they did not return to sellable
+--     stock; the replacement cost is a warranty expense, not a second sale.
+-- Stock still moves on the existing dispatch and returns scan.
 
-CREATE TYPE exchange_type AS ENUM (
-  'customer_choice',
-  'price_difference',
-  'exchange_plus_items',
-  'defective_or_wrong',
-  'unknown'
-);
+CREATE TYPE exchange_reason AS ENUM ('customer_choice', 'our_mistake', 'unknown');
 
 ALTER TABLE orders
-  ADD COLUMN exchange_type exchange_type,
+  ADD COLUMN exchange_reason exchange_reason,
   ADD COLUMN original_order_id bigint REFERENCES orders (id),
-  ADD COLUMN original_order_no_raw text;
+  ADD COLUMN original_order_no_raw text,
+  ADD COLUMN exchange_returned_value numeric(12, 2),
+  ADD COLUMN exchange_replacement_value numeric(12, 2),
+  ADD COLUMN exchange_price_difference numeric(12, 2),
+  ADD COLUMN exchange_courier_charge numeric(12, 2) NOT NULL DEFAULT 0,
+  ADD COLUMN exchange_amount_owed numeric(12, 2) NOT NULL DEFAULT 0;
 
 ALTER TABLE orders
   ADD CONSTRAINT orders_original_not_self CHECK (
     original_order_id IS NULL OR original_order_id <> id
   ),
   ADD CONSTRAINT orders_original_only_on_exchange CHECK (
-    exchange_type IS NOT NULL
-    OR (original_order_id IS NULL AND original_order_no_raw IS NULL)
+    exchange_reason IS NOT NULL
+    OR (
+      original_order_id IS NULL
+      AND original_order_no_raw IS NULL
+      AND exchange_returned_value IS NULL
+      AND exchange_replacement_value IS NULL
+      AND exchange_price_difference IS NULL
+      AND exchange_courier_charge = 0
+      AND exchange_amount_owed = 0
+    )
   ),
   ADD CONSTRAINT orders_original_no_raw_not_blank CHECK (
     original_order_no_raw IS NULL OR btrim(original_order_no_raw) <> ''
+  ),
+  ADD CONSTRAINT orders_exchange_amounts_nonneg CHECK (
+    exchange_courier_charge >= 0
+    AND exchange_amount_owed >= 0
+    AND (exchange_returned_value IS NULL OR exchange_returned_value >= 0)
+    AND (exchange_replacement_value IS NULL OR exchange_replacement_value >= 0)
   );
 
 CREATE INDEX orders_original_order_idx ON orders (original_order_id)
   WHERE original_order_id IS NOT NULL;
-CREATE INDEX orders_exchange_unknown_idx ON orders (exchange_type)
-  WHERE exchange_type = 'unknown' AND deleted_at IS NULL;
+CREATE INDEX orders_exchange_unknown_idx ON orders (exchange_reason)
+  WHERE exchange_reason = 'unknown' AND deleted_at IS NULL;
 
-COMMENT ON COLUMN orders.exchange_type IS
-  'Set on an exchange or replacement parcel. unknown means a sheet Replacement row whose type was not guessed.';
-COMMENT ON COLUMN orders.original_order_id IS
-  'The order being exchanged. Linked when the number is known. The warehouse return of that order points at this replacement.';
-COMMENT ON COLUMN orders.original_order_no_raw IS
-  'Original order number from staff or from notes, kept even when that order is not in the database yet.';
+COMMENT ON COLUMN orders.exchange_reason IS
+  'Set on an exchange replacement order. unknown means a sheet Replacement row whose reason was not guessed.';
+COMMENT ON COLUMN orders.exchange_price_difference IS
+  'Replacement value minus the value of the returned item. Negative means the difference is owed back to the customer.';
+COMMENT ON COLUMN orders.exchange_courier_charge IS
+  'Courier charges collected from the customer on this exchange. Zero for our mistake.';
+COMMENT ON COLUMN orders.exchange_amount_owed IS
+  'Amount owed back to the customer when the replacement is cheaper. Recorded only; no payout is made here.';
+COMMENT ON COLUMN orders.sale_amount IS
+  'Retail sale. On a customer-choice exchange this is the amount to collect: a positive difference plus courier charges. COD stays sale minus advance.';
 
-ALTER TABLE order_lines
-  ADD COLUMN is_exchange_item boolean NOT NULL DEFAULT false;
+CREATE TABLE exchange_return_lines (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  exchange_order_id bigint NOT NULL REFERENCES orders (id),
+  original_order_line_id bigint NOT NULL REFERENCES order_lines (id),
+  qty integer NOT NULL,
+  unit_price numeric(12, 2) NOT NULL,
+  CONSTRAINT exchange_return_lines_qty CHECK (qty > 0),
+  CONSTRAINT exchange_return_lines_price CHECK (unit_price >= 0),
+  CONSTRAINT exchange_return_lines_pair UNIQUE (exchange_order_id, original_order_line_id)
+);
 
-COMMENT ON COLUMN order_lines.is_exchange_item IS
-  'True for the piece sent in place of the original. False for a newly added item on an exchange-plus-items parcel.';
+COMMENT ON TABLE exchange_return_lines IS
+  'Pieces coming back on an exchange, chosen from the original order. unit_price is the price staff used for the difference.';
 
--- One order number in the notes, written as #11126 or M-9001. Two different
--- numbers, or a bare number, return NULL.
 CREATE FUNCTION parse_original_order_no(notes text) RETURNS text
 LANGUAGE plpgsql
 IMMUTABLE
@@ -100,33 +124,53 @@ $$;
 COMMENT ON FUNCTION parse_original_order_no(text) IS
   'Original order number from exchange notes. NULL unless exactly one #number or M-number is present.';
 
--- History already imported as a free replacement becomes an exchange of
--- unknown type. The original number is linked only when the notes name one
--- order and that order is already stored.
 UPDATE orders AS replacement
 SET
-  exchange_type = 'unknown',
+  exchange_reason = 'unknown',
   original_order_no_raw = parse_original_order_no(replacement.notes),
   original_order_id = original.id
 FROM orders AS original
 WHERE replacement.notes ILIKE '%Replacement parcel%'
-  AND replacement.exchange_type IS NULL
+  AND replacement.exchange_reason IS NULL
   AND original.deleted_at IS NULL
   AND original.order_no = parse_original_order_no(replacement.notes)
   AND original.id <> replacement.id;
 
 UPDATE orders
 SET
-  exchange_type = 'unknown',
+  exchange_reason = 'unknown',
   original_order_no_raw = coalesce(original_order_no_raw, parse_original_order_no(notes))
 WHERE notes ILIKE '%Replacement parcel%'
-  AND exchange_type IS NULL;
+  AND exchange_reason IS NULL;
 
-UPDATE order_lines AS line
-SET is_exchange_item = true
-FROM orders AS replacement
-WHERE line.order_id = replacement.id
-  AND replacement.exchange_type IS NOT NULL;
+CREATE OR REPLACE VIEW pnl_months AS
+SELECT DISTINCT month
+FROM (
+  SELECT month FROM pnl_order_events
+  UNION ALL
+  SELECT date_trunc('month', b.bill_date)::date
+  FROM party_bills AS b
+  WHERE b.status = 'active'
+    AND b.bill_type IN ('credit_sale', 'cash_sale', 'return')
+  UNION ALL
+  SELECT date_trunc('month', s.statement_date)::date
+  FROM courier_settlements AS s
+  WHERE s.status <> 'voided'
+    AND s.statement_date IS NOT NULL
+  UNION ALL
+  SELECT date_trunc('month', e.expense_date)::date
+  FROM expenses AS e
+  WHERE e.status IN ('draft', 'submitted', 'approved')
+  UNION ALL
+  SELECT pkt_month(r.received_at)
+  FROM return_receipts AS r
+  WHERE r.status = 'received'
+    AND r.return_kind = 'exchange'
+) AS months
+WHERE month IS NOT NULL;
+
+COMMENT ON VIEW pnl_months IS
+  'Months that have a retail status, a wholesale sale or return, a courier statement, an expense that is not voided, or an exchange return receipt.';
 
 CREATE OR REPLACE VIEW pnl_order_events AS
 SELECT
@@ -143,7 +187,9 @@ SELECT
   base.month,
   bool_or(base.to_status = 'delivered') OVER (PARTITION BY base.order_id) AS was_delivered,
   base.sale_amount_unknown,
-  base.exchange_type
+  base.exchange_reason,
+  base.exchange_price_difference,
+  base.exchange_courier_charge
 FROM (
   SELECT DISTINCT ON (o.id, h.to_status)
     o.id AS order_id,
@@ -162,7 +208,9 @@ FROM (
     h.changed_at,
     pkt_month(h.changed_at) AS month,
     o.sale_amount_unknown,
-    o.exchange_type
+    o.exchange_reason,
+    o.exchange_price_difference,
+    o.exchange_courier_charge
   FROM orders AS o
   JOIN order_status_history AS h ON h.order_id = o.id
   WHERE o.deleted_at IS NULL
@@ -171,7 +219,69 @@ FROM (
 ) AS base;
 
 COMMENT ON VIEW pnl_order_events IS
-  'Delivered, returned, and cancelled orders by Asia/Karachi month. Old business stays visible so the report can list it as excluded. sale_amount_unknown and unknown exchange types are listed as data gaps.';
+  'Delivered, returned, and cancelled orders by Asia/Karachi month. Exchange replacement orders are left out of ordinary retail sales and counted through the exchange difference and courier income.';
+
+-- Sellable pieces on an exchange receipt reverse that piece's cost. Damaged
+-- pieces stay in cost, because they did not return to sellable stock.
+CREATE VIEW pnl_exchange_cost_reversal AS
+SELECT
+  r.id AS receipt_id,
+  orig.id AS order_id,
+  orig.order_no,
+  pkt_month(r.received_at) AS month,
+  rl.qty_sellable AS qty,
+  CASE
+    WHEN ol.unit_cost_snapshot IS NOT NULL THEN ol.unit_cost_snapshot
+    ELSE hist.unit_cost
+  END AS unit_cost
+FROM return_receipts AS r
+JOIN orders AS replacement ON replacement.id = r.replacement_order_id
+JOIN orders AS orig ON orig.id = r.order_id
+JOIN return_receipt_lines AS rl ON rl.receipt_id = r.id
+JOIN order_lines AS ol ON ol.id = rl.order_line_id
+LEFT JOIN LATERAL (
+  SELECT h.unit_cost
+  FROM sku_cost_history AS h
+  WHERE h.sku_id = ol.sku_id
+    AND h.effective_from <= (r.received_at AT TIME ZONE 'Asia/Karachi')::date
+  ORDER BY h.effective_from DESC
+  LIMIT 1
+) AS hist ON ol.unit_cost_snapshot IS NULL AND ol.sku_id IS NOT NULL
+WHERE r.status = 'received'
+  AND r.return_kind = 'exchange'
+  AND replacement.exchange_reason IN ('customer_choice', 'our_mistake')
+  AND rl.qty_sellable > 0
+  AND NOT orig.is_old_business;
+
+COMMENT ON VIEW pnl_exchange_cost_reversal IS
+  'Sellable pieces received on an exchange. Their cost is reversed so a resellable return is not also booked as a loss.';
+
+CREATE VIEW pnl_exchange_warranty AS
+SELECT
+  e.order_id,
+  e.order_no,
+  e.month,
+  ol.qty,
+  CASE
+    WHEN ol.unit_cost_snapshot IS NOT NULL THEN ol.unit_cost_snapshot
+    ELSE hist.unit_cost
+  END AS unit_cost
+FROM pnl_order_events AS e
+JOIN order_lines AS ol ON ol.order_id = e.order_id AND ol.removed_at IS NULL
+LEFT JOIN LATERAL (
+  SELECT h.unit_cost
+  FROM sku_cost_history AS h
+  WHERE h.sku_id = ol.sku_id
+    AND h.effective_from <= (e.changed_at AT TIME ZONE 'Asia/Karachi')::date
+  ORDER BY h.effective_from DESC
+  LIMIT 1
+) AS hist ON ol.unit_cost_snapshot IS NULL AND ol.sku_id IS NOT NULL
+WHERE e.to_status = 'delivered'
+  AND e.exchange_reason = 'our_mistake'
+  AND NOT e.is_old_business;
+
+COMMENT ON VIEW pnl_exchange_warranty IS
+  'Product cost of a replacement sent because of our mistake. Shown as a warranty expense, not as a sale.';
 
 CREATE OR REPLACE VIEW pnl_order_line_cost AS
 SELECT
@@ -186,7 +296,6 @@ SELECT
     ELSE hist.unit_cost
   END AS unit_cost
 FROM pnl_order_events AS e
-JOIN orders AS o ON o.id = e.order_id
 JOIN order_lines AS ol ON ol.order_id = e.order_id AND ol.removed_at IS NULL
 JOIN pnl_order_events AS delivered
   ON delivered.order_id = e.order_id AND delivered.to_status = 'delivered'
@@ -201,15 +310,170 @@ LEFT JOIN LATERAL (
 WHERE NOT e.is_old_business
   AND e.was_delivered
   AND e.to_status IN ('delivered', 'returned')
-  AND NOT (
-    ol.is_exchange_item
-    AND o.exchange_type IS DISTINCT FROM 'defective_or_wrong'
-  );
+  AND e.exchange_reason IS DISTINCT FROM 'our_mistake'
+  AND e.exchange_reason IS DISTINCT FROM 'unknown';
 
 COMMENT ON VIEW pnl_order_line_cost IS
-  'SKU cost for a delivered unit, and the same cost again on a later return. Snapshot wins; otherwise cost history on the delivery date. An exchanged piece counts as cost only when the type is defective or wrong.';
+  'SKU cost for a delivered unit, and the same cost again on a later return. Our-mistake replacements are warranty cost, not cost of goods. Unknown exchanges wait for a reason.';
 
-CREATE OR REPLACE VIEW pnl_data_gaps AS
+DROP VIEW pnl_month;
+DROP VIEW pnl_data_gaps;
+
+CREATE VIEW pnl_month AS
+SELECT
+  calc.month,
+  calc.retail_shopify,
+  calc.retail_whatsapp,
+  calc.retail_manual_other,
+  calc.wholesale_sales,
+  calc.retail_returns,
+  calc.wholesale_returns,
+  calc.cancelled_excluded,
+  calc.exchange_difference,
+  calc.exchange_courier_income,
+  calc.net_sales,
+  calc.cogs,
+  (calc.net_sales - calc.cogs)::numeric(14, 2) AS gross_profit,
+  calc.courier_settlement,
+  calc.courier_non_cod,
+  calc.courier_charges,
+  calc.replacement_warranty,
+  calc.advertising,
+  calc.ads_tax_charges,
+  calc.staff,
+  calc.premises_utilities,
+  calc.packing_material,
+  calc.transport,
+  calc.office_misc,
+  calc.software_subscriptions,
+  calc.production_extra,
+  calc.operating_expenses,
+  calc.production_lot_cost,
+  (calc.net_sales - calc.cogs - calc.courier_charges - calc.replacement_warranty - calc.operating_expenses)::numeric(14, 2) AS net_profit
+FROM (
+  SELECT
+    m.month,
+    coalesce(r.retail_shopify, 0)::numeric(14, 2) AS retail_shopify,
+    coalesce(r.retail_whatsapp, 0)::numeric(14, 2) AS retail_whatsapp,
+    coalesce(r.retail_manual_other, 0)::numeric(14, 2) AS retail_manual_other,
+    coalesce(w.wholesale_sales, 0)::numeric(14, 2) AS wholesale_sales,
+    coalesce(r.retail_returns, 0)::numeric(14, 2) AS retail_returns,
+    coalesce(w.wholesale_returns, 0)::numeric(14, 2) AS wholesale_returns,
+    coalesce(r.cancelled_excluded, 0)::numeric(14, 2) AS cancelled_excluded,
+    coalesce(x.exchange_difference, 0)::numeric(14, 2) AS exchange_difference,
+    coalesce(x.exchange_courier_income, 0)::numeric(14, 2) AS exchange_courier_income,
+    (
+      coalesce(r.retail_shopify, 0) + coalesce(r.retail_whatsapp, 0) + coalesce(r.retail_manual_other, 0)
+      + coalesce(w.wholesale_sales, 0)
+      - coalesce(r.retail_returns, 0) - coalesce(w.wholesale_returns, 0)
+      + coalesce(x.exchange_difference, 0) + coalesce(x.exchange_courier_income, 0)
+    )::numeric(14, 2) AS net_sales,
+    (coalesce(rc.cogs, 0) + coalesce(wc.cogs, 0) - coalesce(xr.cogs_reversal, 0))::numeric(14, 2) AS cogs,
+    coalesce(c.charges, 0)::numeric(14, 2) AS courier_settlement,
+    coalesce(e.courier_non_cod, 0)::numeric(14, 2) AS courier_non_cod,
+    (coalesce(c.charges, 0) + coalesce(e.courier_non_cod, 0))::numeric(14, 2) AS courier_charges,
+    coalesce(war.replacement_warranty, 0)::numeric(14, 2) AS replacement_warranty,
+    coalesce(e.advertising, 0)::numeric(14, 2) AS advertising,
+    coalesce(e.ads_tax_charges, 0)::numeric(14, 2) AS ads_tax_charges,
+    coalesce(e.staff, 0)::numeric(14, 2) AS staff,
+    coalesce(e.premises_utilities, 0)::numeric(14, 2) AS premises_utilities,
+    coalesce(e.packing_material, 0)::numeric(14, 2) AS packing_material,
+    coalesce(e.transport, 0)::numeric(14, 2) AS transport,
+    coalesce(e.office_misc, 0)::numeric(14, 2) AS office_misc,
+    coalesce(e.software_subscriptions, 0)::numeric(14, 2) AS software_subscriptions,
+    coalesce(e.production_extra, 0)::numeric(14, 2) AS production_extra,
+    (coalesce(e.operating_expenses_total, 0) - coalesce(e.courier_non_cod, 0))::numeric(14, 2) AS operating_expenses,
+    coalesce(e.production_lot_cost, 0)::numeric(14, 2) AS production_lot_cost
+  FROM pnl_months AS m
+  LEFT JOIN (
+    SELECT
+      month,
+      sum(sale_amount) FILTER (
+        WHERE to_status = 'delivered' AND NOT is_old_business AND NOT sale_amount_unknown
+          AND exchange_reason IS NULL AND channel_group = 'shopify'
+      ) AS retail_shopify,
+      sum(sale_amount) FILTER (
+        WHERE to_status = 'delivered' AND NOT is_old_business AND NOT sale_amount_unknown
+          AND exchange_reason IS NULL AND channel_group = 'whatsapp'
+      ) AS retail_whatsapp,
+      sum(sale_amount) FILTER (
+        WHERE to_status = 'delivered' AND NOT is_old_business AND NOT sale_amount_unknown
+          AND exchange_reason IS NULL AND channel_group = 'manual_other'
+      ) AS retail_manual_other,
+      sum(sale_amount) FILTER (
+        WHERE to_status = 'returned' AND was_delivered AND NOT is_old_business AND NOT sale_amount_unknown
+          AND exchange_reason IS NULL
+      ) AS retail_returns,
+      sum(sale_amount) FILTER (
+        WHERE to_status = 'cancelled' AND NOT was_delivered AND NOT is_old_business
+          AND exchange_reason IS NULL
+      ) AS cancelled_excluded
+    FROM pnl_order_events
+    GROUP BY month
+  ) AS r ON r.month = m.month
+  LEFT JOIN (
+    SELECT
+      month,
+      sum(exchange_price_difference) FILTER (
+        WHERE to_status = 'delivered' AND exchange_reason = 'customer_choice' AND NOT is_old_business
+      ) AS exchange_difference,
+      sum(exchange_courier_charge) FILTER (
+        WHERE to_status = 'delivered' AND exchange_reason = 'customer_choice' AND NOT is_old_business
+      ) AS exchange_courier_income
+    FROM pnl_order_events
+    GROUP BY month
+  ) AS x ON x.month = m.month
+  LEFT JOIN (
+    SELECT
+      date_trunc('month', b.bill_date)::date AS month,
+      sum(b.net_amount) FILTER (WHERE b.bill_type IN ('credit_sale', 'cash_sale')) AS wholesale_sales,
+      sum(b.net_amount) FILTER (WHERE b.bill_type = 'return') AS wholesale_returns
+    FROM party_bills AS b
+    WHERE b.status = 'active'
+      AND b.review_status <> 'possible_duplicate'
+      AND b.bill_type IN ('credit_sale', 'cash_sale', 'return')
+    GROUP BY 1
+  ) AS w ON w.month = m.month
+  LEFT JOIN (
+    SELECT
+      month,
+      sum(CASE WHEN to_status = 'returned' THEN -qty * unit_cost ELSE qty * unit_cost END) AS cogs
+    FROM pnl_order_line_cost
+    WHERE unit_cost IS NOT NULL
+    GROUP BY month
+  ) AS rc ON rc.month = m.month
+  LEFT JOIN (
+    SELECT month, sum(qty * unit_cost) AS cogs_reversal
+    FROM pnl_exchange_cost_reversal
+    WHERE unit_cost IS NOT NULL
+    GROUP BY month
+  ) AS xr ON xr.month = m.month
+  LEFT JOIN (
+    SELECT month, sum(qty * unit_cost) AS replacement_warranty
+    FROM pnl_exchange_warranty
+    WHERE unit_cost IS NOT NULL
+    GROUP BY month
+  ) AS war ON war.month = m.month
+  LEFT JOIN (
+    SELECT
+      month,
+      sum(CASE WHEN bill_type = 'return' THEN -qty * unit_cost ELSE qty * unit_cost END) AS cogs
+    FROM pnl_wholesale_lines
+    WHERE unit_cost IS NOT NULL
+    GROUP BY month
+  ) AS wc ON wc.month = m.month
+  LEFT JOIN (
+    SELECT month, sum(charges) AS charges
+    FROM pnl_courier_settlement_charges
+    GROUP BY month
+  ) AS c ON c.month = m.month
+  LEFT JOIN expenses_monthly_pnl AS e ON e.month = m.month
+) AS calc;
+
+COMMENT ON VIEW pnl_month IS
+  'One computed month. Exchange replacements are not ordinary retail sales. Customer-choice exchanges add the signed price difference and courier charges collected. Our-mistake replacements are a warranty expense at product cost. Sellable exchange returns reverse that piece cost.';
+
+CREATE VIEW pnl_data_gaps AS
 SELECT
   c.month,
   'no_sku_cost'::text AS kind,
@@ -301,15 +565,15 @@ WHERE e.sale_amount_unknown
 UNION ALL
 SELECT
   e.month,
-  'exchange_type_unknown',
-  e.order_no || ' · exchange type unknown, review before counting charges',
+  'exchange_reason_unknown',
+  e.order_no || ' · exchange reason unknown, review before counting the difference',
   e.sale_amount,
   NULL::integer,
   '/orders/' || e.order_id::text
 FROM pnl_order_events AS e
-WHERE e.exchange_type = 'unknown'
+WHERE e.exchange_reason = 'unknown'
   AND NOT e.is_old_business
   AND e.to_status = 'delivered';
 
 COMMENT ON VIEW pnl_data_gaps IS
-  'Why a month total may be incomplete: missing SKU cost, delivered COD with no statement, expenses not yet approved, unconfirmed wholesale bills, old-business orders left out, delivered orders whose sale amount is unknown, and delivered exchanges whose type is still unknown.';
+  'Why a month total may be incomplete: missing SKU cost, delivered COD with no statement, expenses not yet approved, unconfirmed wholesale bills, old-business orders left out, unknown sale amounts, and delivered exchanges whose reason is still unknown.';

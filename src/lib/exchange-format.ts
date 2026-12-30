@@ -1,70 +1,33 @@
-// Exchange and replacement types. Staff pick one of the four owner rules.
-// Unknown is only for a sheet row whose Payment Mode is Replacement: the type
-// is not guessed from the notes.
+// Exchange reasons. Unknown is only for a sheet row whose Payment Mode is
+// Replacement: the reason is not guessed from the notes.
 
-export const EXCHANGE_TYPES = [
-  "customer_choice",
-  "price_difference",
-  "exchange_plus_items",
-  "defective_or_wrong",
-  "unknown",
-] as const;
+export const EXCHANGE_REASONS = ["customer_choice", "our_mistake", "unknown"] as const;
 
-export type ExchangeType = (typeof EXCHANGE_TYPES)[number];
+export type ExchangeReason = (typeof EXCHANGE_REASONS)[number];
 
-export const STAFF_EXCHANGE_TYPES = [
-  "customer_choice",
-  "price_difference",
-  "exchange_plus_items",
-  "defective_or_wrong",
-] as const;
+export const STAFF_EXCHANGE_REASONS = ["customer_choice", "our_mistake"] as const;
 
-export type StaffExchangeType = (typeof STAFF_EXCHANGE_TYPES)[number];
+export type StaffExchangeReason = (typeof STAFF_EXCHANGE_REASONS)[number];
 
-export function isExchangeType(value: string): value is ExchangeType {
-  return (EXCHANGE_TYPES as readonly string[]).includes(value);
+export function isExchangeReason(value: string): value is ExchangeReason {
+  return (EXCHANGE_REASONS as readonly string[]).includes(value);
 }
 
-export function isStaffExchangeType(value: string): value is StaffExchangeType {
-  return (STAFF_EXCHANGE_TYPES as readonly string[]).includes(value);
+export function isStaffExchangeReason(value: string): value is StaffExchangeReason {
+  return (STAFF_EXCHANGE_REASONS as readonly string[]).includes(value);
 }
 
-export function exchangeTypeLabel(type: string): string {
-  switch (type) {
+export function exchangeReasonLabel(reason: string): string {
+  switch (reason) {
     case "customer_choice":
-      return "Customer choice — courier charges";
-    case "price_difference":
-      return "Different product — price difference";
-    case "exchange_plus_items":
-      return "Exchange plus new items";
-    case "defective_or_wrong":
-      return "Defective or wrong item — no charge";
+      return "Customer choice";
+    case "our_mistake":
+      return "Our mistake / defective";
     case "unknown":
-      return "Type unknown — needs review";
+      return "Reason unknown — needs review";
     default:
-      return type;
+      return reason;
   }
-}
-
-export function exchangeTypeHelp(type: StaffExchangeType): string {
-  switch (type) {
-    case "customer_choice":
-      return "Nothing was wrong. The customer pays the courier charges. COD is those charges, or the customer prepaid.";
-    case "price_difference":
-      return "The customer takes a different product and pays the price difference, COD or prepaid.";
-    case "exchange_plus_items":
-      return "One item is exchanged, and one or two more items go on the same parcel. The new items are a normal sale.";
-    case "defective_or_wrong":
-      return "Selection.pk sent a defective or wrong item. The customer is not charged.";
-  }
-}
-
-// A replacement piece is not a new sale. Type 4 still carries its product cost.
-// Types 1–3 leave that cost out: the original order stays Delivered, so its
-// sale and cost already sit in P&L, and the exchange receipt does not reverse them.
-export function exchangeItemCountsAsCogs(type: string | null, isExchangeItem: boolean): boolean {
-  if (!isExchangeItem) return true;
-  return type === "defective_or_wrong";
 }
 
 export function normalizeOrderNoInput(raw: string): string | null {
@@ -94,7 +57,47 @@ export function parseOriginalOrderNo(notes: string): string | null {
   return [...found][0] ?? null;
 }
 
-export function saleAmountForExchange(type: StaffExchangeType, entered: string): string {
-  if (type === "defective_or_wrong") return "0.00";
-  return entered;
+export function moneyFromPaisa(paisa: number): string {
+  const sign = paisa < 0 ? "-" : "";
+  const abs = Math.abs(paisa);
+  return `${sign}${Math.floor(abs / 100)}.${String(abs % 100).padStart(2, "0")}`;
+}
+
+export function paisaFromMoney(amount: string): number {
+  const negative = amount.startsWith("-");
+  const text = negative ? amount.slice(1) : amount;
+  const [whole, frac = "00"] = text.split(".");
+  const paisa = Number(whole) * 100 + Number(frac.padEnd(2, "0"));
+  return negative ? -paisa : paisa;
+}
+
+export type ExchangeMoney = {
+  returnedValue: string;
+  replacementValue: string;
+  priceDifference: string;
+  courierCharge: string;
+  amountToCollect: string;
+  amountOwed: string;
+};
+
+export function exchangeMoney(input: {
+  reason: StaffExchangeReason;
+  returnedValue: string;
+  replacementValue: string;
+  courierCharge: string;
+}): ExchangeMoney {
+  const returned = paisaFromMoney(input.returnedValue);
+  const replacement = paisaFromMoney(input.replacementValue);
+  const courier = input.reason === "our_mistake" ? 0 : paisaFromMoney(input.courierCharge);
+  const difference = input.reason === "our_mistake" ? 0 : replacement - returned;
+  const collect = input.reason === "our_mistake" ? 0 : Math.max(difference, 0) + courier;
+  const owed = input.reason === "our_mistake" ? 0 : Math.max(-difference, 0);
+  return {
+    returnedValue: moneyFromPaisa(returned),
+    replacementValue: moneyFromPaisa(replacement),
+    priceDifference: moneyFromPaisa(difference),
+    courierCharge: moneyFromPaisa(courier),
+    amountToCollect: moneyFromPaisa(collect),
+    amountOwed: moneyFromPaisa(owed),
+  };
 }
