@@ -228,6 +228,7 @@ describe("shopify order sync", { skip: databaseUrl ? false : "DATABASE_URL is no
     await client.connect();
     await client.query("SET TIME ZONE 'Asia/Karachi'");
     await client.query("BEGIN");
+    await client.query(`UPDATE app_settings SET value = '' WHERE key = 'shopify_order_cutover_at'`);
     await client.query("SAVEPOINT clean");
   });
 

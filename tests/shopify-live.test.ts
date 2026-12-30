@@ -298,8 +298,9 @@ describe("shopify live cutover", { skip: databaseUrl ? false : "DATABASE_URL is 
     );
     const since = await incrementalShopifySince(client, cutover);
     assert.equal(since.toISOString(), "2026-12-02T06:30:00.000Z");
-    const search = shopifyOrderSearch(since, cutover);
-    assert.match(search, /created_at:>='2026-11-30T19:00:00.000Z'/);
+    const search = shopifyOrderSearch(since);
+    assert.match(search, /updated_at:>=/);
+    assert.doesNotMatch(search, /created_at:/);
   });
 
   it("does not rewrite a delivered imported order, and one bad order does not block the next", async () => {
@@ -394,7 +395,7 @@ describe("shopify live cutover", { skip: databaseUrl ? false : "DATABASE_URL is 
           orders: {
             pageInfo: { hasNextPage: false, endCursor: null },
             nodes: [
-              { id: "not-an-order" },
+              { id: "not-an-order", name: "#9199" },
               {
                 id: "gid://shopify/Order/9191001",
                 name: "#9191",
@@ -450,6 +451,200 @@ describe("shopify live cutover", { skip: databaseUrl ? false : "DATABASE_URL is 
     assert.equal(result.ordersUpserted, 1);
     const live = await client.query<{ n: number }>(`SELECT count(*)::int AS n FROM orders WHERE order_no = '#9191'`);
     assert.equal(live.rows[0]?.n, 1);
+    const skipped = await client.query<{ order_no: string | null; reason: string }>(
+      `SELECT order_no, reason FROM shopify_sync_order_errors WHERE run_id = $1::bigint`,
+      [result.runId],
+    );
+    assert.equal(skipped.rows.length, 1);
+    assert.equal(skipped.rows[0]?.order_no, "#9199");
+    assert.match(skipped.rows[0]?.reason ?? "", /order id is missing|not an object|missing/i);
+  });
+
+  it("does not insert a pre-cutover order, but updates one that is already stored", async () => {
+    const cutover = new Date("2026-11-30T19:00:00.000Z");
+    await client.query(
+      `INSERT INTO orders (
+         order_no, channel, ship_name, ship_phone, ship_city, ship_address,
+         order_date, status, sale_amount, discount_amount, advance_received,
+         payment_mode, payment_status, notes
+       ) VALUES (
+         '#9192', 'shopify', 'Open Buyer', '03009192001', 'Lahore', '2 Sheet Street',
+         DATE '2026-11-20', 'confirmed', 2500.00, 0, 0,
+         'cod', 'pending', 'EXAMPLE: imported open'
+       )`,
+    );
+    const stored = await client.query<{ id: string }>(`SELECT id::text AS id FROM orders WHERE order_no = '#9192'`);
+    const orderId = stored.rows[0]?.id;
+    assert.ok(orderId);
+    await client.query(
+      `INSERT INTO order_status_history (order_id, from_status, to_status, change_source, source_detail)
+       VALUES ($1::bigint, NULL, 'confirmed', 'import', 'EXAMPLE: sheet')`,
+      [orderId],
+    );
+    await client.query(
+      `INSERT INTO order_lines (order_id, line_no, sku_text_raw, product_title, qty, unit_price, line_discount, unit_cost_snapshot)
+       VALUES ($1::bigint, 1, 'SEL-9192A', 'Open suit', 1, 2500.00, 0, 900.00)`,
+      [orderId],
+    );
+
+    const pages = [
+      {
+        data: {
+          orders: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [
+              gqlLiveOrder({
+                id: "9192001",
+                name: "#9192",
+                createdAt: "2026-11-20T10:00:00Z",
+                tags: ["Cancel Pending"],
+                cancelledAt: null,
+                sale: "2500.00",
+                sku: "SEL-9192A",
+                lineId: "91922001",
+              }),
+              gqlLiveOrder({
+                id: "9193001",
+                name: "#9193",
+                createdAt: "2026-11-21T10:00:00Z",
+                tags: [],
+                cancelledAt: null,
+                sale: "1800.00",
+                sku: "SEL-9193A",
+                lineId: "91932001",
+              }),
+            ],
+          },
+        },
+      },
+    ];
+    const result = await runShopifyOrderPoll(client, {
+      since: cutover,
+      cutover,
+      storeDomain: SHOP,
+      token: "fixture-admin-token",
+      isolate: false,
+      fetch: async () => ({ ok: true, status: 200, json: async () => pages[0] }),
+    });
+    assert.equal(result.status, "finished");
+    const updated = await client.query<{ status: string; cancel_pending: boolean; lines: number; snapshot: string }>(
+      `SELECT o.status::text AS status, o.cancel_pending,
+              (SELECT count(*)::int FROM order_lines WHERE order_id = o.id AND removed_at IS NULL) AS lines,
+              ol.unit_cost_snapshot::text AS snapshot
+       FROM orders AS o
+       JOIN order_lines AS ol ON ol.order_id = o.id
+       WHERE o.id = $1::bigint`,
+      [orderId],
+    );
+    assert.equal(updated.rows[0]?.status, "confirmed");
+    assert.equal(updated.rows[0]?.cancel_pending, true);
+    assert.equal(updated.rows[0]?.lines, 1);
+    assert.equal(updated.rows[0]?.snapshot, "900.00");
+    assert.equal(
+      (await client.query<{ n: number }>(`SELECT count(*)::int AS n FROM orders WHERE order_no = '#9193'`)).rows[0]?.n,
+      0,
+    );
+  });
+
+  it("keeps a booked imported order confirmed and does not rewrite its lines", async () => {
+    await client.query(
+      `INSERT INTO orders (
+         order_no, channel, ship_name, ship_phone, ship_city, ship_address,
+         order_date, status, sale_amount, discount_amount, advance_received,
+         payment_mode, payment_status, notes
+       ) VALUES (
+         '#9194', 'shopify', 'Booked Buyer', '03009194001', 'Lahore', '3 Sheet Street',
+         DATE '2026-11-22', 'confirmed', 3100.00, 0, 0,
+         'cod', 'pending', 'EXAMPLE: imported booked'
+       )`,
+    );
+    const stored = await client.query<{ id: string }>(`SELECT id::text AS id FROM orders WHERE order_no = '#9194'`);
+    const orderId = stored.rows[0]?.id;
+    assert.ok(orderId);
+    await client.query(
+      `INSERT INTO order_status_history (order_id, from_status, to_status, change_source, source_detail)
+       VALUES ($1::bigint, NULL, 'confirmed', 'import', 'EXAMPLE: sheet')`,
+      [orderId],
+    );
+    await client.query(
+      `INSERT INTO order_lines (order_id, line_no, sku_text_raw, product_title, qty, unit_price, line_discount, unit_cost_snapshot)
+       VALUES ($1::bigint, 1, 'SEL-9194A', 'Booked suit', 1, 3100.00, 0, 1100.00)`,
+      [orderId],
+    );
+    const actor = await client.query<{ id: string }>(
+      `SELECT id::text AS id FROM users WHERE email = 'dispatch.placeholder@selection.pk'`,
+    );
+    const actorId = actor.rows[0]?.id;
+    assert.ok(actorId);
+    await client.query(
+      `SELECT book_shipment(
+         ARRAY[$1::bigint], 'hand_delivered'::delivery_method, NULL, NULL, NULL, false,
+         'EXAMPLE: booked before cutover', $2::bigint
+       )`,
+      [orderId, actorId],
+    );
+
+    const accepted = await acceptShopifyWebhook(client, {
+      rawBody: JSON.stringify({
+        id: 9194001,
+        admin_graphql_api_id: "gid://shopify/Order/9194001",
+        name: "#9194",
+        created_at: "2026-11-22T10:00:00+05:00",
+        updated_at: "2026-12-02T10:00:00+05:00",
+        cancelled_at: null,
+        currency: "PKR",
+        financial_status: "paid",
+        fulfillment_status: null,
+        tags: "Cancel Pending",
+        current_total_price: "9999.00",
+        current_total_discounts: "0.00",
+        total_outstanding: "0.00",
+        payment_gateway_names: ["Cash on Delivery (COD)"],
+        phone: "03009194001",
+        customer: { id: 91941001, first_name: "Booked", last_name: "Buyer", phone: "03009194001" },
+        shipping_address: { name: "Booked Buyer", phone: "03009194001", city: "Lahore", address1: "3 Sheet Street" },
+        line_items: [
+          {
+            id: 91942001,
+            admin_graphql_api_id: "gid://shopify/LineItem/91942001",
+            title: "Changed suit",
+            quantity: 3,
+            current_quantity: 3,
+            sku: "SEL-9194B",
+            price: "3333.00",
+            total_discount: "0.00",
+          },
+        ],
+      }),
+      topic: "orders/updated",
+      webhookId: "wh-9194-booked",
+      shopDomain: SHOP,
+    });
+    assert.equal(accepted.body.ok, true);
+    const after = await client.query<{
+      status: string;
+      sale_amount: string;
+      cancel_pending: boolean;
+      lines: number;
+      qty: number;
+      snapshot: string;
+      sku_text_raw: string;
+    }>(
+      `SELECT o.status::text AS status, o.sale_amount::text AS sale_amount, o.cancel_pending,
+              (SELECT count(*)::int FROM order_lines WHERE order_id = o.id AND removed_at IS NULL) AS lines,
+              ol.qty, ol.unit_cost_snapshot::text AS snapshot, ol.sku_text_raw
+       FROM orders AS o
+       JOIN order_lines AS ol ON ol.order_id = o.id
+       WHERE o.id = $1::bigint`,
+      [orderId],
+    );
+    assert.equal(after.rows[0]?.status, "confirmed");
+    assert.equal(after.rows[0]?.sale_amount, "3100.00");
+    assert.equal(after.rows[0]?.cancel_pending, true);
+    assert.equal(after.rows[0]?.lines, 1);
+    assert.equal(after.rows[0]?.qty, 1);
+    assert.equal(after.rows[0]?.snapshot, "1100.00");
+    assert.equal(after.rows[0]?.sku_text_raw, "SEL-9194A");
   });
 
   it("rejects a second overlapping order poll", async () => {
@@ -487,3 +682,48 @@ describe("shopify live cutover", { skip: databaseUrl ? false : "DATABASE_URL is 
     assert.equal(shopifyCronSecretMatches(null, "fixture-cron-secret"), false);
   });
 });
+
+function gqlLiveOrder(input: {
+  id: string;
+  name: string;
+  createdAt: string;
+  tags: string[];
+  cancelledAt: string | null;
+  sale: string;
+  sku: string;
+  lineId: string;
+}): Record<string, unknown> {
+  return {
+    id: `gid://shopify/Order/${input.id}`,
+    name: input.name,
+    createdAt: input.createdAt,
+    updatedAt: "2026-12-02T11:00:00Z",
+    cancelledAt: input.cancelledAt,
+    displayFinancialStatus: "PENDING",
+    displayFulfillmentStatus: "UNFULFILLED",
+    tags: input.tags,
+    currencyCode: "PKR",
+    paymentGatewayNames: ["Cash on Delivery (COD)"],
+    currentTotalPriceSet: { shopMoney: { amount: input.sale, currencyCode: "PKR" } },
+    totalPriceSet: { shopMoney: { amount: input.sale, currencyCode: "PKR" } },
+    currentTotalDiscountsSet: { shopMoney: { amount: "0.00", currencyCode: "PKR" } },
+    totalOutstandingSet: { shopMoney: { amount: input.sale, currencyCode: "PKR" } },
+    customer: { id: `gid://shopify/Customer/${input.id}1`, displayName: "Live Buyer" },
+    shippingAddress: { name: "Live Buyer", phone: "03009192001", city: "Lahore", address1: "2 Sheet Street" },
+    lineItems: {
+      pageInfo: { hasNextPage: false, endCursor: null },
+      nodes: [
+        {
+          id: `gid://shopify/LineItem/${input.lineId}`,
+          title: "Open suit",
+          sku: input.sku,
+          quantity: 1,
+          currentQuantity: 1,
+          originalUnitPriceSet: { shopMoney: { amount: input.sale, currencyCode: "PKR" } },
+          totalDiscountSet: { shopMoney: { amount: "0.00", currencyCode: "PKR" } },
+          variant: null,
+        },
+      ],
+    },
+  };
+}

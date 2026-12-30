@@ -21,6 +21,7 @@ import {
   listOpenShopifyVariantReviews,
   listResolvedShopifyCancelReviews,
   listShopifyProductSyncRuns,
+  listShopifySyncOrderErrors,
   listShopifySyncRuns,
   listShopifyUnmatchedLines,
   listShopifyWebhookEvents,
@@ -28,6 +29,7 @@ import {
   type ShopifyCancelReviewRow,
   type ShopifyProductSyncRunRow,
   type ShopifyResolvedCancelRow,
+  type ShopifySyncOrderErrorRow,
   type ShopifySyncRunRow,
   type ShopifyUnmatchedLine,
   type ShopifyVariantReviewRow,
@@ -96,13 +98,14 @@ export default async function ShopifySyncPage({
   let resolvedCancels: ShopifyResolvedCancelRow[] = [];
   let skus: SkuPick[] = [];
   let cutoverAt = "";
+  let orderErrors: ShopifySyncOrderErrorRow[] = [];
   let error: string | null = null;
   const session = await getSession().catch(() => null);
   const canEdit = session ? hasPermission(session.roles, "edit_shopify_sync") : false;
   const credentials = shopifyCredentialStatus();
 
   try {
-    [runs, productRuns, events, unmatched, variants, cancels, resolvedCancels, skus, cutoverAt] = await Promise.all([
+    [runs, productRuns, events, unmatched, variants, cancels, resolvedCancels, skus, cutoverAt, orderErrors] = await Promise.all([
       listShopifySyncRuns(),
       listShopifyProductSyncRuns(),
       listShopifyWebhookEvents(),
@@ -112,6 +115,7 @@ export default async function ShopifySyncPage({
       listResolvedShopifyCancelReviews(),
       listActiveSkuPicks(),
       readShopifyCutoverSetting(),
+      listShopifySyncOrderErrors(),
     ]);
   } catch (err) {
     error = safeDbError(err);
@@ -174,8 +178,9 @@ export default async function ShopifySyncPage({
         <p>
           Order cutover start:{" "}
           <strong>{cutoverAt.trim() ? formatPktDateTime(new Date(cutoverAt)) : "not set"}</strong>.
-          Automatic polling does nothing until this is set, and it never pulls orders created before
-          it. Import the history sheet first.
+          Automatic polling does nothing until this is set. A Shopify order created before it is
+          never inserted. Later updates still apply to a pre-cutover order that is already stored.
+          Import the history sheet first.
         </p>
         {canEdit ? (
           <div className="stack">
@@ -263,6 +268,42 @@ export default async function ShopifySyncPage({
               ))}
           </ul>
         ) : null}
+      </section>
+
+      <section className="stack" id="order-errors">
+        <h2>Skipped orders</h2>
+        <p className="muted">
+          One bad order is skipped so the rest of the poll can finish. Each row is the order number
+          and the reason.
+        </p>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>When</th>
+                <th>Run</th>
+                <th>Order</th>
+                <th>Reason</th>
+              </tr>
+            </thead>
+            <tbody>
+              {orderErrors.length === 0 ? (
+                <tr>
+                  <td colSpan={4}>No skipped orders.</td>
+                </tr>
+              ) : (
+                orderErrors.map((row) => (
+                  <tr key={row.id}>
+                    <td>{formatPktDateTime(row.created_at)}</td>
+                    <td>{row.run_id}</td>
+                    <td>{row.order_no ?? "—"}</td>
+                    <td>{row.reason}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
       </section>
 
       <section className="stack">

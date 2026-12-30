@@ -134,13 +134,8 @@ export function parseShopifySince(raw: string): Date | null {
   return parsed;
 }
 
-export function shopifyOrderSearch(since: Date, cutover?: Date | null): string {
-  const parts = [
-    `updated_at:>='${since.toISOString()}'`,
-    "(status:open OR status:closed OR status:cancelled)",
-  ];
-  if (cutover) parts.push(`created_at:>='${cutover.toISOString()}'`);
-  return parts.join(" AND ");
+export function shopifyOrderSearch(since: Date): string {
+  return `updated_at:>='${since.toISOString()}' AND (status:open OR status:closed OR status:cancelled)`;
 }
 
 export function clampShopifySince(since: Date, cutover: Date | null): Date {
@@ -257,7 +252,7 @@ export async function runShopifyOrderPoll(
   const isolate = input.isolate !== false;
   const cutover = input.cutover ?? null;
   const since = clampShopifySince(input.since, cutover);
-  const search = shopifyOrderSearch(since, cutover);
+  const search = shopifyOrderSearch(since);
   const pageCap = input.pageCap ?? ORDER_PAGE_CAP;
   shopifyAdminGraphqlUrl(input.storeDomain);
   if (!input.token.trim()) throw new Error("Shopify access token is missing.");
@@ -292,16 +287,12 @@ export async function runShopifyOrderPoll(
     if (linePage?.hasNextPage === true) {
       messages.push(`${mapped.orderNo}: line items were truncated. Stored lines were not removed.`);
     }
-    if (cutover && mapped.createdAt && new Date(mapped.createdAt).getTime() < cutover.getTime()) {
-      ordersUnchanged += 1;
-      return;
-    }
     if (isolate) await client.query("BEGIN");
     else await client.query("SAVEPOINT shopify_apply");
     try {
-      const outcome = await upsertShopifyOrder(client, mapped, { detail: "Shopify poll" });
+      const outcome = await upsertShopifyOrder(client, mapped, { detail: "Shopify poll", cutover });
       await client.query(isolate ? "COMMIT" : "RELEASE SAVEPOINT shopify_apply");
-      if (outcome.action === "unchanged") ordersUnchanged += 1;
+      if (outcome.action === "unchanged" || outcome.action === "skipped") ordersUnchanged += 1;
       else ordersUpserted += 1;
       linesUnmatched += outcome.unmatchedLines;
       if (mapped.updatedAt) {
@@ -314,6 +305,7 @@ export async function runShopifyOrderPoll(
       ordersError += 1;
       const detail = applyError?.message ?? (error instanceof Error ? error.message.split("\n")[0] : "The order could not be stored.");
       messages.push(`${mapped.orderNo}: ${detail}`);
+      await recordOrderError(client, runId, mapped.orderNo, detail, isolate);
     }
   };
 
@@ -334,14 +326,19 @@ export async function runShopifyOrderPoll(
         ordersRead += 1;
         if (!isRecord(node)) {
           ordersError += 1;
-          messages.push("Shopify returned an order that is not an object.");
+          const reason = "Shopify returned an order that is not an object.";
+          messages.push(reason);
+          await recordOrderError(client, runId, null, reason, isolate);
           continue;
         }
         try {
           await applyOne(node);
         } catch (error) {
           ordersError += 1;
-          messages.push(error instanceof Error ? error.message.split("\n")[0] : "The order could not be stored.");
+          const reason = error instanceof Error ? error.message.split("\n")[0] : "The order could not be stored.";
+          const orderNo = typeof node.name === "string" && node.name.trim() !== "" ? node.name.trim() : null;
+          messages.push(orderNo ? `${orderNo}: ${reason}` : reason);
+          await recordOrderError(client, runId, orderNo, reason, isolate);
         }
       }
       if (!connection.hasNextPage) {
@@ -457,6 +454,27 @@ function readConnection(body: unknown, field: "orders"): { nodes: unknown[]; has
     hasNextPage: pageInfo?.hasNextPage === true,
     endCursor,
   };
+}
+
+async function recordOrderError(
+  client: Sql,
+  runId: string,
+  orderNo: string | null,
+  reason: string,
+  isolate: boolean,
+): Promise<void> {
+  if (isolate) await client.query("BEGIN");
+  try {
+    await client.query(
+      `INSERT INTO shopify_sync_order_errors (run_id, order_no, reason)
+       VALUES ($1::bigint, $2, $3)`,
+      [runId, orderNo, clip(reason, 500)],
+    );
+    if (isolate) await client.query("COMMIT");
+  } catch (error) {
+    if (isolate) await client.query("ROLLBACK");
+    throw error;
+  }
 }
 
 function firstGraphqlMessage(body: unknown): string | null {
