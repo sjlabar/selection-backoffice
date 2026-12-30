@@ -1,5 +1,7 @@
 import Link from "next/link";
 import { safeDbError } from "@/lib/db";
+import { hasPermission } from "@/lib/permissions";
+import { getSession } from "@/lib/session";
 import { formatPktDate, formatPkr, isExampleText } from "@/lib/format";
 import { bankCheckLabel, lineTypeLabel, matchLabel, settlementStatusLabel } from "@/lib/settlement-format";
 import {
@@ -38,6 +40,8 @@ export default async function PaymentsPage({
 }) {
   const params = await searchParams;
   const error = one(params.error);
+  const session = await getSession().catch(() => null);
+  const canEdit = session ? hasPermission(session.roles, "edit_payments") : false;
   let loadError: string | null = null;
   let totals: CourierTotal[] = [];
   let statements: StatementListRow[] = [];
@@ -82,6 +86,12 @@ export default async function PaymentsPage({
         </div>
         <p className="muted">
           <Link href="/payments/pending">COD pending from courier</Link>
+          {canEdit ? (
+            <>
+              {" · "}
+              <Link href="/payments/upload">Upload a statement</Link>
+            </>
+          ) : null}
         </p>
       </header>
 
@@ -98,17 +108,16 @@ export default async function PaymentsPage({
       <section className="panel">
         <h2>Import a statement</h2>
         <p className="muted">
-          Dry run:{" "}
-          <code>
-            pnpm import:courier-statement -- --file examples/courier-mp.example.csv --courier mnp
-            --account 18A675 --statement-ref EX-MP-FILE-9001
-          </code>
-        </p>
-        <p className="muted">
-          Apply adds <code>--apply</code>. The same file is rejected. <code>--replace</code> is only
-          while the statement is still imported. <code>--ibft-fee 100</code> records the M&P fee as an
-          adjustment outside the printed net. The command reads a local CSV or XLSX file. It does not
-          open a courier portal.
+          {canEdit ? (
+            <>
+              <Link href="/payments/upload">Upload a statement</Link> to preview a dry run and then
+              confirm. The same file is rejected. Replace is only while the statement is still
+              imported.
+            </>
+          ) : (
+            "Owner, Manager, and Accountant can upload a statement."
+          )}{" "}
+          The CLI importer is still available for a local file. It does not open a courier portal.
         </p>
       </section>
 

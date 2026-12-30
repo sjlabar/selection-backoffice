@@ -12,6 +12,8 @@ import {
   type StockListRow,
 } from "@/lib/stock";
 import { parseStockListFilters, shopifySyncLabel } from "@/lib/stock-format";
+import { hasPermission } from "@/lib/permissions";
+import { getSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -26,6 +28,8 @@ export default async function StockPage({
   const params = await searchParams;
   const filters = parseStockListFilters(params);
   const formKey = [filters.q, filters.location, filters.low, filters.negative].join("\0");
+  const session = await getSession().catch(() => null);
+  const canEditSku = session ? hasPermission(session.roles, "edit_products") : false;
 
   let rows: StockListRow[] = [];
   let locations: LocationOption[] = [];
@@ -64,6 +68,12 @@ export default async function StockPage({
           <Link href="/stock/counts">Opening count</Link>
           {" · "}
           <Link href="/stock/adjustments">Adjustments</Link>
+          {canEditSku ? (
+            <>
+              {" · "}
+              <Link href="/products/new">Add a SKU</Link>
+            </>
+          ) : null}
         </p>
       </header>
 

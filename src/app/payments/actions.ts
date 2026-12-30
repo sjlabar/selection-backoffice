@@ -8,6 +8,12 @@ import { isOrderId } from "@/lib/order-format";
 import { parseMoney } from "@/lib/import-skus";
 import { settlementError } from "@/lib/settlement-format";
 import { linkBankReceipt, markReceived } from "@/lib/settlements";
+import { getPool } from "@/lib/db";
+import {
+  applyStatementPreview,
+  previewStatementUpload,
+  statementUploadError,
+} from "@/lib/statement-upload";
 
 function first(formData: FormData, name: string): string {
   const value = formData.get(name);
@@ -21,6 +27,83 @@ function go(id: string, values: Record<string, string | undefined>): never {
   }
   const qs = params.toString();
   redirect(`/payments/${id}${qs ? `?${qs}` : ""}`);
+}
+
+function fieldMap(formData: FormData): Record<string, string> {
+  const names = [
+    "courier",
+    "account",
+    "statement_ref",
+    "statement_date",
+    "period_from",
+    "period_to",
+    "invoice_no",
+    "courier_status",
+    "net",
+    "gross_cod",
+    "charges",
+    "taxes",
+    "adjustments",
+    "ibft_fee",
+    "adjustment",
+    "adjustment_note",
+    "file_kind",
+    "replace",
+    "received",
+    "sheet",
+  ];
+  const fields: Record<string, string> = {};
+  for (const name of names) fields[name] = first(formData, name);
+  return fields;
+}
+
+async function withPoolClient<T>(fn: (client: import("pg").PoolClient) => Promise<T>): Promise<T> {
+  const client = await getPool().connect();
+  try {
+    await client.query("SET TIME ZONE 'Asia/Karachi'");
+    return await fn(client);
+  } finally {
+    client.release();
+  }
+}
+
+export async function previewCourierStatement(formData: FormData): Promise<void> {
+  const actor = await requireActor(formData, "edit_payments");
+  const file = formData.get("file");
+  if (!(file instanceof File) || file.name.trim() === "") {
+    redirect("/payments/upload?error=Choose+a+CSV%2C+XLSX%2C+or+Leopards+HTML+.xls+file.");
+  }
+  let token = "";
+  try {
+    const bytes = Buffer.from(await file.arrayBuffer());
+    const preview = await withPoolClient((client) =>
+      previewStatementUpload(client, {
+        actorId: actor.id,
+        fileName: file.name,
+        bytes,
+        fields: fieldMap(formData),
+      }),
+    );
+    token = preview.token;
+  } catch (err) {
+    rethrowAuth(err);
+    redirect(`/payments/upload?error=${encodeURIComponent(statementUploadError(err))}`);
+  }
+  redirect(`/payments/upload/${token}`);
+}
+
+export async function applyCourierStatement(formData: FormData): Promise<void> {
+  const actor = await requireActor(formData, "edit_payments");
+  const token = first(formData, "token");
+  let settlementId = "";
+  try {
+    const applied = await withPoolClient((client) => applyStatementPreview(client, { token, actorId: actor.id }));
+    settlementId = applied.settlementId;
+  } catch (err) {
+    rethrowAuth(err);
+    redirect(`/payments/upload/${token}?error=${encodeURIComponent(statementUploadError(err))}`);
+  }
+  redirect(`/payments/${settlementId}?notice=${encodeURIComponent("Statement applied from the previewed file.")}`);
 }
 
 export async function markStatementReceived(formData: FormData): Promise<void> {

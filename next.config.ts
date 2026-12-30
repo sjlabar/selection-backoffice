@@ -6,6 +6,11 @@ const nextConfig: NextConfig = {
   // Without it the call is an unhandled 500.
   experimental: {
     authInterrupts: true,
+    serverActions: {
+      // Courier statements can be larger than the 1 MB default. 9 MB leaves
+      // room for multipart overhead around an 8 MB file.
+      bodySizeLimit: "9mb",
+    },
   },
 };
 
