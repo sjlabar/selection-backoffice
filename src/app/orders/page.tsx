@@ -53,9 +53,10 @@ export default async function OrdersPage({
           <p className="eyebrow">Orders</p>
           <h1>Order list</h1>
           <p className="lede">
-            Read only. One list for Shopify, WhatsApp, Instagram, Facebook, reseller, and manual
-            orders. Six statuses. Remitted is a payment status. Cancel pending and returned by the
-            courier are flags.
+            One list for Shopify, WhatsApp, Instagram, Facebook, reseller, and manual orders. Six
+            statuses. Remitted is a payment status. Cancel pending and returned by the courier are
+            flags. Open an order to confirm, cancel, or correct it.{" "}
+            <Link href="/orders/new">New manual order</Link>
           </p>
         </div>
         <p className="muted">

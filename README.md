@@ -18,7 +18,7 @@ pnpm db:seed
 pnpm dev
 ```
 
-Open http://localhost:3000. Sign in with a staff username or phone. There is no public sign-up. The first Owner is created with `pnpm user:create-owner` (it prompts, or reads `OWNER_DISPLAY_NAME`, `OWNER_USERNAME`, `OWNER_PASSWORD`, and optional `OWNER_PHONE`). Do not commit that password. Products and Orders are read-only lists. Dispatch books a CN, builds a loadsheet, and hands it over. Returns scans a CN, records sellable and damaged pieces, and sets the order to Returned. Stock shows on hand and the opening-stock review. Opening count is a draft you submit, then a manager or the owner approves. Import lists runs and the review rows on a run. Payments lists courier statements, the difference lists, and COD still pending from the courier. Expenses are entered, approved, and totalled by month. Profit and loss is a monthly report for the Owner. Parties show balances, a ledger, wholesale bills, and payments received. Production follows lots from fabric through packing, and stock enters the warehouse only when a packing batch is complete.
+Open http://localhost:3000. Sign in with a staff username or phone. There is no public sign-up. The first Owner is created with `pnpm user:create-owner` (it prompts, or reads `OWNER_DISPLAY_NAME`, `OWNER_USERNAME`, `OWNER_PASSWORD`, and optional `OWNER_PHONE`). Do not commit that password. Products is a read-only list. Orders can be entered by hand, confirmed, cancelled, and corrected before booking. Dispatch books a CN, builds a loadsheet, and hands it over. While courier tracking APIs are off, Dispatch also marks a parcel delivered or returned by the courier. Returns scans a CN, records sellable and damaged pieces, and sets the order to Returned. Stock shows on hand and the opening-stock review. Opening count is a draft you submit, then a manager or the owner approves. Import lists runs and the review rows on a run. Payments lists courier statements, the difference lists, and COD still pending from the courier. Expenses are entered, approved, and totalled by month. Profit and loss is a monthly report for the Owner. Parties show balances, a ledger, wholesale bills, and payments received. Production follows lots from fabric through packing, and stock enters the warehouse only when a packing batch is complete.
 
 A SKU import reads a local export. Dry run is the default:
 
@@ -90,7 +90,7 @@ tests             unit tests and schema tests
 
 Step 1 tables: `roles`, `permissions`, `role_permissions`, `users`, `app_settings`, `audit_log`, `products`, `skus`, `sku_aliases`, `sku_cost_history`, `sku_review_queue`. `schema_migrations` is bookkeeping for the migration runner.
 
-Step 2 tables: `customers`, `orders`, `order_lines`, `order_status_history`. Shopify sync adds `shopify_webhook_events`, `shopify_sync_runs`, `shopify_product_sync_runs`, `shopify_variant_reviews`, and `shopify_cancel_reviews`.
+Step 2 tables: `customers`, `orders`, `order_lines`, `order_status_history`. Manual entry adds `order_submit_keys`. Shopify sync adds `shopify_webhook_events`, `shopify_sync_runs`, `shopify_product_sync_runs`, `shopify_variant_reviews`, and `shopify_cancel_reviews`.
 
 Step 3 tables: `couriers`, `courier_accounts`, `shipments`, `shipment_orders`, `loadsheets`, `shipment_cn_review`.
 
@@ -115,6 +115,10 @@ Channels are Shopify, WhatsApp, Instagram, Facebook, reseller, and manual. Whole
 `orders.status` changes only by inserting `order_status_history`. The first history row matches the status the order was inserted with. Later rows follow Placed → Confirmed → Dispatched → Delivered. Cancelled is only before Dispatched. Returned is from Dispatched or Delivered. COD amount is generated: sale minus advance for COD, and zero for bank prepaid.
 
 The orders screen filters by status, channel, and date, and searches the order number, the phone, and the CN. Courier and CN are not columns on `orders`; the list reads the active shipment. Line cost, profit, and margin are included only for the Owner.
+
+`/orders/new` enters a WhatsApp, Instagram, Facebook, reseller, or manual order. The customer is found by Pakistani mobile and reused when that phone is already stored. The SKU is picked from the active list, including old `S##-` codes. Free-text SKU is rejected. Quantity, price, payment mode, advance, discount, note, and message id are saved. There is no separate delivery-charge column: a delivery charge can sit in the line price or the note. Sale is the line totals minus the order discount. COD stays the generated sale minus advance. The order number is the next `M-` serial and skips any `M-` number already stored, including imported ones. The same form key cannot create two orders. Save as Placed, or Save and Confirm. Confirming does not deduct stock. If available stock is short, the screen warns and still allows the save. The hard block stays at dispatch. A duplicate message id on the same channel is rejected.
+
+On the order page, Owner, Manager, and Order team can Confirm a Placed order (booking requires Confirmed), set or clear Cancel pending, and Cancel a Placed or Confirmed order that is not booked, with a reason. Cancelling here does not call Shopify. Cancel the Shopify order on Shopify too. A later Shopify sync does not move a local Confirm back to Placed and does not reopen a local Cancel. Shopify customer, lines, and amounts stay read-only. A manual order can be corrected while it is Placed or Confirmed and not yet booked. Every status change is an `order_status_history` row with the signed-in user.
 
 ## Shopify order sync
 
@@ -160,6 +164,8 @@ Couriers offered for a new booking are M&P, Leopards, TCS, PostEx, and Trax. The
 A CN is typed by hand while booking API is off. Booking leaves the order Confirmed. The order becomes Dispatched only when `hand_over_loadsheet` or `hand_over_hand_delivery` runs, in the same transaction as the `order_status_history` row (`change_source = courier`). Prepaid orders may be handed over with the CN still blank (`cn_pending`). COD orders need a CN before that handover. Hand delivery has no courier and no CN, and the note is required. A CN is unique per courier. The pattern on `couriers.cn_pattern` is a warning on the screen, not a database block.
 
 A courier Returned is `mark_courier_returned`: it sets `orders.courier_returned_at` and `shipments.status = returned`, and does not change the order status. That flag does not put stock back. Stock comes back only when the warehouse saves a return receipt.
+
+`/dispatch/delivery` is the manual delivery list while tracking APIs are off. Warehouse, Order team, Manager, and Owner can tick several dispatched courier parcels and mark them Delivered with a delivery date. P&L counts the sale on that Asia/Karachi date, from the `order_status_history` row. The shipment becomes Delivered in the same step. A second mark is left unchanged. The same screen can flag selected parcels as returned by the courier, using `mark_courier_returned`. The order stays Dispatched until the warehouse scan. A later tracking sync only moves a shipment forward, so a parcel already Delivered or Returned is not moved backward, and payment status is not set from tracking.
 
 Duplicate CNs from the old sheet are not inserted into `shipments`. `flag_cn_for_review` parks them on `shipment_cn_review` so an import can list them instead of failing the load.
 
@@ -367,8 +373,8 @@ Each of those imports records a source summary on the run: orders by status, sal
 Phase 1, in the order agreed in the Phase 0 summary:
 
 1. Core, users and roles, products and SKUs.
-2. Orders: customers, orders, lines, status history, a read-only list and detail, and Shopify order sync (webhooks and a read-only poll). Manual order entry is not built yet.
-3. Dispatch and CN: booking, loadsheet, handover, which sets Dispatched.
+2. Orders: customers, orders, lines, status history, the list and detail, Shopify order sync (webhooks and a read-only poll), manual order entry, and confirm / cancel / cancel pending.
+3. Dispatch and CN: booking, loadsheet, handover, which sets Dispatched. Manual delivered and courier-returned marks while tracking APIs are off.
 4. Stock: movements, opening balance, adjustments, and the Shopify stock outbox. The push stays off until opening stock is clean.
 5. Returns scan and the not-found queue.
 6. Import runs for the one-time history load, then cutover. The run framework, the SKU master, orders, shipments, returns, the opening-stock count, and the cutover reconcile screen are in place.

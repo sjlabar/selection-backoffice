@@ -18,28 +18,51 @@ import { hasPermission } from "@/lib/permissions";
 import { getSession } from "@/lib/session";
 import { listOrderReturnLines, type OrderReturnLine } from "@/lib/returns";
 import { returnKindLabel, returnReasonLabel } from "@/lib/returns-format";
+import { listOrderEdits, listOrderHistoryWithActor, orderHasActiveShipment } from "@/lib/order-desk";
+import { OrderActionsPanel } from "@/app/orders/[id]/order-actions-panel";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export const metadata = { title: "Order" };
 
-export default async function OrderDetailPage({ params }: { params: Promise<{ id: string }> }) {
+function one(value: string | string[] | undefined): string {
+  const raw = Array.isArray(value) ? value[0] : value;
+  return raw ?? "";
+}
+
+export default async function OrderDetailPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const { id } = await params;
   if (!isOrderId(id)) notFound();
+  const query = await searchParams;
+  const notice = one(query.notice);
+  const actionError = one(query.error);
 
   let detail: Awaited<ReturnType<typeof getOrderDetail>> = null;
   let returnLines: OrderReturnLine[] = [];
+  let history: Awaited<ReturnType<typeof listOrderHistoryWithActor>> = [];
+  let edits: Awaited<ReturnType<typeof listOrderEdits>> = [];
+  let booked = false;
   let error: string | null = null;
 
   const session = await getSession().catch(() => null);
   const includeCost = session ? hasPermission(session.roles, "view_cost_and_profit") : false;
+  const canEdit = session ? hasPermission(session.roles, "edit_orders") : false;
 
   try {
     detail = await getOrderDetail(id, includeCost);
     if (detail) {
       detail = { ...detail, lines: detail.lines.map((line) => omitCostFields(line, includeCost)) };
       returnLines = await listOrderReturnLines(id);
+      history = await listOrderHistoryWithActor(id);
+      edits = await listOrderEdits(id);
+      booked = await orderHasActiveShipment(id);
     }
   } catch (err) {
     error = safeDbError(err);
@@ -48,8 +71,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   if (!error && !detail) notFound();
 
   const order = detail?.order;
-  const lines = detail?.lines ?? [];
-  const history = detail?.history ?? [];
+  const lines = (detail?.lines ?? []).filter((line) => !line.removed_at);
   const shipment = detail?.shipment ?? null;
 
   return (
@@ -61,6 +83,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
       </p>
 
       {error ? <p className="error">{error}</p> : null}
+      {actionError ? <p className="error">{actionError}</p> : null}
+      {notice ? <p className="notice">{notice}</p> : null}
 
       {order ? (
         <>
@@ -92,17 +116,29 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
 
           {order.channel === "shopify" ? (
             <p className="muted">
-              Shopify order detail is a working copy. This screen does not sync. Fulfilment stays
-              in this app.
+              Shopify order detail is a working copy. Customer, lines, and amounts stay read-only
+              and marked Shopify. This screen does not sync. Fulfilment stays in this app.
               {order.shopify_status_raw ? ` Shopify status: ${order.shopify_status_raw}.` : ""}
             </p>
           ) : null}
+
+          <OrderActionsPanel
+            orderId={order.id}
+            channel={order.channel}
+            status={order.status}
+            cancelPending={order.cancel_pending}
+            booked={booked}
+            canEdit={canEdit}
+          />
 
           <section className="panel">
             <h2>Customer</h2>
             <dl className="kv">
               <dt>Name</dt>
-              <dd>{order.customer_name ?? "—"}</dd>
+              <dd>
+                {order.customer_name ?? "—"}
+                {order.channel === "shopify" ? <span className="badge"> Shopify</span> : null}
+              </dd>
               <dt>Phone</dt>
               <dd>{order.customer_phone ?? "—"}</dd>
               <dt>City</dt>
@@ -211,13 +247,14 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                     <th>From</th>
                     <th>To</th>
                     <th>Source</th>
+                    <th>By</th>
                     <th>Detail</th>
                   </tr>
                 </thead>
                 <tbody>
                   {history.length === 0 ? (
                     <tr>
-                      <td colSpan={5}>No status history.</td>
+                      <td colSpan={6}>No status history.</td>
                     </tr>
                   ) : (
                     history.map((row) => (
@@ -226,6 +263,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                         <td>{row.from_status ? statusLabel(row.from_status) : "—"}</td>
                         <td>{statusLabel(row.to_status)}</td>
                         <td>{changeSourceLabel(row.change_source)}</td>
+                        <td>{row.changed_by_name ?? "—"}</td>
                         <td>{row.source_detail ?? "—"}</td>
                       </tr>
                     ))
@@ -234,6 +272,32 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               </table>
             </div>
           </section>
+
+          {edits.length > 0 ? (
+            <section>
+              <h2>Edits</h2>
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>When</th>
+                      <th>By</th>
+                      <th>Detail</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {edits.map((row) => (
+                      <tr key={row.id}>
+                        <td>{formatPktDateTime(row.changed_at)}</td>
+                        <td>{row.changed_by_name ?? "—"}</td>
+                        <td>{row.reason ?? "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ) : null}
 
           <section className="panel">
             <h2>Shipment</h2>

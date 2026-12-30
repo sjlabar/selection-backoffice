@@ -251,7 +251,13 @@ export async function upsertShopifyOrder(
   const shipPhone = mapped.shipping.phone ?? existing.ship_phone;
   const shipCity = mapped.shipping.city ?? existing.ship_city;
   const shipAddress = mapped.shipping.address ?? existing.ship_address;
-  const willCancel = openedCancelled && SHOPIFY_CAN_CANCEL.includes(existing.status);
+  // A local Confirm or Cancel stays. Shopify may still cancel Placed or Confirmed
+  // when cancelled_at is set. It never moves Confirmed back to Placed, and it
+  // never reopens a Cancelled order. Cancel pending still follows the Shopify tag.
+  const willCancel =
+    openedCancelled &&
+    existing.status !== "cancelled" &&
+    SHOPIFY_CAN_CANCEL.includes(existing.status);
   const nextStatus: OrderStatus = willCancel ? "cancelled" : existing.status;
   const orderDate = await orderDateOf(client, existing.id);
   const storedLines = await lockLines(client, existing.id);

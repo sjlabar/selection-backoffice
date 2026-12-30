@@ -32,6 +32,7 @@ describe("navigation", () => {
     assert.deepEqual(ready, [
       "/",
       "/orders",
+      "/orders/new",
       "/products",
       "/stock",
       "/dispatch",

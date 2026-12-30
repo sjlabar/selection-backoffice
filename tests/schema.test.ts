@@ -91,6 +91,7 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
         "money_accounts",
         "order_lines",
         "order_status_history",
+        "order_submit_keys",
         "orders",
         "parties",
         "party_bill_lines",
