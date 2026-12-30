@@ -12,8 +12,10 @@ import {
 } from "@/lib/shopify-mapping";
 import type { Sql } from "@/lib/shopify-order";
 
-const PRODUCT_PAGE_CAP = 40;
+const PRODUCT_PAGE_CAP = 80;
 const VARIANT_PAGE_CAP = 20;
+export const PRODUCT_PAGE_SIZE = 10;
+export const VARIANT_PAGE_SIZE = 20;
 
 const VARIANT_FIELDS = `
   id
@@ -24,13 +26,13 @@ const VARIANT_FIELDS = `
 
 export const PRODUCTS_CATALOG = `
 query ProductsCatalog($cursor: String) {
-  products(first: 50, after: $cursor, sortKey: UPDATED_AT, query: "status:active OR status:draft OR status:archived") {
+  products(first: ${PRODUCT_PAGE_SIZE}, after: $cursor, sortKey: UPDATED_AT, query: "status:active OR status:draft OR status:archived") {
     pageInfo { hasNextPage endCursor }
     nodes {
       id
       title
       updatedAt
-      variants(first: 100) {
+      variants(first: ${VARIANT_PAGE_SIZE}) {
         pageInfo { hasNextPage endCursor }
         nodes { ${VARIANT_FIELDS} }
       }
@@ -42,7 +44,7 @@ query ProductsCatalog($cursor: String) {
 export const PRODUCT_VARIANTS = `
 query ProductVariants($id: ID!, $cursor: String) {
   product(id: $id) {
-    variants(first: 100, after: $cursor) {
+    variants(first: ${VARIANT_PAGE_SIZE}, after: $cursor) {
       pageInfo { hasNextPage endCursor }
       nodes { ${VARIANT_FIELDS} }
     }
@@ -118,12 +120,18 @@ export function mapGraphqlProduct(node: unknown): MappedProduct {
 
 export async function runShopifyProductPoll(
   client: Sql,
-  input: { storeDomain: string; token: string; fetch: ShopifyFetch; isolate?: boolean },
+  input: {
+    storeDomain: string;
+    token: string;
+    fetch: ShopifyFetch;
+    isolate?: boolean;
+    sleep?: (ms: number) => Promise<void>;
+  },
 ): Promise<ShopifyProductPollResult> {
   const isolate = input.isolate !== false;
   assertReadOnlyShopifyDocument(PRODUCTS_CATALOG, "ProductsCatalog");
   assertReadOnlyShopifyDocument(PRODUCT_VARIANTS, "ProductVariants");
-  if (!input.token.trim()) throw new Error("SHOPIFY_ADMIN_TOKEN is missing.");
+  if (!input.token.trim()) throw new Error("Shopify access token is missing.");
 
   if (isolate) await client.query("BEGIN");
   const inserted = await client.query<{ id: string }>(
@@ -184,6 +192,7 @@ export async function runShopifyProductPoll(
         operationName: "ProductsCatalog",
         variables: { cursor },
         fetch: input.fetch,
+        sleep: input.sleep,
       });
       pagesRead += 1;
       const connection = readProductConnection(body);
@@ -226,7 +235,7 @@ export async function runShopifyProductPoll(
     }
     if (!finishedPages) {
       status = "failed";
-      messages.push("Stopped after 40 pages. More products remain. Run pnpm shopify:sync-products again.");
+      messages.push("Stopped after 80 pages. More products remain. Run the product sync again.");
     }
   } catch (error) {
     status = "failed";
@@ -302,7 +311,7 @@ function mapVariantNode(
 
 async function fillVariants(
   node: Record<string, unknown>,
-  input: { storeDomain: string; token: string; fetch: ShopifyFetch },
+  input: { storeDomain: string; token: string; fetch: ShopifyFetch; sleep?: (ms: number) => Promise<void> },
 ): Promise<void> {
   const connection = asRecord(node.variants);
   if (!connection) return;
@@ -321,6 +330,7 @@ async function fillVariants(
       operationName: "ProductVariants",
       variables: { id: productId, cursor },
       fetch: input.fetch,
+      sleep: input.sleep,
     });
     const data = asRecord(asRecord(body)?.data);
     const product = asRecord(data?.product);

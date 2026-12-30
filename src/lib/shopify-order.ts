@@ -52,6 +52,7 @@ type ExistingOrder = {
   ship_city: string | null;
   ship_address: string | null;
   deleted_at: Date | null;
+  imported: boolean;
 };
 
 type ExistingLine = {
@@ -86,6 +87,16 @@ type PlannedLine = {
 // courier-returned flag, CN, and stock are not written here.
 const SHOPIFY_CAN_CANCEL: readonly OrderStatus[] = ["placed", "confirmed"];
 const SHOPIFY_CANCEL_REVIEW: readonly OrderStatus[] = ["dispatched", "delivered", "returned"];
+// History imported from the sheet is the source of truth for these statuses.
+// A later Shopify poll may attach shopify_order_id and record the raw Shopify
+// status, but it must not rewrite sale, discount, payment, lines, or cost
+// snapshots. Those figures feed dispatch, returns, and monthly P&L.
+const IMPORTED_FINANCIALS_FROZEN: readonly OrderStatus[] = [
+  "dispatched",
+  "delivered",
+  "returned",
+  "cancelled",
+];
 
 export function shopifyApplyError(error: unknown): ShopifyOrderError | null {
   if (error instanceof ShopifyOrderError) return error;
@@ -174,7 +185,6 @@ export async function upsertShopifyOrder(
     seen.add(line.shopifyLineItemId);
   }
 
-  const customerId = await upsertCustomer(client, mapped);
   const existing = await lockOrder(client, mapped);
   const statusRaw = shopifyStatusRaw({
     cancelled: mapped.cancelledAt !== null,
@@ -184,6 +194,12 @@ export async function upsertShopifyOrder(
   const cancelPending = tagsHaveCancelPending(mapped.tags);
   const paymentMode = shopifyPaymentMode(mapped.gateways);
   const openedCancelled = mapped.cancelledAt !== null;
+
+  if (existing?.imported && IMPORTED_FINANCIALS_FROZEN.includes(existing.status)) {
+    return freezeImportedOrder(client, existing, mapped);
+  }
+
+  const customerId = await upsertCustomer(client, mapped);
 
   if (!existing) {
     const status: OrderStatus = openedCancelled ? "cancelled" : "placed";
@@ -428,7 +444,17 @@ async function lockOrder(client: Sql, mapped: MappedShopifyOrder): Promise<Exist
        ship_phone,
        ship_city,
        ship_address,
-       deleted_at
+       deleted_at,
+       (
+         EXISTS (
+           SELECT 1 FROM order_status_history AS h
+           WHERE h.order_id = orders.id AND h.change_source = 'import'
+         )
+         OR EXISTS (
+           SELECT 1 FROM import_row_links AS l
+           WHERE l.target_table = 'orders' AND l.target_id = orders.id
+         )
+       ) AS imported
      FROM orders
      WHERE shopify_order_id = $1::bigint OR order_no = $2
      FOR UPDATE`,
@@ -481,9 +507,11 @@ async function planLines(
   const byShopify = new Map(
     stored.filter((line) => line.shopify_line_item_id).map((line) => [line.shopify_line_item_id as string, line]),
   );
+  const unmatchedStored = stored.filter((line) => !line.shopify_line_item_id && !line.removed_at);
   const planned: PlannedLine[] = [];
   for (const incoming of mapped.lines) {
-    const existing = byShopify.get(incoming.shopifyLineItemId) ?? null;
+    const existing =
+      byShopify.get(incoming.shopifyLineItemId) ?? takeImportedLine(unmatchedStored, incoming);
     const resolved = await resolveSku(client, incoming);
     const skuId = resolved ?? existing?.sku_id ?? null;
     const skuText = incoming.sku ?? (skuId ? null : "SKU missing");
@@ -524,6 +552,7 @@ async function writeLines(
            unit_price = $6,
            line_discount = $7,
            unit_cost_snapshot = COALESCE(unit_cost_snapshot, $8::numeric),
+           shopify_line_item_id = COALESCE(shopify_line_item_id, $10::bigint),
            removed_at = CASE WHEN $9::boolean THEN COALESCE(removed_at, now()) ELSE NULL END
          WHERE id = $1::bigint`,
         [
@@ -536,6 +565,7 @@ async function writeLines(
           line.incoming.lineDiscount,
           line.cost,
           line.removed,
+          line.incoming.shopifyLineItemId,
         ],
       );
     } else {
@@ -573,6 +603,67 @@ async function writeLines(
       line.id,
     ]);
   }
+}
+
+function takeImportedLine(unmatched: ExistingLine[], incoming: MappedShopifyLine): ExistingLine | null {
+  const sku = (incoming.sku ?? "").trim().toLowerCase();
+  const skuIndex = unmatched.findIndex((line) => (line.sku_text_raw ?? "").trim().toLowerCase() === sku && sku !== "");
+  if (skuIndex >= 0) {
+    const [line] = unmatched.splice(skuIndex, 1);
+    return line ?? null;
+  }
+  const title = (incoming.title ?? "").trim().toLowerCase();
+  const titleIndex = unmatched.findIndex(
+    (line) => title !== "" && (line.product_title ?? "").trim().toLowerCase() === title,
+  );
+  if (titleIndex >= 0) {
+    const [line] = unmatched.splice(titleIndex, 1);
+    return line ?? null;
+  }
+  return unmatched.shift() ?? null;
+}
+
+async function freezeImportedOrder(
+  client: Sql,
+  existing: ExistingOrder,
+  mapped: MappedShopifyOrder,
+): Promise<UpsertOutcome> {
+  const statusRaw = shopifyStatusRaw({
+    cancelled: mapped.cancelledAt !== null,
+    fulfillment: mapped.fulfillmentStatus,
+    currency: mapped.currency,
+  });
+  if (mapped.cancelledAt && SHOPIFY_CANCEL_REVIEW.includes(existing.status)) {
+    await ensureShopifyCancelReview(client, existing.id, existing.status, mapped);
+  }
+  const alreadyLinked = existing.shopify_order_id === mapped.shopifyOrderId;
+  const sameRaw = (existing.shopify_status_raw ?? null) === statusRaw;
+  if (alreadyLinked && sameRaw) {
+    const storedLines = await lockLines(client, existing.id);
+    return {
+      action: "unchanged",
+      orderId: existing.id,
+      orderNo: existing.order_no,
+      unmatchedLines: storedLines.filter((line) => !line.removed_at && !line.sku_id).length,
+      status: existing.status,
+    };
+  }
+  await client.query(
+    `UPDATE orders SET
+       shopify_order_id = COALESCE(shopify_order_id, $2::bigint),
+       shopify_status_raw = $3,
+       shopify_synced_at = now()
+     WHERE id = $1::bigint`,
+    [existing.id, mapped.shopifyOrderId, statusRaw],
+  );
+  const storedLines = await lockLines(client, existing.id);
+  return {
+    action: "updated",
+    orderId: existing.id,
+    orderNo: existing.order_no,
+    unmatchedLines: storedLines.filter((line) => !line.removed_at && !line.sku_id).length,
+    status: existing.status,
+  };
 }
 
 function linesMatch(mapped: MappedShopifyOrder, stored: readonly ExistingLine[], planned: readonly PlannedLine[]): boolean {

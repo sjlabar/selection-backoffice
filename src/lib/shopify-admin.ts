@@ -250,6 +250,13 @@ export async function listResolvedShopifyCancelReviews(): Promise<ShopifyResolve
   );
 }
 
+export async function readShopifyCutoverSetting(): Promise<string> {
+  const rows = await query<{ value: string }>(
+    `SELECT value FROM app_settings WHERE key = 'shopify_order_cutover_at'`,
+  );
+  return rows[0]?.value ?? "";
+}
+
 export function listActiveSkuPicks(): Promise<SkuPick[]> {
   return query<SkuPick>(`
     SELECT s.id::text AS id, s.sku_code, p.name AS product_name

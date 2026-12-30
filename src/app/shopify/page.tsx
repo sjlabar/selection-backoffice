@@ -1,9 +1,20 @@
 import Link from "next/link";
-import { linkShopifyLine, linkShopifyVariant, resolveCancelReview } from "@/app/shopify/actions";
+import {
+  checkShopifyStore,
+  linkShopifyLine,
+  linkShopifyVariant,
+  resolveCancelReview,
+  saveShopifyCutover,
+  syncShopifyOrdersNow,
+  syncShopifyProductsNow,
+} from "@/app/shopify/actions";
 import { CsrfField } from "@/components/csrf-field";
 import { safeDbError } from "@/lib/db";
 import { formatPktDateTime } from "@/lib/format";
 import { statusLabel } from "@/lib/order-format";
+import { hasPermission } from "@/lib/permissions";
+import { getSession } from "@/lib/session";
+import { shopifyCredentialStatus } from "@/lib/shopify-auth";
 import {
   listActiveSkuPicks,
   listOpenShopifyCancelReviews,
@@ -13,6 +24,7 @@ import {
   listShopifySyncRuns,
   listShopifyUnmatchedLines,
   listShopifyWebhookEvents,
+  readShopifyCutoverSetting,
   type ShopifyCancelReviewRow,
   type ShopifyProductSyncRunRow,
   type ShopifyResolvedCancelRow,
@@ -37,6 +49,19 @@ function statusClass(status: string): string {
 function one(value: string | string[] | undefined): string {
   const raw = Array.isArray(value) ? value[0] : value;
   return raw ?? "";
+}
+
+function karachiDateInput(raw: string): string {
+  const text = raw.trim();
+  if (!text) return "";
+  const parsed = new Date(text);
+  if (Number.isNaN(parsed.getTime())) return text.slice(0, 10);
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Karachi",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(parsed);
 }
 
 function SkuSelect({ skus }: { skus: SkuPick[] }) {
@@ -70,10 +95,14 @@ export default async function ShopifySyncPage({
   let cancels: ShopifyCancelReviewRow[] = [];
   let resolvedCancels: ShopifyResolvedCancelRow[] = [];
   let skus: SkuPick[] = [];
+  let cutoverAt = "";
   let error: string | null = null;
+  const session = await getSession().catch(() => null);
+  const canEdit = session ? hasPermission(session.roles, "edit_shopify_sync") : false;
+  const credentials = shopifyCredentialStatus();
 
   try {
-    [runs, productRuns, events, unmatched, variants, cancels, resolvedCancels, skus] = await Promise.all([
+    [runs, productRuns, events, unmatched, variants, cancels, resolvedCancels, skus, cutoverAt] = await Promise.all([
       listShopifySyncRuns(),
       listShopifyProductSyncRuns(),
       listShopifyWebhookEvents(),
@@ -82,6 +111,7 @@ export default async function ShopifySyncPage({
       listOpenShopifyCancelReviews(),
       listResolvedShopifyCancelReviews(),
       listActiveSkuPicks(),
+      readShopifyCutoverSetting(),
     ]);
   } catch (err) {
     error = safeDbError(err);
@@ -125,20 +155,54 @@ export default async function ShopifySyncPage({
         </p>
       ) : null}
 
-      <section className="panel">
+      <section className="panel" id="poll">
         <h2>Poll</h2>
         <p className="muted">
-          <code>pnpm shopify:sync -- --since=YYYY-MM-DD</code>
+          Staff cannot run a shell on the host. Use the buttons below. Both polls only send GraphQL
+          queries. They do not write to Shopify, open Google Sheets, or call a courier. Stock is a
+          separate push and stays off: <Link href="/shopify/stock">Shopify stock push</Link>.
         </p>
         <p className="muted">
-          <code>pnpm shopify:sync-products</code>
+          Store credentials:{" "}
+          {credentials.ready
+            ? credentials.hasClientCredentials
+              ? "client credentials are set."
+              : "SHOPIFY_ADMIN_TOKEN fallback is set."
+            : `missing ${credentials.missing.join(", ")}.`}{" "}
+          Webhooks still use <code>SHOPIFY_WEBHOOK_SECRET</code>.
         </p>
-        <p className="muted">
-          Uses <code>SHOPIFY_STORE_DOMAIN</code> and <code>SHOPIFY_ADMIN_TOKEN</code>. Webhooks use{" "}
-          <code>SHOPIFY_WEBHOOK_SECRET</code>. Both commands only send GraphQL queries. They do not
-          open Google Sheets or a courier portal. Stock is a separate push:{" "}
-          <Link href="/shopify/stock">Shopify stock push</Link>.
+        <p>
+          Order cutover start:{" "}
+          <strong>{cutoverAt.trim() ? formatPktDateTime(new Date(cutoverAt)) : "not set"}</strong>.
+          Automatic polling does nothing until this is set, and it never pulls orders created before
+          it. Import the history sheet first.
         </p>
+        {canEdit ? (
+          <div className="stack">
+            <form className="inline-form" action={saveShopifyCutover}>
+              <CsrfField />
+              <label>
+                Cutover start
+                <input type="date" name="cutover_at" required defaultValue={karachiDateInput(cutoverAt)} />
+              </label>
+              <button type="submit">Save cutover</button>
+            </form>
+            <form className="inline-form" action={syncShopifyOrdersNow}>
+              <CsrfField />
+              <button type="submit">Sync orders now</button>
+            </form>
+            <form className="inline-form" action={syncShopifyProductsNow}>
+              <CsrfField />
+              <button type="submit">Sync products now</button>
+            </form>
+            <form className="inline-form" action={checkShopifyStore}>
+              <CsrfField />
+              <button type="submit">Check connection</button>
+            </form>
+          </div>
+        ) : (
+          <p className="muted">Sync, the connection check, and the cutover start need edit access.</p>
+        )}
       </section>
 
       <section className="stack">

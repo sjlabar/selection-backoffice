@@ -207,11 +207,11 @@ export function mapGraphqlOrder(node: unknown, linesComplete = true): MappedShop
     customer: {
       shopifyCustomerId: customer ? (parseShopifyId(customer.id) ?? parseShopifyId(customer.legacyResourceId)) : null,
       name: optionalText(customer?.displayName) ?? joinName(customer?.firstName, customer?.lastName),
-      phone: optionalText(customer?.phone),
+      phone: customerPhone(customer),
     },
     shipping: {
       name: optionalText(shipping?.name),
-      phone: optionalText(shipping?.phone) ?? optionalText(customer?.phone) ?? optionalText(order.phone),
+      phone: optionalText(shipping?.phone) ?? customerPhone(customer) ?? optionalText(order.phone),
       city: optionalText(shipping?.city),
       address: joinAddress(shipping?.address1, shipping?.address2),
     },
@@ -297,6 +297,12 @@ function optionalTimestamp(value: unknown): string | null {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return null;
   return date.toISOString();
+}
+
+function customerPhone(customer: Record<string, unknown> | null): string | null {
+  if (!customer) return null;
+  const nested = asRecord(customer.defaultPhoneNumber);
+  return optionalText(nested?.phoneNumber) ?? optionalText(customer.phone);
 }
 
 function optionalText(value: unknown): string | null {
