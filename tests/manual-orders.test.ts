@@ -497,4 +497,128 @@ describe("manual orders, status actions, and delivery", { skip: databaseUrl ? fa
     );
     assert.equal(again.rows[0]?.result, "unchanged");
   });
+
+  it("keeps exchange and manual order numbers apart, and refuses to correct an exchange as a manual order", async () => {
+    const skuId = await ensureSku("SEL-9187A", 4);
+    const manualId = await createOrder({ skuId, phone: "03009181011", confirm: true, key: "desk-ex-11" });
+    const manualNo = await client.query<{ order_no: string }>(`SELECT order_no FROM orders WHERE id = $1::bigint`, [manualId]);
+    const exchangeNo = await client.query<{ order_no: string }>(`SELECT next_manual_order_no() AS order_no`);
+    assert.notEqual(exchangeNo.rows[0]?.order_no, manualNo.rows[0]?.order_no);
+
+    const customer = await client.query<{ id: string }>(
+      `INSERT INTO customers (phone_norm, name) VALUES ('03009181012', 'EXAMPLE exchange') RETURNING id::text`,
+    );
+    const exchange = await client.query<{ id: string }>(
+      `INSERT INTO orders (
+         order_no, channel, customer_id, order_date, status, sale_amount, payment_mode,
+         exchange_reason, original_order_no_raw
+       ) VALUES (
+         $1, 'manual', $2::bigint, DATE '2026-12-20', 'confirmed', 200, 'cod',
+         'customer_choice', '#9001'
+       )
+       RETURNING id::text`,
+      [exchangeNo.rows[0]?.order_no, customer.rows[0]?.id],
+    );
+    const exchangeId = exchange.rows[0]?.id;
+    assert.ok(exchangeId);
+    await client.query(
+      `INSERT INTO order_status_history (order_id, from_status, to_status, change_source)
+       VALUES ($1::bigint, NULL, 'confirmed', 'user')`,
+      [exchangeId],
+    );
+    await expectDbError(
+      `SELECT correct_manual_order(
+         $1::bigint, '03009181012', 'Ayesha', 'Lahore', 'Street',
+         'cod', 0, 0, NULL, NULL, $2::jsonb, $3::bigint
+       )`,
+      [exchangeId, JSON.stringify([{ sku_id: skuId, qty: 1, unit_price: "1", line_discount: "0" }]), await actorId()],
+      /Exchange screen/,
+    );
+    await client.query(`SELECT cancel_order($1::bigint, 'Customer changed mind', $2::bigint)`, [
+      exchangeId,
+      await actorId(),
+    ]);
+    const cancelled = await client.query<{ status: string }>(`SELECT status::text FROM orders WHERE id = $1::bigint`, [
+      exchangeId,
+    ]);
+    assert.equal(cancelled.rows[0]?.status, "cancelled");
+  });
+
+  it("does not let a Shopify sync clear a local cancel-pending flag", async () => {
+    await client.query(
+      `INSERT INTO products (product_code, design_code, name, notes)
+       VALUES ('SEL-9188A', 'SEL-9188', 'EXAMPLE sync suit', 'EXAMPLE: shopify desk')`,
+    );
+    await client.query(
+      `INSERT INTO skus (product_id, sku_code, shopify_variant_id, notes)
+       SELECT id, 'SEL-9188A', 91883001, 'EXAMPLE: shopify desk' FROM products WHERE product_code = 'SEL-9188A'`,
+    );
+    const payload = {
+      id: 9188001,
+      admin_graphql_api_id: "gid://shopify/Order/9188001",
+      name: "#9188",
+      order_number: 9188,
+      created_at: "2026-12-02T10:00:00+05:00",
+      updated_at: "2026-12-02T10:05:00+05:00",
+      cancelled_at: null,
+      currency: "PKR",
+      financial_status: "pending",
+      fulfillment_status: null,
+      tags: "",
+      note: "EXAMPLE: shopify desk",
+      current_total_price: "4500.00",
+      current_total_discounts: "0.00",
+      total_outstanding: "4500.00",
+      payment_gateway_names: ["Cash on Delivery (COD)"],
+      phone: "03009188001",
+      customer: {
+        id: 91881001,
+        admin_graphql_api_id: "gid://shopify/Customer/91881001",
+        first_name: "Ayesha",
+        last_name: "Khan",
+        phone: "+923009188001",
+      },
+      shipping_address: {
+        name: "Ayesha Khan",
+        phone: "03009188001",
+        city: "Lahore",
+        address1: "12 Example Street",
+      },
+      line_items: [
+        {
+          id: 91882001,
+          admin_graphql_api_id: "gid://shopify/LineItem/91882001",
+          variant_id: 91883001,
+          title: "Handmade chiffon",
+          quantity: 1,
+          current_quantity: 1,
+          sku: "SEL-9188A",
+          price: "4500.00",
+          total_discount: "0.00",
+        },
+      ],
+    };
+    await acceptShopifyWebhook(client, {
+      rawBody: JSON.stringify(payload),
+      topic: "orders/create",
+      webhookId: "wh-9188-create",
+      shopDomain: "example-selection.myshopify.com",
+    });
+    const order = await client.query<{ id: string }>(`SELECT id::text FROM orders WHERE order_no = '#9188'`);
+    const orderId = order.rows[0]?.id;
+    assert.ok(orderId);
+    await client.query(`SELECT set_order_cancel_pending($1::bigint, true, $2::bigint)`, [orderId, await actorId()]);
+    await acceptShopifyWebhook(client, {
+      rawBody: JSON.stringify({ ...payload, updated_at: "2026-12-03T10:00:00+05:00", tags: "" }),
+      topic: "orders/updated",
+      webhookId: "wh-9188-keep-pending",
+      shopDomain: "example-selection.myshopify.com",
+    });
+    const kept = await client.query<{ cancel_pending: boolean; status: string }>(
+      `SELECT cancel_pending, status::text FROM orders WHERE id = $1::bigint`,
+      [orderId],
+    );
+    assert.equal(kept.rows[0]?.cancel_pending, true);
+    assert.equal(kept.rows[0]?.status, "placed");
+  });
 });

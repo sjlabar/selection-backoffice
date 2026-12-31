@@ -29,6 +29,7 @@ export type PickerSku = {
   colour_no: number | null;
   is_legacy_code: boolean;
   qty_available: number;
+  selling_price: string | null;
 };
 
 export function isManualOrderChannel(value: string): value is ManualOrderChannel {

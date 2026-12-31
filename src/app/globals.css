@@ -486,6 +486,19 @@ code {
   gap: 0.35rem;
 }
 
+.form-grid details {
+  max-width: 28rem;
+}
+
+.form-grid details summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.form-grid details p {
+  margin-top: 0.75rem;
+}
+
 .form-actions {
   display: flex;
   gap: 0.75rem;

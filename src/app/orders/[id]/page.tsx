@@ -143,6 +143,7 @@ export default async function OrderDetailPage({
             cancelPending={order.cancel_pending}
             booked={booked}
             canEdit={canEdit}
+            exchange={Boolean(order.exchange_reason)}
           />
 
           <section className="panel">

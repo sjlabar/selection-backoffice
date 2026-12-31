@@ -126,7 +126,7 @@ export function ManualOrderForm({
     if (!sku) return;
     setLines((current) => {
       const blank = current.findIndex((line) => !line.skuId);
-      const next = { key: newKey(), skuId: sku.id, qty: "1", price: "", discount: "0" };
+      const next = { key: newKey(), skuId: sku.id, qty: "1", price: sku.selling_price ?? "", discount: "0" };
       if (blank >= 0) {
         return current.map((line, index) => (index === blank ? { ...next, key: line.key } : line));
       }

@@ -60,6 +60,7 @@ export default async function EditManualOrderPage({
   const canEdit =
     Boolean(order) &&
     order?.channel !== "shopify" &&
+    !order?.exchange_reason &&
     (order?.status === "placed" || order?.status === "confirmed") &&
     !booked;
 

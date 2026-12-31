@@ -511,6 +511,7 @@ DECLARE
   v_status order_status;
   v_deleted timestamptz;
   v_date date;
+  v_exchange exchange_reason;
   v_phone text;
   v_name text;
   v_city text;
@@ -525,14 +526,17 @@ DECLARE
 BEGIN
   PERFORM require_order_actor(p_actor);
 
-  SELECT channel, status, deleted_at, order_date
-    INTO v_channel, v_status, v_deleted, v_date
+  SELECT channel, status, deleted_at, order_date, exchange_reason
+    INTO v_channel, v_status, v_deleted, v_date, v_exchange
   FROM orders WHERE id = p_order_id FOR UPDATE;
   IF NOT FOUND OR v_deleted IS NOT NULL THEN
     RAISE EXCEPTION 'order was not found' USING ERRCODE = '55000';
   END IF;
   IF v_channel = 'shopify' THEN
     RAISE EXCEPTION 'Shopify order fields stay read-only' USING ERRCODE = '55000';
+  END IF;
+  IF v_exchange IS NOT NULL THEN
+    RAISE EXCEPTION 'an exchange order is corrected on the Exchange screen' USING ERRCODE = '55000';
   END IF;
   IF v_status NOT IN ('placed', 'confirmed') THEN
     RAISE EXCEPTION 'a manual order can be corrected only before it is booked and dispatched'

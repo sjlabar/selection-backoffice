@@ -9,6 +9,7 @@ export function OrderActionsPanel({
   cancelPending,
   booked,
   canEdit,
+  exchange,
 }: {
   orderId: string;
   channel: string;
@@ -16,13 +17,14 @@ export function OrderActionsPanel({
   cancelPending: boolean;
   booked: boolean;
   canEdit: boolean;
+  exchange: boolean;
 }) {
   if (!canEdit) return null;
 
   const canConfirm = status === "placed";
   const canCancel = (status === "placed" || status === "confirmed") && !booked;
   const canFlag = status === "placed" || status === "confirmed" || status === "dispatched";
-  const canCorrect = channel !== "shopify" && (status === "placed" || status === "confirmed") && !booked;
+  const canCorrect = channel !== "shopify" && !exchange && (status === "placed" || status === "confirmed") && !booked;
 
   return (
     <section className="panel">

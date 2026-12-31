@@ -193,7 +193,10 @@ export async function upsertShopifyOrder(
     fulfillment: mapped.fulfillmentStatus,
     currency: mapped.currency,
   });
-  const cancelPending = tagsHaveCancelPending(mapped.tags);
+  const shopifyCancelPending = tagsHaveCancelPending(mapped.tags);
+  const cancelPending = existing
+    ? await keptCancelPending(client, existing.id, existing.cancel_pending, shopifyCancelPending)
+    : shopifyCancelPending;
   const paymentMode = shopifyPaymentMode(mapped.gateways);
   const openedCancelled = mapped.cancelledAt !== null;
 
@@ -660,8 +663,16 @@ async function freezeBookedImportedOrder(
     fulfillment: mapped.fulfillmentStatus,
     currency: mapped.currency,
   });
-  const cancelPending = tagsHaveCancelPending(mapped.tags);
-  const willCancel = mapped.cancelledAt !== null && SHOPIFY_CAN_CANCEL.includes(existing.status);
+  const cancelPending = await keptCancelPending(
+    client,
+    existing.id,
+    existing.cancel_pending,
+    tagsHaveCancelPending(mapped.tags),
+  );
+  const willCancel =
+    mapped.cancelledAt !== null &&
+    existing.status !== "cancelled" &&
+    SHOPIFY_CAN_CANCEL.includes(existing.status);
   if (mapped.cancelledAt && SHOPIFY_CANCEL_REVIEW.includes(existing.status)) {
     await ensureShopifyCancelReview(client, existing.id, existing.status, mapped);
   }
@@ -877,6 +888,27 @@ async function insertHistory(
      VALUES ($1::bigint, $2::order_status, $3::order_status, 'shopify', $4)`,
     [orderId, fromStatus, toStatus, detail],
   );
+}
+
+async function keptCancelPending(
+  client: Sql,
+  orderId: string,
+  existingPending: boolean,
+  shopifyPending: boolean,
+): Promise<boolean> {
+  if (shopifyPending) return true;
+  const last = await client.query<{ reason: string | null }>(
+    `SELECT reason
+     FROM audit_log
+     WHERE table_name = 'orders'
+       AND row_id = $1::bigint
+       AND reason IN ('cancel pending set', 'cancel pending cleared')
+     ORDER BY changed_at DESC, id DESC
+     LIMIT 1`,
+    [orderId],
+  );
+  if (last.rows[0]?.reason === "cancel pending set") return existingPending;
+  return false;
 }
 
 async function orderDateOf(client: Sql, orderId: string): Promise<string> {

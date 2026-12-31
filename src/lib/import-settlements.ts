@@ -15,7 +15,7 @@ import {
 } from "@/lib/import-run";
 import { canonicalCourierCode } from "@/lib/courier-sheet";
 import { parseMoney } from "@/lib/import-skus";
-import { ImportFileError, readLocalExport } from "@/lib/spreadsheet";
+import { ImportFileError, parseTabularBytes, readLocalExport } from "@/lib/spreadsheet";
 import {
   annotateMatch,
   detectStatementFormat,
@@ -63,6 +63,11 @@ export type SettlementImportArgs = {
   sourceName?: string;
   snapshotTakenAt?: Date;
   sheetName?: string;
+  /** Uploaded bytes. When set, the importer does not read a local path. */
+  fileBytes?: Buffer;
+  fileName?: string;
+  /** Signed-in user for an in-app upload. CLI keeps the accountant placeholder. */
+  startedByUserId?: string;
 };
 
 export type SettlementImportResult = {
@@ -366,16 +371,16 @@ export async function runSettlementImport(
   client: SqlClient,
   options: SettlementImportArgs & { manageTransaction?: boolean },
 ): Promise<SettlementImportResult> {
-  let file: Awaited<ReturnType<typeof readLocalExport>>;
+  let file: LoadedFile;
   try {
-    file = await readLocalExport(options.filePath, { sheet: options.sheetName });
+    file = await loadSettlementFile(options);
   } catch (error) {
     if (error instanceof ImportFileError) {
       return {
         runId: "",
         mode: options.mode ?? "dry_run",
         status: "failed",
-        sourceName: options.sourceName ?? options.filePath,
+        sourceName: options.sourceName ?? options.fileName ?? options.filePath,
         rowsRead: 0,
         rowsImported: 0,
         rowsUnchanged: 0,
@@ -410,7 +415,14 @@ export async function runSettlementImport(
       // The original error is the one to report.
     }
     try {
-      return await insertFailedRun(client, { file, sourceName, snapshot, mode, error });
+      return await insertFailedRun(client, {
+        file,
+        sourceName,
+        snapshot,
+        mode,
+        error,
+        startedByUserId: options.startedByUserId,
+      });
     } catch {
       throw error;
     }
@@ -430,6 +442,18 @@ function settlementSourceName(
 
 type LoadedFile = Awaited<ReturnType<typeof readLocalExport>>;
 
+async function loadSettlementFile(options: SettlementImportArgs): Promise<LoadedFile> {
+  if (options.fileBytes) {
+    const fileName = (options.fileName ?? options.filePath).trim();
+    if (fileName === "") {
+      throw new ImportFileError("Pass a local .csv, .xlsx, or .xls file.");
+    }
+    const parsed = parseTabularBytes(fileName, options.fileBytes, { sheet: options.sheetName });
+    return { path: fileName, ...parsed };
+  }
+  return readLocalExport(options.filePath, { sheet: options.sheetName });
+}
+
 async function runInside(
   client: SqlClient,
   input: SettlementImportArgs & {
@@ -440,7 +464,7 @@ async function runInside(
     mode: ImportMode;
   },
 ): Promise<SettlementImportResult> {
-  const startedBy = await actorId(client);
+  const startedBy = await actorId(client, input.startedByUserId);
   const inserted = await client.query<{ id: string }>(
     `INSERT INTO import_runs (
        area, source_name, source_file_id, source_sha256, snapshot_taken_at, mode, status, started_by
@@ -1149,7 +1173,13 @@ async function writeAdjustments(client: SqlClient, settlementId: string, input: 
   }
 }
 
-async function actorId(client: SqlClient): Promise<string | null> {
+async function actorId(client: SqlClient, startedByUserId?: string): Promise<string | null> {
+  if (startedByUserId) {
+    const rows = await client.query<{ id: string }>("SELECT id::text AS id FROM users WHERE id = $1::bigint", [
+      startedByUserId,
+    ]);
+    return rows.rows[0]?.id ?? null;
+  }
   const rows = await client.query<{ id: string }>("SELECT id::text AS id FROM users WHERE email = $1", [
     ACCOUNTANT_ACTOR_EMAIL,
   ]);
@@ -1237,9 +1267,10 @@ async function insertFailedRun(
     snapshot: Date;
     mode: ImportMode;
     error: unknown;
+    startedByUserId?: string;
   },
 ): Promise<SettlementImportResult> {
-  const startedBy = await actorId(client);
+  const startedBy = await actorId(client, input.startedByUserId);
   const inserted = await client.query<{ id: string }>(
     `INSERT INTO import_runs (
        area, source_name, source_file_id, source_sha256, snapshot_taken_at, mode, status,

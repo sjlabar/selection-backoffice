@@ -58,6 +58,12 @@ export default async function SkuStockPage({ params }: { params: Promise<{ id: s
         {sku ? (
           <p className="muted">
             <Link href={`/stock/adjustments?sku=${sku.sku_id}`}>New adjustment</Link>
+            {session && hasPermission(session.roles, "edit_products") ? (
+              <>
+                {" · "}
+                <Link href={`/products/skus/${sku.sku_id}`}>Edit SKU</Link>
+              </>
+            ) : null}
           </p>
         ) : null}
       </header>

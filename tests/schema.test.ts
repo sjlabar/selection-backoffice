@@ -116,6 +116,7 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
         "settlement_import_files",
         "settlement_lines",
         "settlement_unmatched_queue",
+        "settlement_upload_previews",
         "shipment_cn_review",
         "shipment_orders",
         "shipment_tracking_events",

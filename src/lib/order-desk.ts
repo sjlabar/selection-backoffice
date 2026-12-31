@@ -55,7 +55,8 @@ export async function listPickerSkus(): Promise<PickerSku[]> {
       p.name AS product_name,
       s.colour_no,
       s.is_legacy_code,
-      sc.qty_available::int AS qty_available
+      sc.qty_available::int AS qty_available,
+      s.selling_price::text AS selling_price
     FROM skus AS s
     JOIN products AS p ON p.id = s.product_id
     JOIN stock_current AS sc ON sc.sku_id = s.id
@@ -134,7 +135,8 @@ export async function listSkusForEdit(orderId: string): Promise<PickerSku[]> {
         p.name AS product_name,
         s.colour_no,
         s.is_legacy_code,
-        sc.qty_available::int AS qty_available
+        sc.qty_available::int AS qty_available,
+        s.selling_price::text AS selling_price
       FROM order_lines AS ol
       JOIN skus AS s ON s.id = ol.sku_id
       JOIN products AS p ON p.id = s.product_id
