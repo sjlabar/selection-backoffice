@@ -1,4 +1,5 @@
 import { Client } from "pg";
+import { getShopifyAccessToken } from "../src/lib/shopify-auth";
 import {
   formatStockPushLine,
   formatStockPushSummary,
@@ -25,11 +26,20 @@ async function main(): Promise<void> {
   await client.connect();
   try {
     await client.query("SET TIME ZONE 'Asia/Karachi'");
+    const storeDomain = process.env.SHOPIFY_STORE_DOMAIN ?? "";
+    let token = process.env.SHOPIFY_ADMIN_TOKEN ?? "";
+    if (parsed.mode === "apply") {
+      const access = await getShopifyAccessToken({
+        storeDomain,
+        fetch: async (url, init) => fetchImpl(url, { method: "POST", headers: init.headers, body: init.body }),
+      });
+      token = access.token;
+    }
     const result = await runShopifyStockPush(client, {
       mode: parsed.mode,
       reconcile: parsed.reconcile,
-      storeDomain: process.env.SHOPIFY_STORE_DOMAIN ?? "",
-      token: process.env.SHOPIFY_ADMIN_TOKEN ?? "",
+      storeDomain,
+      token,
       locationId: process.env.SHOPIFY_LOCATION_ID ?? "",
       fetch: fetchImpl,
       isolate: true,

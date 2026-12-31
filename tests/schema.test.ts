@@ -123,6 +123,7 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
         "shopify_cancel_reviews",
         "shopify_inventory_sync",
         "shopify_product_sync_runs",
+        "shopify_sync_order_errors",
         "shopify_sync_runs",
         "shopify_variant_reviews",
         "shopify_webhook_events",

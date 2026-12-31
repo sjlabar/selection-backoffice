@@ -1,9 +1,7 @@
 import { Client } from "pg";
-import {
-  parseShopifyProductSyncArgs,
-  runShopifyProductPoll,
-  shopifyProductSyncUsage,
-} from "../src/lib/shopify-products";
+import { shopifyCredentialStatus } from "../src/lib/shopify-auth";
+import { isShopifyLiveBusy, runLiveShopifyProductPoll } from "../src/lib/shopify-live";
+import { parseShopifyProductSyncArgs, shopifyProductSyncUsage } from "../src/lib/shopify-products";
 import { requireDatabaseUrl } from "./load-env";
 
 async function main(): Promise<void> {
@@ -14,10 +12,11 @@ async function main(): Promise<void> {
     process.exit(parsed.error ? 1 : 0);
   }
 
-  const storeDomain = process.env.SHOPIFY_STORE_DOMAIN ?? "";
-  const token = process.env.SHOPIFY_ADMIN_TOKEN ?? "";
-  if (!storeDomain.trim() || !token.trim()) {
-    console.error("Set SHOPIFY_STORE_DOMAIN and SHOPIFY_ADMIN_TOKEN. The sync does not run without them.");
+  const credentials = shopifyCredentialStatus();
+  if (!credentials.ready) {
+    console.error(
+      "Set SHOPIFY_STORE_DOMAIN and either SHOPIFY_CLIENT_ID plus SHOPIFY_CLIENT_SECRET, or SHOPIFY_ADMIN_TOKEN.",
+    );
     process.exit(1);
   }
 
@@ -28,12 +27,15 @@ async function main(): Promise<void> {
   await client.connect();
   try {
     await client.query("SET TIME ZONE 'Asia/Karachi'");
-    const result = await runShopifyProductPoll(client, {
-      storeDomain,
-      token,
+    const result = await runLiveShopifyProductPoll(client, {
+      storeDomain: credentials.storeDomain,
       fetch: globalThis.fetch,
       isolate: true,
     });
+    if (isShopifyLiveBusy(result)) {
+      console.error(result.reason);
+      process.exit(1);
+    }
     console.log(
       `run ${result.runId}  ${result.status}  products ${result.productsRead}  variants ${result.variantsRead}  linked ${result.variantsLinked}  unchanged ${result.variantsUnchanged}  unmatched ${result.variantsUnmatched}  conflict ${result.variantsConflict}  error ${result.rowsError}  pages ${result.pagesRead}`,
     );
