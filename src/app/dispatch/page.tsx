@@ -82,7 +82,8 @@ export default async function DispatchPage({
           <p className="lede">
             Type the CN, unless that account&apos;s booking API is on. Booking does not dispatch the
             order. The order becomes Dispatched when the loadsheet is handed to the courier, or
-            when a hand delivery is handed over.
+            when a hand delivery is handed over.{" "}
+            <Link href="/dispatch/delivery">Mark delivered</Link> while tracking APIs are off.
             That handover posts a sale dispatch and blocks stock below zero unless a manager
             overrides it with a reason. Prepaid orders may go with CN baad mein. COD needs a CN first.
           </p>

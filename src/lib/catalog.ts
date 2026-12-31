@@ -2,6 +2,7 @@ import { omitCostFields } from "@/lib/cost-view";
 import { query } from "@/lib/db";
 
 export type SkuListRow = {
+  sku_id: string;
   product_code: string;
   product_type: string;
   product_name: string | null;
@@ -11,6 +12,7 @@ export type SkuListRow = {
   sku_status: string;
   is_legacy_code: boolean;
   notes: string | null;
+  selling_price: string | null;
   unit_cost?: string | null;
 };
 
@@ -64,6 +66,7 @@ export type HomeCounts = {
 export async function listSkus(includeCost = false): Promise<SkuListRow[]> {
   const rows = await query<SkuListRow>(`
     SELECT
+      s.id::text AS sku_id,
       p.product_code,
       p.product_type,
       p.name AS product_name,
@@ -73,6 +76,7 @@ export async function listSkus(includeCost = false): Promise<SkuListRow[]> {
       s.status::text AS sku_status,
       s.is_legacy_code,
       s.notes,
+      s.selling_price::text AS selling_price,
       CASE WHEN $1::boolean THEN c.unit_cost::text ELSE NULL END AS unit_cost
     FROM products AS p
     JOIN skus AS s ON s.product_id = p.id

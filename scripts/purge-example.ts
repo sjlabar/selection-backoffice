@@ -428,6 +428,11 @@ async function main(): Promise<void> {
            OR order_id IN (SELECT id FROM orders WHERE notes LIKE 'EXAMPLE:%')
       `);
       const shopifyRuns = await client.query(`
+        DELETE FROM shopify_sync_order_errors
+        WHERE run_id IN (
+          SELECT id FROM shopify_sync_runs
+          WHERE coalesce(error_summary, '') LIKE 'EXAMPLE:%'
+        );
         DELETE FROM shopify_sync_runs
         WHERE coalesce(error_summary, '') LIKE 'EXAMPLE:%'
       `);

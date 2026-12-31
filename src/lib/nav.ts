@@ -12,7 +12,7 @@ export type NavItem = {
 export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/", label: "Home", ready: true, screen: "Home / queues", permission: "view_home" },
   { href: "/orders", label: "Orders", ready: true, screen: "Order list and detail", permission: "view_orders" },
-  { href: "/orders/new", label: "New order", ready: false, screen: "Manual order entry", permission: "edit_orders" },
+  { href: "/orders/new", label: "New order", ready: true, screen: "Manual order entry", permission: "edit_orders" },
   { href: "/products", label: "Products", ready: true, screen: "Products and SKUs", permission: "view_products" },
   { href: "/stock", label: "Stock", ready: true, screen: "Stock and movements", permission: "view_stock" },
   { href: "/dispatch", label: "Dispatch", ready: true, screen: "Dispatch and booking", permission: "view_dispatch" },

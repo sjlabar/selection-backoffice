@@ -17,6 +17,14 @@ export type ShopifySyncRunRow = {
   finished_at: Date | null;
 };
 
+export type ShopifySyncOrderErrorRow = {
+  id: string;
+  run_id: string;
+  order_no: string | null;
+  reason: string;
+  created_at: Date;
+};
+
 export type ShopifyWebhookRow = {
   id: string;
   webhook_id: string;
@@ -115,6 +123,20 @@ export async function listShopifySyncRuns(): Promise<ShopifySyncRunRow[]> {
        finished_at
      FROM shopify_sync_runs
      ORDER BY started_at DESC, id DESC
+     LIMIT 50`,
+  );
+}
+
+export async function listShopifySyncOrderErrors(): Promise<ShopifySyncOrderErrorRow[]> {
+  return query<ShopifySyncOrderErrorRow>(
+    `SELECT
+       e.id::text AS id,
+       e.run_id::text AS run_id,
+       e.order_no,
+       e.reason,
+       e.created_at
+     FROM shopify_sync_order_errors AS e
+     ORDER BY e.created_at DESC, e.id DESC
      LIMIT 50`,
   );
 }
@@ -248,6 +270,13 @@ export async function listResolvedShopifyCancelReviews(): Promise<ShopifyResolve
      ORDER BY r.resolved_at DESC, r.id DESC
      LIMIT 20`,
   );
+}
+
+export async function readShopifyCutoverSetting(): Promise<string> {
+  const rows = await query<{ value: string }>(
+    `SELECT value FROM app_settings WHERE key = 'shopify_order_cutover_at'`,
+  );
+  return rows[0]?.value ?? "";
 }
 
 export function listActiveSkuPicks(): Promise<SkuPick[]> {

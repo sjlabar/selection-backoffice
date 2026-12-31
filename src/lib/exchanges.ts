@@ -20,6 +20,7 @@ export type OriginalOrderChoice = {
   id: string;
   order_no: string;
   customer_name: string | null;
+  ship_phone: string | null;
   lines: {
     id: string;
     sku_code: string | null;
@@ -46,9 +47,10 @@ export function listExchangeSkuOptions(): Promise<ExchangeSkuOption[]> {
 }
 
 export async function loadOriginalOrderChoice(orderNo: string): Promise<OriginalOrderChoice | null> {
-  const orders = await query<{ id: string; order_no: string; customer_name: string | null }>(
+  const orders = await query<{ id: string; order_no: string; customer_name: string | null; ship_phone: string | null }>(
     `
-    SELECT o.id::text AS id, o.order_no, coalesce(o.ship_name, c.name) AS customer_name
+    SELECT o.id::text AS id, o.order_no, coalesce(o.ship_name, c.name) AS customer_name,
+           coalesce(o.ship_phone, c.phone_norm) AS ship_phone
     FROM orders AS o
     LEFT JOIN customers AS c ON c.id = o.customer_id
     WHERE o.deleted_at IS NULL

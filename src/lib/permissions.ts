@@ -11,6 +11,7 @@
 // | view_orders           | Y | Y | Y |   | Y |
 // | edit_orders           | Y | Y |   |   | Y |
 // | view_products         | Y | Y |   | Y | Y |
+// | edit_products         | Y | Y |   |   |   |  create a SKU, add a colour, edit descriptive fields
 // | view_stock            | Y | Y |   | Y |   |
 // | adjust_stock          | Y | Y |   | Y |   |
 // | count_stock           | Y | Y |   | Y |   |
@@ -34,7 +35,7 @@
 // | run_import            | Y | Y |   |   |   |
 // | view_cutover          | Y | Y |   |   |   |
 // | view_shopify_sync     | Y | Y |   |   |   |
-// | edit_shopify_sync     | Y | Y |   |   |   |  map a variant or line; resolve a cancel review; stock push switch
+// | edit_shopify_sync     | Y | Y |   |   |   |  sync now, connection check, cutover, map a variant or line; resolve a cancel review; stock push switch
 // | view_courier_tracking | Y | Y |   |   |   |  last sync, errors, unknown statuses
 // | edit_courier_tracking | Y | Y |   |   |   |  tracking and booking toggles; map an unknown status
 //
@@ -55,6 +56,7 @@ export const PERMISSION_CODES = [
   "view_orders",
   "edit_orders",
   "view_products",
+  "edit_products",
   "view_stock",
   "adjust_stock",
   "count_stock",
@@ -96,6 +98,7 @@ export const PERMISSION_ROLES: Record<Permission, readonly RoleCode[]> = {
   view_orders: ["owner", "manager", "accountant", "order_team"],
   edit_orders: ["owner", "manager", "order_team"],
   view_products: ["owner", "manager", "warehouse", "order_team"],
+  edit_products: ["owner", "manager"],
   view_stock: ["owner", "manager", "warehouse"],
   adjust_stock: ["owner", "manager", "warehouse"],
   count_stock: ["owner", "manager", "warehouse"],

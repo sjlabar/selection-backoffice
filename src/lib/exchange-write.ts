@@ -8,7 +8,6 @@ import {
 } from "@/lib/exchange-format";
 import { parseMoney } from "@/lib/import-skus";
 import type { SqlClient } from "@/lib/import-run";
-import { formatManualOrderNo, manualOrderSerial } from "@/lib/sheet-status";
 
 export class ExchangeError extends Error {
   constructor(message: string) {
@@ -99,16 +98,10 @@ async function findOriginal(client: SqlClient, raw: string): Promise<OriginalOrd
 }
 
 async function nextManualOrderNo(client: SqlClient): Promise<string> {
-  const rows = await client.query<{ order_no: string }>(`SELECT order_no FROM orders WHERE order_no ~ '^M-[0-9]+$'`);
-  let next = 1;
-  const taken = new Set<string>();
-  for (const row of rows.rows) {
-    taken.add(row.order_no);
-    const serial = manualOrderSerial(row.order_no);
-    if (serial !== null && serial >= next) next = serial + 1;
-  }
-  while (taken.has(formatManualOrderNo(next))) next += 1;
-  return formatManualOrderNo(next);
+  const rows = await client.query<{ order_no: string }>(`SELECT next_manual_order_no() AS order_no`);
+  const orderNo = rows.rows[0]?.order_no;
+  if (!orderNo) throw new ExchangeError("The next order number was not issued.");
+  return orderNo;
 }
 
 async function costOn(client: SqlClient, skuId: string, orderDate: string): Promise<string | null> {

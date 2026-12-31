@@ -3,6 +3,17 @@
 import { rethrowAuth, requireActor } from "@/lib/guard";
 import { withTransaction } from "@/lib/db";
 import { isOrderId } from "@/lib/order-format";
+import { checkShopifyConnection, formatShopifyConnectionReport } from "@/lib/shopify-connection";
+import { getShopifyAccessToken, shopifyCredentialError } from "@/lib/shopify-auth";
+import { formatPktDateTime } from "@/lib/format";
+import {
+  isShopifyLiveBusy,
+  isShopifyLiveSkip,
+  runLiveShopifyOrderPoll,
+  runLiveShopifyProductPoll,
+  setShopifyCutover,
+} from "@/lib/shopify-live";
+import { withShopifySql } from "@/lib/shopify-live-db";
 import {
   ShopifyMapError,
   mapShopifyOrderLine,
@@ -81,6 +92,86 @@ export async function linkShopifyLine(formData: FormData): Promise<void> {
     rethrowAuth(err);
     const message = err instanceof ShopifyMapError ? err.message : "Could not link that SKU.";
     redirectShopify({ error: message }, "lines");
+  }
+}
+
+export async function syncShopifyOrdersNow(formData: FormData): Promise<void> {
+  await requireActor(formData, "edit_shopify_sync");
+  const missing = shopifyCredentialError();
+  if (missing) redirectShopify({ error: missing }, "poll");
+  try {
+    const result = await withShopifySql((client) =>
+      runLiveShopifyOrderPoll(client, {
+        trigger: "manual",
+        storeDomain: process.env.SHOPIFY_STORE_DOMAIN ?? "",
+        fetch: globalThis.fetch,
+        isolate: true,
+      }),
+    );
+    if (isShopifyLiveSkip(result)) redirectShopify({ error: result.reason }, "poll");
+    if (isShopifyLiveBusy(result)) redirectShopify({ error: result.reason }, "poll");
+    const notice = `Order poll ${result.runId} ${result.status}. Read ${result.ordersRead}, upserted ${result.ordersUpserted}, unchanged ${result.ordersUnchanged}, errors ${result.ordersError}.`;
+    redirectShopify(result.status === "finished" ? { notice } : { error: result.errorSummary ?? notice }, "poll");
+  } catch (err) {
+    rethrowAuth(err);
+    const message = err instanceof Error ? err.message.split("\n")[0] : "Could not poll Shopify orders.";
+    redirectShopify({ error: message }, "poll");
+  }
+}
+
+export async function syncShopifyProductsNow(formData: FormData): Promise<void> {
+  await requireActor(formData, "edit_shopify_sync");
+  const missing = shopifyCredentialError();
+  if (missing) redirectShopify({ error: missing }, "poll");
+  try {
+    const result = await withShopifySql((client) =>
+      runLiveShopifyProductPoll(client, {
+        storeDomain: process.env.SHOPIFY_STORE_DOMAIN ?? "",
+        fetch: globalThis.fetch,
+        isolate: true,
+      }),
+    );
+    if (isShopifyLiveBusy(result)) redirectShopify({ error: result.reason }, "poll");
+    const notice = `Product poll ${result.runId} ${result.status}. Products ${result.productsRead}, linked ${result.variantsLinked}, unmatched ${result.variantsUnmatched}, errors ${result.rowsError}.`;
+    redirectShopify(result.status === "finished" ? { notice } : { error: result.errorSummary ?? notice }, "poll");
+  } catch (err) {
+    rethrowAuth(err);
+    const message = err instanceof Error ? err.message.split("\n")[0] : "Could not poll Shopify products.";
+    redirectShopify({ error: message }, "poll");
+  }
+}
+
+export async function checkShopifyStore(formData: FormData): Promise<void> {
+  await requireActor(formData, "edit_shopify_sync");
+  const missing = shopifyCredentialError();
+  if (missing) redirectShopify({ error: missing }, "poll");
+  try {
+    const access = await getShopifyAccessToken({ fetch: globalThis.fetch });
+    const report = await checkShopifyConnection({
+      storeDomain: process.env.SHOPIFY_STORE_DOMAIN ?? "",
+      token: access.token,
+      fetch: globalThis.fetch,
+    });
+    const text = formatShopifyConnectionReport(report);
+    redirectShopify(report.ok && !report.error ? { notice: text } : { error: text }, "poll");
+  } catch (err) {
+    rethrowAuth(err);
+    const message = err instanceof Error ? err.message.split("\n")[0] : "Could not check the Shopify connection.";
+    redirectShopify({ error: message }, "poll");
+  }
+}
+
+export async function saveShopifyCutover(formData: FormData): Promise<void> {
+  const session = await requireActor(formData, "edit_shopify_sync");
+  const value = first(formData, "cutover_at");
+  if (!value) redirectShopify({ error: "Enter the cutover start date." }, "poll");
+  try {
+    const cutover = await withTransaction((client) => setShopifyCutover(client, { value, actorId: session.id }));
+    redirectShopify({ notice: `Order polling starts from ${formatPktDateTime(cutover)}.` }, "poll");
+  } catch (err) {
+    rethrowAuth(err);
+    const message = err instanceof Error ? err.message.split("\n")[0] : "Could not save the cutover start.";
+    redirectShopify({ error: message }, "poll");
   }
 }
 

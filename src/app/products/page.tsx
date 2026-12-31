@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { listOpenReviews, listSkus } from "@/lib/catalog";
 import { safeDbError } from "@/lib/db";
 import { formatPktDateTime, formatPkr, isExampleText } from "@/lib/format";
@@ -20,6 +21,7 @@ export default async function ProductsPage() {
 
   const session = await getSession().catch(() => null);
   const includeCost = session ? hasPermission(session.roles, "view_cost_and_profit") : false;
+  const canEdit = session ? hasPermission(session.roles, "edit_products") : false;
 
   try {
     [skus, reviews] = await Promise.all([listSkus(includeCost), listOpenReviews()]);
@@ -37,12 +39,18 @@ export default async function ProductsPage() {
           <p className="eyebrow">Products</p>
           <h1>SKU list</h1>
           <p className="lede">
-            Read only. A product is the full code including the letter. The trailing number is the
-            colour. {includeCost ? "SKU cost is shown because you are the Owner." : "SKU cost is not on this page. Only the Owner can see it."}
+            A product is the full code including the letter. The trailing number is the colour.{" "}
+            {includeCost ? "SKU cost is shown because you are the Owner." : "SKU cost is not on this page. Only the Owner can see it."}
           </p>
         </div>
         <p className="muted">
           {skus.length} SKUs · {productCount} products
+          {canEdit ? (
+            <>
+              {" · "}
+              <Link href="/products/new">Add a SKU</Link>
+            </>
+          ) : null}
         </p>
       </header>
 
@@ -65,6 +73,7 @@ export default async function ProductsPage() {
               <th>Name</th>
               <th>Type</th>
               <th>Colour</th>
+              <th>Price</th>
               <th>Status</th>
               {includeCost ? <th>Cost</th> : null}
             </tr>
@@ -72,13 +81,19 @@ export default async function ProductsPage() {
           <tbody>
             {skus.length === 0 ? (
               <tr>
-                <td colSpan={includeCost ? 7 : 6}>No SKUs yet. Run pnpm db:seed for example rows, or add products later.</td>
+                <td colSpan={includeCost ? 8 : 7}>No SKUs yet. Run pnpm db:seed for example rows, or add a SKU.</td>
               </tr>
             ) : (
               skus.map((row) => (
                 <tr key={row.sku_code}>
                   <td>
-                    <code>{row.sku_code}</code>
+                    {canEdit ? (
+                      <Link href={`/products/skus/${row.sku_id}`}>
+                        <code>{row.sku_code}</code>
+                      </Link>
+                    ) : (
+                      <code>{row.sku_code}</code>
+                    )}
                     {isExampleText(row.notes) ? <span className="badge warn"> Example</span> : null}
                     {row.is_legacy_code ? <span className="badge"> Legacy</span> : null}
                   </td>
@@ -88,6 +103,7 @@ export default async function ProductsPage() {
                   <td>{row.product_name ?? "—"}</td>
                   <td>{row.product_type}</td>
                   <td>{colourLabel(row.colour_no)}</td>
+                  <td>{row.selling_price ? formatPkr(row.selling_price) : "—"}</td>
                   <td>
                     <span className={row.sku_status === "active" ? "badge ok" : "badge"}>
                       {row.sku_status}

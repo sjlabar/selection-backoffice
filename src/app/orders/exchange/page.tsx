@@ -159,7 +159,12 @@ export default async function ExchangePage({
             <p className="muted">
               Extra items are a normal new order for the same customer, not part of the exchange.
               If both travel together, confirm both orders and book one parcel for the selected
-              orders on Dispatch.
+              orders on Dispatch.{" "}
+              {original.ship_phone ? (
+                <Link href={`/orders/new?phone=${encodeURIComponent(original.ship_phone)}`}>
+                  Open New order for this customer
+                </Link>
+              ) : null}
             </p>
             <form className="form-grid" action={createExtraOrder}>
               <CsrfField />

@@ -1,11 +1,17 @@
 import { shopifyStoreHost } from "@/lib/shopify-hmac";
 import { mapGraphqlOrder, ShopifyOrderError } from "@/lib/shopify-map";
+
 import { shopifyApplyError, upsertShopifyOrder, type Sql } from "@/lib/shopify-order";
 
 export const SHOPIFY_ADMIN_API_VERSION = "2026-10";
-const ORDER_PAGE_CAP = 40;
+// Page sizes stay small so the nested lineItems connection stays under the
+// 1,000-point single-query cost cap. 50 orders × 100 lines is too large.
+export const ORDER_PAGE_SIZE = 10;
+export const LINE_PAGE_SIZE = 20;
+const ORDER_PAGE_CAP = 80;
 const LINE_PAGE_CAP = 20;
 const KARACHI_OFFSET_MS = 5 * 60 * 60 * 1000;
+const MAX_THROTTLE_TRIES = 4;
 
 const LINE_FIELDS = `
   id
@@ -20,7 +26,7 @@ const LINE_FIELDS = `
 
 export const ORDERS_UPDATED_SINCE = `
 query OrdersUpdatedSince($cursor: String, $search: String!) {
-  orders(first: 50, after: $cursor, query: $search, sortKey: UPDATED_AT) {
+  orders(first: ${ORDER_PAGE_SIZE}, after: $cursor, query: $search, sortKey: UPDATED_AT, reverse: false) {
     pageInfo { hasNextPage endCursor }
     nodes {
       id
@@ -39,9 +45,9 @@ query OrdersUpdatedSince($cursor: String, $search: String!) {
       totalPriceSet { shopMoney { amount currencyCode } }
       currentTotalDiscountsSet { shopMoney { amount currencyCode } }
       totalOutstandingSet { shopMoney { amount currencyCode } }
-      customer { id displayName firstName lastName phone }
+      customer { id displayName firstName lastName defaultPhoneNumber { phoneNumber } }
       shippingAddress { name phone city address1 address2 }
-      lineItems(first: 100) {
+      lineItems(first: ${LINE_PAGE_SIZE}) {
         pageInfo { hasNextPage endCursor }
         nodes { ${LINE_FIELDS} }
       }
@@ -53,7 +59,7 @@ query OrdersUpdatedSince($cursor: String, $search: String!) {
 export const ORDER_LINE_ITEMS = `
 query OrderLineItems($id: ID!, $cursor: String) {
   order(id: $id) {
-    lineItems(first: 100, after: $cursor) {
+    lineItems(first: ${LINE_PAGE_SIZE}, after: $cursor) {
       pageInfo { hasNextPage endCursor }
       nodes { ${LINE_FIELDS} }
     }
@@ -66,12 +72,18 @@ const READ_ONLY_OPERATIONS = new Set([
   "OrderLineItems",
   "ProductsCatalog",
   "ProductVariants",
+  "ShopConnectionCheck",
 ]);
 
 export type ShopifyFetch = (
   url: string,
   init: { method: string; headers: Record<string, string>; body: string },
-) => Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>;
+) => Promise<{
+  ok: boolean;
+  status: number;
+  headers?: { get(name: string): string | null };
+  json: () => Promise<unknown>;
+}>;
 
 export type ShopifyPollResult = {
   runId: string;
@@ -126,6 +138,11 @@ export function shopifyOrderSearch(since: Date): string {
   return `updated_at:>='${since.toISOString()}' AND (status:open OR status:closed OR status:cancelled)`;
 }
 
+export function clampShopifySince(since: Date, cutover: Date | null): Date {
+  if (!cutover) return since;
+  return since.getTime() < cutover.getTime() ? cutover : since;
+}
+
 export function parseShopifySyncArgs(argv: string[]): { ok: true; since: Date } | { ok: false; error?: string } {
   const args = argv.filter((arg) => arg !== "--");
   if (args.includes("--help") || args.includes("-h")) return { ok: false };
@@ -161,55 +178,91 @@ export async function postShopifyGraphql(
     operationName: string;
     variables: Record<string, unknown>;
     fetch: ShopifyFetch;
+    sleep?: (ms: number) => Promise<void>;
   },
 ): Promise<unknown> {
   assertReadOnlyShopifyDocument(input.document, input.operationName);
   if (!input.token.trim() || /[\r\n]/.test(input.token)) {
-    throw new Error("SHOPIFY_ADMIN_TOKEN is missing.");
+    throw new Error("Shopify access token is missing.");
   }
-  const response = await input.fetch(shopifyAdminGraphqlUrl(input.storeDomain), {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Shopify-Access-Token": input.token,
-    },
-    body: JSON.stringify({
-      query: input.document,
-      operationName: input.operationName,
-      variables: input.variables,
-    }),
-  });
-  let body: unknown = null;
-  try {
-    body = await response.json();
-  } catch {
-    body = null;
+  const sleep = input.sleep ?? defaultSleep;
+  let lastThrottle = "Shopify rate limit.";
+  for (let attempt = 0; attempt < MAX_THROTTLE_TRIES; attempt += 1) {
+    const response = await input.fetch(shopifyAdminGraphqlUrl(input.storeDomain), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Shopify-Access-Token": input.token,
+      },
+      body: JSON.stringify({
+        query: input.document,
+        operationName: input.operationName,
+        variables: input.variables,
+      }),
+    });
+    let body: unknown = null;
+    try {
+      body = await response.json();
+    } catch {
+      body = null;
+    }
+    const retryAfter = response.headers?.get("retry-after") ?? null;
+    const throttleSeconds = shopifyThrottleSeconds(response.status, retryAfter, body);
+    if (throttleSeconds !== null) {
+      lastThrottle = "Shopify rate limit.";
+      if (attempt === MAX_THROTTLE_TRIES - 1) break;
+      await sleep(throttleSeconds * 1000);
+      continue;
+    }
+    if (!response.ok) {
+      const detail = firstGraphqlMessage(body);
+      const hint = response.status === 401 ? " Check the Shopify credentials." : "";
+      throw new Error(`Shopify Admin API returned HTTP ${response.status}.${hint}${detail ? ` ${detail}` : ""}`);
+    }
+    const message = firstGraphqlMessage(body);
+    if (message) throw new Error(`Shopify Admin API: ${message}`);
+    return body;
   }
-  if (!response.ok) {
-    const detail = firstGraphqlMessage(body);
-    const hint = response.status === 401 ? " Check SHOPIFY_ADMIN_TOKEN." : "";
-    throw new Error(`Shopify Admin API returned HTTP ${response.status}.${hint}${detail ? ` ${detail}` : ""}`);
-  }
-  const message = firstGraphqlMessage(body);
-  if (message) throw new Error(`Shopify Admin API: ${message}`);
-  return body;
+  throw new Error(lastThrottle);
+}
+
+export function shopifyThrottleSeconds(status: number, retryAfter: string | null, body: unknown): number | null {
+  const throttled = status === 429 || graphqlThrottle(body);
+  if (!throttled) return null;
+  const header = retryAfterSeconds(retryAfter);
+  if (header !== null) return clampSeconds(header);
+  const cost = throttleCostSeconds(body);
+  if (cost !== null) return clampSeconds(cost);
+  return 2;
 }
 
 export async function runShopifyOrderPoll(
   client: Sql,
-  input: { since: Date; storeDomain: string; token: string; fetch: ShopifyFetch; isolate?: boolean },
+  input: {
+    since: Date;
+    storeDomain: string;
+    token: string;
+    fetch: ShopifyFetch;
+    isolate?: boolean;
+    cutover?: Date | null;
+    pageCap?: number;
+    sleep?: (ms: number) => Promise<void>;
+  },
 ): Promise<ShopifyPollResult> {
   const isolate = input.isolate !== false;
-  const search = shopifyOrderSearch(input.since);
+  const cutover = input.cutover ?? null;
+  const since = clampShopifySince(input.since, cutover);
+  const search = shopifyOrderSearch(since);
+  const pageCap = input.pageCap ?? ORDER_PAGE_CAP;
   shopifyAdminGraphqlUrl(input.storeDomain);
-  if (!input.token.trim()) throw new Error("SHOPIFY_ADMIN_TOKEN is missing.");
+  if (!input.token.trim()) throw new Error("Shopify access token is missing.");
 
   if (isolate) await client.query("BEGIN");
   const inserted = await client.query<{ id: string }>(
     `INSERT INTO shopify_sync_runs (kind, since_at, status)
      VALUES ('poll', $1::timestamptz, 'running')
      RETURNING id::text AS id`,
-    [input.since.toISOString()],
+    [since.toISOString()],
   );
   const runId = inserted.rows[0]?.id;
   if (!runId) throw new Error("The sync run was not stored.");
@@ -237,9 +290,9 @@ export async function runShopifyOrderPoll(
     if (isolate) await client.query("BEGIN");
     else await client.query("SAVEPOINT shopify_apply");
     try {
-      const outcome = await upsertShopifyOrder(client, mapped, { detail: "Shopify poll" });
+      const outcome = await upsertShopifyOrder(client, mapped, { detail: "Shopify poll", cutover });
       await client.query(isolate ? "COMMIT" : "RELEASE SAVEPOINT shopify_apply");
-      if (outcome.action === "unchanged") ordersUnchanged += 1;
+      if (outcome.action === "unchanged" || outcome.action === "skipped") ordersUnchanged += 1;
       else ordersUpserted += 1;
       linesUnmatched += outcome.unmatchedLines;
       if (mapped.updatedAt) {
@@ -249,14 +302,15 @@ export async function runShopifyOrderPoll(
     } catch (error) {
       await client.query(isolate ? "ROLLBACK" : "ROLLBACK TO SAVEPOINT shopify_apply");
       const applyError = shopifyApplyError(error);
-      if (!applyError) throw error;
       ordersError += 1;
-      messages.push(`${mapped.orderNo}: ${applyError.message}`);
+      const detail = applyError?.message ?? (error instanceof Error ? error.message.split("\n")[0] : "The order could not be stored.");
+      messages.push(`${mapped.orderNo}: ${detail}`);
+      await recordOrderError(client, runId, mapped.orderNo, detail, isolate);
     }
   };
 
   try {
-    for (let page = 0; page < ORDER_PAGE_CAP; page += 1) {
+    for (let page = 0; page < pageCap; page += 1) {
       const body = await postShopifyGraphql({
         storeDomain: input.storeDomain,
         token: input.token,
@@ -264,6 +318,7 @@ export async function runShopifyOrderPoll(
         operationName: "OrdersUpdatedSince",
         variables: { cursor, search },
         fetch: input.fetch,
+        sleep: input.sleep,
       });
       pagesRead += 1;
       const connection = readConnection(body, "orders");
@@ -271,18 +326,19 @@ export async function runShopifyOrderPoll(
         ordersRead += 1;
         if (!isRecord(node)) {
           ordersError += 1;
-          messages.push("Shopify returned an order that is not an object.");
+          const reason = "Shopify returned an order that is not an object.";
+          messages.push(reason);
+          await recordOrderError(client, runId, null, reason, isolate);
           continue;
         }
         try {
           await applyOne(node);
         } catch (error) {
-          if (error instanceof ShopifyOrderError) {
-            ordersError += 1;
-            messages.push(error.message);
-            continue;
-          }
-          throw error;
+          ordersError += 1;
+          const reason = error instanceof Error ? error.message.split("\n")[0] : "The order could not be stored.";
+          const orderNo = typeof node.name === "string" && node.name.trim() !== "" ? node.name.trim() : null;
+          messages.push(orderNo ? `${orderNo}: ${reason}` : reason);
+          await recordOrderError(client, runId, orderNo, reason, isolate);
         }
       }
       if (!connection.hasNextPage) {
@@ -293,8 +349,7 @@ export async function runShopifyOrderPoll(
       cursor = connection.endCursor;
     }
     if (!finishedPages) {
-      status = "failed";
-      messages.push("Stopped after 40 pages. More orders remain. Run again with a later --since.");
+      messages.push("More orders remain. The next poll continues from the last updated order.");
     }
   } catch (error) {
     status = "failed";
@@ -346,7 +401,7 @@ export async function runShopifyOrderPoll(
 
 async function fillLineItems(
   node: Record<string, unknown>,
-  input: { storeDomain: string; token: string; fetch: ShopifyFetch },
+  input: { storeDomain: string; token: string; fetch: ShopifyFetch; sleep?: (ms: number) => Promise<void> },
 ): Promise<void> {
   const connection = asRecord(node.lineItems);
   if (!connection) return;
@@ -365,6 +420,7 @@ async function fillLineItems(
       operationName: "OrderLineItems",
       variables: { id: orderId, cursor },
       fetch: input.fetch,
+      sleep: input.sleep,
     });
     const data = asRecord(asRecord(body)?.data);
     const order = asRecord(data?.order);
@@ -400,6 +456,27 @@ function readConnection(body: unknown, field: "orders"): { nodes: unknown[]; has
   };
 }
 
+async function recordOrderError(
+  client: Sql,
+  runId: string,
+  orderNo: string | null,
+  reason: string,
+  isolate: boolean,
+): Promise<void> {
+  if (isolate) await client.query("BEGIN");
+  try {
+    await client.query(
+      `INSERT INTO shopify_sync_order_errors (run_id, order_no, reason)
+       VALUES ($1::bigint, $2, $3)`,
+      [runId, orderNo, clip(reason, 500)],
+    );
+    if (isolate) await client.query("COMMIT");
+  } catch (error) {
+    if (isolate) await client.query("ROLLBACK");
+    throw error;
+  }
+}
+
 function firstGraphqlMessage(body: unknown): string | null {
   const record = asRecord(body);
   const errors = record?.errors;
@@ -408,6 +485,55 @@ function firstGraphqlMessage(body: unknown): string | null {
   const message = first?.message;
   if (typeof message !== "string" || message.trim() === "") return "Shopify returned an error.";
   return clip(message.trim(), 300);
+}
+
+function graphqlThrottle(body: unknown): boolean {
+  const errors = asRecord(body)?.errors;
+  if (!Array.isArray(errors)) return false;
+  return errors.some((error) => {
+    const record = asRecord(error);
+    const code = asRecord(record?.extensions)?.code;
+    const message = typeof record?.message === "string" ? record.message : "";
+    return code === "THROTTLED" || message.toLowerCase() === "throttled";
+  });
+}
+
+function throttleCostSeconds(body: unknown): number | null {
+  const cost = asRecord(asRecord(asRecord(body)?.extensions)?.cost);
+  const status = asRecord(cost?.throttleStatus);
+  const requested = asNumber(cost?.requestedQueryCost);
+  const available = asNumber(status?.currentlyAvailable);
+  const restore = asNumber(status?.restoreRate);
+  if (requested === null || available === null || restore === null || restore <= 0) return null;
+  if (requested <= available) return 1;
+  return Math.ceil((requested - available) / restore);
+}
+
+function retryAfterSeconds(raw: string | null): number | null {
+  if (!raw) return null;
+  const text = raw.trim();
+  if (!/^\d+(\.\d+)?$/.test(text)) return null;
+  const seconds = Number(text);
+  if (!Number.isFinite(seconds) || seconds < 0) return null;
+  return seconds;
+}
+
+function clampSeconds(value: number): number {
+  if (value < 1) return 1;
+  if (value > 30) return 30;
+  return Math.ceil(value);
+}
+
+function asNumber(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && /^-?\d+(\.\d+)?$/.test(value.trim())) return Number(value);
+  return null;
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
