@@ -9,12 +9,15 @@ export type PnlFigures = {
   retail_returns: string;
   wholesale_returns: string;
   cancelled_excluded: string;
+  exchange_difference: string;
+  exchange_courier_income: string;
   net_sales: string;
   cogs: string;
   gross_profit: string;
   courier_settlement: string;
   courier_non_cod: string;
   courier_charges: string;
+  replacement_warranty: string;
   advertising: string;
   ads_tax_charges: string;
   staff: string;
@@ -39,12 +42,15 @@ export const PNL_MONEY_KEYS: readonly PnlLineKey[] = [
   "retail_returns",
   "wholesale_returns",
   "cancelled_excluded",
+  "exchange_difference",
+  "exchange_courier_income",
   "net_sales",
   "cogs",
   "gross_profit",
   "courier_settlement",
   "courier_non_cod",
   "courier_charges",
+  "replacement_warranty",
   "advertising",
   "ads_tax_charges",
   "staff",
@@ -60,7 +66,7 @@ export const PNL_MONEY_KEYS: readonly PnlLineKey[] = [
 ];
 
 export const REVENUE_BASIS =
-  "Retail sales count when the order becomes Delivered, in the Asia/Karachi month of that change. Wholesale sales count on the bill date, net of returns. A return reduces the month the order became Returned, or the wholesale return's bill date. Cancelled orders are shown and are not sales. Old-business orders are left out.";
+  "Retail sales count when the order becomes Delivered, in the Asia/Karachi month of that change. Wholesale sales count on the bill date, net of returns. A return reduces the month the order became Returned, or the wholesale return's bill date. Cancelled orders are shown and are not sales. Old-business orders are left out. An exchange keeps the original sale and adds the price difference. Courier charges collected on an exchange are income. A replacement for our mistake is a warranty expense at product cost.";
 
 export function currentPktMonth(now = new Date()): string {
   const formatted = new Intl.DateTimeFormat("en-CA", {
@@ -127,10 +133,13 @@ export function pnlToCsv(current: PnlFigures, previous: PnlFigures): string {
     { label: "Less retail returns", key: "retail_returns" },
     { label: "Less wholesale returns", key: "wholesale_returns" },
     { label: "Cancelled (excluded from sales)", key: "cancelled_excluded" },
+    { label: "Exchange price difference", key: "exchange_difference" },
+    { label: "Exchange courier charges collected", key: "exchange_courier_income" },
     { label: "Net sales", key: "net_sales" },
     { label: "Cost of goods sold", key: "cogs" },
     { label: "Gross profit", key: "gross_profit" },
     { label: "Courier charges", key: "courier_charges" },
+    { label: "Replacement warranty", key: "replacement_warranty" },
     { label: "Courier charges from settlements", key: "courier_settlement" },
     { label: "Courier charges, Leopards non-COD", key: "courier_non_cod" },
     { label: "Advertising", key: "advertising" },

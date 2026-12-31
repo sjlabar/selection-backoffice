@@ -15,6 +15,7 @@ export type OrderListRow = {
   cancel_pending: boolean;
   courier_returned: boolean;
   is_old_business: boolean;
+  exchange_reason: string | null;
   customer_name: string | null;
   customer_phone: string | null;
   notes: string | null;
@@ -49,6 +50,15 @@ export type OrderHeader = {
   customer_phone: string | null;
   customer_city: string | null;
   customer_address: string | null;
+  exchange_reason: string | null;
+  original_order_id: string | null;
+  original_order_no: string | null;
+  original_order_no_raw: string | null;
+  exchange_price_difference: string | null;
+  exchange_courier_charge: string | null;
+  exchange_amount_owed: string | null;
+  exchange_returned_value: string | null;
+  exchange_replacement_value: string | null;
 };
 
 export type OrderLineRow = {
@@ -108,6 +118,7 @@ export async function listOrders(filters: OrderListFilters): Promise<OrderListRe
       o.cancel_pending,
       o.courier_returned_at IS NOT NULL AS courier_returned,
       o.is_old_business,
+      o.exchange_reason::text AS exchange_reason,
       COALESCE(c.name, o.ship_name) AS customer_name,
       COALESCE(c.phone_norm, o.ship_phone) AS customer_phone,
       o.notes,
@@ -205,8 +216,18 @@ export async function getOrderDetail(id: string, includeCost = false): Promise<{
       COALESCE(o.ship_name, c.name) AS customer_name,
       COALESCE(o.ship_phone, c.phone_norm) AS customer_phone,
       COALESCE(o.ship_city, c.city) AS customer_city,
-      COALESCE(o.ship_address, c.address) AS customer_address
+      COALESCE(o.ship_address, c.address) AS customer_address,
+      o.exchange_reason::text AS exchange_reason,
+      o.original_order_id::text AS original_order_id,
+      orig.order_no AS original_order_no,
+      o.original_order_no_raw,
+      o.exchange_price_difference::text AS exchange_price_difference,
+      o.exchange_courier_charge::text AS exchange_courier_charge,
+      o.exchange_amount_owed::text AS exchange_amount_owed,
+      o.exchange_returned_value::text AS exchange_returned_value,
+      o.exchange_replacement_value::text AS exchange_replacement_value
     FROM orders AS o
+    LEFT JOIN orders AS orig ON orig.id = o.original_order_id
     LEFT JOIN customers AS c ON c.id = o.customer_id
     WHERE o.id = $1::bigint
       AND o.deleted_at IS NULL

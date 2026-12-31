@@ -61,10 +61,13 @@ function linesFor(month: string): StatementLine[] {
       href: orderListHref(bounds, { status: "cancelled" }),
       note: "Not deducted. These orders never became sales.",
     },
+    { label: "Exchange price difference", key: "exchange_difference" },
+    { label: "Exchange courier charges collected", key: "exchange_courier_income" },
     { label: "Net sales", key: "net_sales", strong: true },
     { label: "Cost of goods sold", key: "cogs" },
     { label: "Gross profit", key: "gross_profit", strong: true },
     { label: "Courier charges", key: "courier_charges", href: "/payments", strong: true },
+    { label: "Replacement warranty", key: "replacement_warranty" },
     { label: "From settlement deductions", key: "courier_settlement", href: "/payments" },
     { label: "Leopards non-COD expense", key: "courier_non_cod", href: expenses },
     { label: "Advertising", key: "advertising", href: expenses },
@@ -94,6 +97,7 @@ function gapHrefLabel(kind: string): string {
   if (kind === "wholesale_unconfirmed") return "Wholesale not confirmed";
   if (kind === "old_business_excluded") return "Old business excluded";
   if (kind === "sale_amount_unknown") return "Sale amount unknown";
+  if (kind === "exchange_reason_unknown") return "Exchange reason unknown";
   return kind;
 }
 

@@ -74,6 +74,8 @@ describe("route access", () => {
     { roles: ["warehouse"], path: "/orders", status: 403 },
     { roles: ["order_team"], path: "/dispatch", status: 200 },
     { roles: ["order_team"], path: "/orders/new", status: 200 },
+    { roles: ["order_team"], path: "/orders/exchange", status: 200 },
+    { roles: ["accountant"], path: "/orders/exchange", status: 403 },
     { roles: ["order_team"], path: "/returns", status: 403 },
     { roles: ["accountant"], path: "/parties", status: 200 },
     { roles: ["accountant"], path: "/payments/9", status: 200 },

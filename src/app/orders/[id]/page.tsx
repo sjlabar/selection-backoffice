@@ -18,28 +18,52 @@ import { hasPermission } from "@/lib/permissions";
 import { getSession } from "@/lib/session";
 import { listOrderReturnLines, type OrderReturnLine } from "@/lib/returns";
 import { returnKindLabel, returnReasonLabel } from "@/lib/returns-format";
+import { classifyExchange } from "@/app/orders/actions";
+import { CsrfField } from "@/components/csrf-field";
+import {
+  STAFF_EXCHANGE_REASONS,
+  exchangeReasonLabel,
+} from "@/lib/exchange-format";
+import { listLinkedReplacements, type LinkedReplacement } from "@/lib/exchanges";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export const metadata = { title: "Order" };
 
-export default async function OrderDetailPage({ params }: { params: Promise<{ id: string }> }) {
+function one(value: string | string[] | undefined): string {
+  const raw = Array.isArray(value) ? value[0] : value;
+  return raw ?? "";
+}
+
+export default async function OrderDetailPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const { id } = await params;
+  const query = await searchParams;
+  const notice = one(query.notice);
+  const formError = one(query.error);
   if (!isOrderId(id)) notFound();
 
   let detail: Awaited<ReturnType<typeof getOrderDetail>> = null;
   let returnLines: OrderReturnLine[] = [];
+  let replacements: LinkedReplacement[] = [];
   let error: string | null = null;
 
   const session = await getSession().catch(() => null);
   const includeCost = session ? hasPermission(session.roles, "view_cost_and_profit") : false;
+  const canEdit = session ? hasPermission(session.roles, "edit_orders") : false;
 
   try {
     detail = await getOrderDetail(id, includeCost);
     if (detail) {
       detail = { ...detail, lines: detail.lines.map((line) => omitCostFields(line, includeCost)) };
       returnLines = await listOrderReturnLines(id);
+      replacements = await listLinkedReplacements(id);
     }
   } catch (err) {
     error = safeDbError(err);
@@ -61,6 +85,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
       </p>
 
       {error ? <p className="error">{error}</p> : null}
+      {formError ? <p className="error">{formError}</p> : null}
+      {notice ? <p className="banner">{notice}</p> : null}
 
       {order ? (
         <>
@@ -80,6 +106,11 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               ) : null}
               {order.cancel_pending ? <span className="badge warn">Cancel pending</span> : null}
               {order.is_old_business ? <span className="badge">Old business</span> : null}
+              {order.exchange_reason ? (
+                <span className={order.exchange_reason === "unknown" ? "badge warn" : "badge"}>
+                  {exchangeReasonLabel(order.exchange_reason)}
+                </span>
+              ) : null}
             </div>
           </header>
 
@@ -183,6 +214,104 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               </table>
             </div>
           </section>
+
+          {order.exchange_reason || replacements.length > 0 ? (
+            <section className="panel">
+              <h2>Exchange</h2>
+              {order.exchange_reason ? (
+                <dl className="kv">
+                  <dt>Reason</dt>
+                  <dd>{exchangeReasonLabel(order.exchange_reason)}</dd>
+                  <dt>Original order</dt>
+                  <dd>
+                    {order.original_order_id && order.original_order_no ? (
+                      <Link href={`/orders/${order.original_order_id}`}>
+                        <code>{order.original_order_no}</code>
+                      </Link>
+                    ) : (
+                      order.original_order_no_raw ?? "Not linked yet"
+                    )}
+                  </dd>
+                  <dt>Price difference</dt>
+                  <dd>{order.exchange_price_difference ? formatPkr(order.exchange_price_difference) : "—"}</dd>
+                  <dt>Courier charges collected</dt>
+                  <dd>{formatPkr(order.exchange_courier_charge ?? "0")}</dd>
+                  <dt>Owed back to customer</dt>
+                  <dd>{formatPkr(order.exchange_amount_owed ?? "0")}</dd>
+                </dl>
+              ) : null}
+              {replacements.length > 0 ? (
+                <p>
+                  Replacement{" "}
+                  {replacements.map((row, index) => (
+                    <span key={row.replacement_order_id}>
+                      {index > 0 ? ", " : null}
+                      <Link href={`/orders/${row.replacement_order_id}`}>
+                        <code>{row.replacement_order_no}</code>
+                      </Link>
+                    </span>
+                  ))}
+                  . Receive the original parcel as an exchange and enter that replacement order.{" "}
+                  <Link href={`/returns?order=${order.id}`}>Open returns</Link>
+                </p>
+              ) : null}
+              {order.exchange_reason && canEdit ? (
+                <form className="form-grid" action={classifyExchange}>
+                  <CsrfField />
+                  <input type="hidden" name="order_id" value={order.id} />
+                  <label>
+                    Original order
+                    <input
+                      name="original_order_no"
+                      defaultValue={order.original_order_no ?? order.original_order_no_raw ?? ""}
+                      placeholder="#11126 or M-9001"
+                      autoComplete="off"
+                      required
+                    />
+                  </label>
+                  <fieldset>
+                    <legend>Reason</legend>
+                    {STAFF_EXCHANGE_REASONS.map((reason) => (
+                      <label className="choice" key={reason}>
+                        <input
+                          type="radio"
+                          name="exchange_reason"
+                          value={reason}
+                          required
+                          defaultChecked={order.exchange_reason === reason}
+                        />
+                        {exchangeReasonLabel(reason)}
+                      </label>
+                    ))}
+                  </fieldset>
+                  <label>
+                    Returned item value
+                    <input name="returned_value" inputMode="decimal" defaultValue={order.exchange_returned_value ?? ""} />
+                  </label>
+                  <label>
+                    Replacement value
+                    <input name="replacement_value" inputMode="decimal" defaultValue={order.exchange_replacement_value ?? ""} />
+                  </label>
+                  <label>
+                    Courier charges collected
+                    <input name="courier_charge" inputMode="decimal" defaultValue={order.exchange_courier_charge ?? "0"} />
+                  </label>
+                  <label>
+                    Payment
+                    <select name="payment_mode" defaultValue={order.payment_mode}>
+                      <option value="cod">COD</option>
+                      <option value="bank_prepaid">Bank prepaid</option>
+                    </select>
+                  </label>
+                  <button type="submit">Save exchange reason</button>
+                </form>
+              ) : null}
+            </section>
+          ) : canEdit ? (
+            <p>
+              <Link href={`/orders/exchange?original=${encodeURIComponent(order.order_no)}`}>Exchange this order</Link>
+            </p>
+          ) : null}
 
           <section className="panel">
             <h2>Amounts</h2>
