@@ -13,6 +13,9 @@ import {
   statusLabel,
 } from "@/lib/order-format";
 import { listOrders, type OrderListRow } from "@/lib/orders";
+import { hasPermission } from "@/lib/permissions";
+import { getSession } from "@/lib/session";
+import { exchangeReasonLabel } from "@/lib/exchange-format";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -35,6 +38,8 @@ export default async function OrdersPage({
   let rows: OrderListRow[] = [];
   let truncated = false;
   let error: string | null = null;
+  const session = await getSession().catch(() => null);
+  const canEdit = session ? hasPermission(session.roles, "edit_orders") : false;
 
   try {
     const result = await listOrders(filters);
@@ -61,6 +66,12 @@ export default async function OrdersPage({
         </div>
         <p className="muted">
           {truncated ? `Latest ${rows.length} orders` : `${rows.length} orders`}
+          {canEdit ? (
+            <>
+              {" · "}
+              <Link href="/orders/exchange">Exchange</Link>
+            </>
+          ) : null}
         </p>
       </header>
 
@@ -183,6 +194,11 @@ export default async function OrdersPage({
                       {row.is_old_business ? (
                         <span className="badge" title="Pre-19 Aug old business">
                           Old
+                        </span>
+                      ) : null}
+                      {row.exchange_reason ? (
+                        <span className={row.exchange_reason === "unknown" ? "badge warn" : "badge"} title={exchangeReasonLabel(row.exchange_reason)}>
+                          EX
                         </span>
                       ) : null}
                     </span>

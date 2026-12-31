@@ -22,6 +22,7 @@ import {
 } from "@/lib/returns-format";
 
 import { CsrfField } from "@/components/csrf-field";
+import { replacementNoForOriginalOrders } from "@/lib/exchanges";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -57,6 +58,7 @@ export default async function ReturnsPage({
   let matches: Awaited<ReturnType<typeof listCnMatches>> = [];
   let pending: PendingReturn[] = [];
   let notFound: NotFoundScan[] = [];
+  let linkedReplacementNo = "";
 
   try {
     const batch = await latestOpenBatch();
@@ -68,6 +70,10 @@ export default async function ReturnsPage({
       draft = await getReturnDraft({ shipmentId });
     } else if (isOrderId(orderId)) {
       draft = await getReturnDraft({ orderId });
+    }
+    if (draft) {
+      const orderIds = [...new Set(draft.lines.map((line) => line.order_id))];
+      linkedReplacementNo = (await replacementNoForOriginalOrders(orderIds)) ?? "";
     }
   } catch (err) {
     loadError = safeDbError(err);
@@ -252,7 +258,7 @@ export default async function ReturnsPage({
                     type="radio"
                     name="return_kind"
                     value={kind}
-                    defaultChecked={kind === "courier_rto"}
+                    defaultChecked={linkedReplacementNo ? kind === "exchange" : kind === "courier_rto"}
                   />
                   {returnKindLabel(kind)}
                 </label>
@@ -278,6 +284,7 @@ export default async function ReturnsPage({
                 name="replacement_order_no"
                 autoComplete="off"
                 placeholder="Required for an exchange"
+                defaultValue={linkedReplacementNo}
               />
             </label>
             <p className="muted">
