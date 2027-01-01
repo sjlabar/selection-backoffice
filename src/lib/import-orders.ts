@@ -47,6 +47,12 @@ import {
 } from "@/lib/sheet-status";
 import { firstImportHistoryAt } from "@/lib/import-dates";
 import {
+  APPLY_FAILED,
+  applyFailedDetail,
+  tryImportSavepoint,
+  withImportSavepoint,
+} from "@/lib/import-apply";
+import {
   applyOrderReimport,
   decideOrderReapply,
   loadOrderSnapshots,
@@ -947,7 +953,7 @@ export function buildOrderReport(rows: PlannedOrderRow[], kind: OrderImportKind,
       if (row.computedCod) importCod += toPaisa(row.computedCod);
       for (const line of row.lines) piecesImport += line.qty;
     }
-    if (row.outcome === "imported_with_flag" || row.outcome === "changed" || row.outcome === "review") {
+    if (row.outcome === "imported_with_flag" || row.outcome === "changed" || row.outcome === "review" || row.outcome === "error") {
       reviewRows.push({
         sheetRow: row.sheetRow,
         sourceKey: row.sourceKey,
@@ -1126,18 +1132,21 @@ async function runInside(
       row.detail = decision.detail;
     }
   }
-  if (input.mode === "apply") {
+  await withImportSavepoint(client, "order_import_writes", async () => {
     for (const row of planned) {
       if (row.outcome === "imported" || row.outcome === "imported_with_flag") {
-        await applyOrder(client, {
-          runId,
-          sourceName: input.sourceName,
-          row,
-          example: input.example,
-          kind: input.kind,
-          startedBy,
-          snapshot: input.snapshot,
+        const applied = await tryImportSavepoint(client, "order_import_row", async () => {
+          await applyOrder(client, {
+            runId,
+            sourceName: input.sourceName,
+            row,
+            example: input.example,
+            kind: input.kind,
+            startedBy,
+            snapshot: input.snapshot,
+          });
         });
+        if (!applied.ok) markOrderApplyFailed(row, applied.error);
       } else if (row.outcome === "applied") {
         const stored = snapshots.get(row.sourceKey);
         if (!stored) {
@@ -1153,23 +1162,26 @@ async function runInside(
           await applyReview(client, { runId, sourceName: input.sourceName, row });
           continue;
         }
-        const applied = await applyOrderReimport(client, {
-          runId,
-          sourceName: input.sourceName,
-          row,
-          stored,
-          decision,
-          snapshot: input.snapshot,
-          startedBy,
-          example: input.example,
+        const applied = await tryImportSavepoint(client, "order_import_row", async () => {
+          const result = await applyOrderReimport(client, {
+            runId,
+            sourceName: input.sourceName,
+            row,
+            stored,
+            decision,
+            snapshot: input.snapshot,
+            startedBy,
+            example: input.example,
+          });
+          if (result.fullyApplied) {
+            await updateLinkHashes(client, input.sourceName, row.sourceKey, row.contentSha256);
+          } else {
+            row.issueCodes = ["changed_since_last_import"];
+            row.detail = result.reviewDetail;
+            await applyReview(client, { runId, sourceName: input.sourceName, row });
+          }
         });
-        if (applied.fullyApplied) {
-          await updateLinkHashes(client, input.sourceName, row.sourceKey, row.contentSha256);
-        } else {
-          row.issueCodes = ["changed_since_last_import"];
-          row.detail = applied.reviewDetail;
-          await applyReview(client, { runId, sourceName: input.sourceName, row });
-        }
+        if (!applied.ok) markOrderApplyFailed(row, applied.error);
       } else if (row.outcome === "review" || row.outcome === "changed") {
         await applyReview(client, { runId, sourceName: input.sourceName, row });
       }
@@ -1216,6 +1228,20 @@ async function runInside(
     }
     if (syncAfter !== syncBefore) {
       throw new Error("Order import queued a Shopify stock push. The push stays off.");
+    }
+    if (input.mode === "dry_run") {
+      throw new DryRunRollback();
+    }
+  }).catch((error: unknown) => {
+    if (error instanceof DryRunRollback) return;
+    throw error;
+  });
+
+  if (input.mode === "apply") {
+    for (const row of planned) {
+      if (row.outcome === "error") {
+        await applyReview(client, { runId, sourceName: input.sourceName, row });
+      }
     }
   }
 
@@ -1622,7 +1648,11 @@ async function finishRun(
   const rowsImported = (report?.outcomes.imported ?? 0) + (report?.outcomes.imported_with_flag ?? 0) + (report?.outcomes.applied ?? 0);
   const rowsUnchanged = report?.outcomes.unchanged ?? 0;
   const rowsChanged = report?.outcomes.changed ?? 0;
-  const rowsToReview = (report?.outcomes.imported_with_flag ?? 0) + (report?.outcomes.changed ?? 0) + (report?.outcomes.review ?? 0);
+  const rowsToReview =
+    (report?.outcomes.imported_with_flag ?? 0) +
+    (report?.outcomes.changed ?? 0) +
+    (report?.outcomes.review ?? 0) +
+    (report?.outcomes.error ?? 0);
   const rowsError = report?.outcomes.error ?? 0;
   await client.query(
     `UPDATE import_runs
@@ -1705,10 +1735,23 @@ async function insertFailedRun(
     rowsUnchanged: 0,
     rowsChanged: 0,
     rowsToReview: 0,
-    rowsError: 0,
+    rowsError: 1,
     report: null,
     errorSummary: errorText(input.error),
   };
+}
+
+class DryRunRollback extends Error {
+  constructor() {
+    super("dry-run rollback");
+    this.name = "DryRunRollback";
+  }
+}
+
+function markOrderApplyFailed(row: PlannedOrderRow, error: string): void {
+  row.outcome = "error";
+  row.issueCodes = [APPLY_FAILED];
+  row.detail = applyFailedDetail(row.sheetRow, row.sourceKey, error);
 }
 
 export function orderImportUsage(kind: OrderImportKind): string {
@@ -1720,7 +1763,7 @@ export function orderImportUsage(kind: OrderImportKind): string {
       : "A blank Order # becomes an M- number. The re-run key is sheet_manual:r<row>.";
   return [
     `Usage: ${command} -- --file <path.csv|xlsx> [--apply] [--snapshot <YYYY-MM-DD>] [--source <name>] [--report-missing]`,
-    "Dry run is the default. It writes the run report only.",
+    "Dry run is the default. It applies inside a transaction, writes the report, and rolls the writes back.",
     `--apply writes customers, orders, order lines, and one status history row. ${writes}`,
     "A later run applies safe sheet changes to rows already imported. Courier and CN wait for the shipments import.",
     "History before opening-stock approval posts no stock. --report-missing lists keys absent from this file and deletes nothing.",

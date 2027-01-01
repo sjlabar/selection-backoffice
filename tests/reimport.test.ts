@@ -5,6 +5,7 @@ import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { Client } from "pg";
 import { loadLocalEnv } from "../scripts/load-env";
+import { tryImportSavepoint } from "../src/lib/import-apply";
 import { runOrderImport } from "../src/lib/import-orders";
 import { runShipmentImport } from "../src/lib/import-shipments";
 import { statusSteps } from "../src/lib/import-reapply";
@@ -313,6 +314,341 @@ describe("daily re-import", { skip: databaseUrl ? false : "DATABASE_URL is not s
        WHERE o.order_no = '#9307' AND h.to_status = 'delivered'`,
     );
     assert.equal(delivered.rows[0]?.day, "2027-01-04");
+  });
+});
+
+const MANUAL_HEADER =
+  "Date,Source,Order #,Customer Name,Phone,City,Product,SKU,Qty,Sale Amount,Advance Received,COD Amount,Payment Mode,Payment Received,Courier,CN/Tracking #,Status,Product Cost,Notes\n";
+
+function manualRow(fields: {
+  date?: string;
+  orderNo: string;
+  phone: string;
+  courier?: string;
+  cn?: string;
+  status: string;
+}): string {
+  return `${fields.date ?? "2026-12-20"},WhatsApp,${fields.orderNo},Example,${fields.phone},Lahore,EXAMPLE,SEL-9001A,1,1500,0,1500,COD,Pending,${fields.courier ?? ""},${fields.cn ?? ""},${fields.status},1650,EXAMPLE: reimport history\n`;
+}
+
+describe("same-day re-import status history", { skip: databaseUrl ? false : "DATABASE_URL is not set", concurrency: false }, () => {
+  const client = new Client({ connectionString: databaseUrl, application_name: "selection-reimport-history-test" });
+  let directory = "";
+
+  before(async () => {
+    await client.connect();
+    await client.query("BEGIN");
+    directory = await mkdtemp(path.join(tmpdir(), "reimport-history-"));
+  });
+
+  after(async () => {
+    await client.query("ROLLBACK");
+    await client.end();
+    if (directory) await rm(directory, { recursive: true, force: true });
+  });
+
+  async function writeOrders(name: string, body: string): Promise<string> {
+    const filePath = path.join(directory, name);
+    await writeFile(filePath, HEADER + body);
+    return filePath;
+  }
+
+  async function writeManual(name: string, body: string): Promise<string> {
+    const filePath = path.join(directory, name);
+    await writeFile(filePath, MANUAL_HEADER + body);
+    return filePath;
+  }
+
+  async function importOrders(
+    filePath: string,
+    sourceName: string,
+    snapshot: Date,
+    mode: "dry_run" | "apply" = "apply",
+    kind: "orders" | "manual" = "orders",
+  ) {
+    return runOrderImport(client, {
+      filePath,
+      kind,
+      mode,
+      sourceName,
+      example: true,
+      snapshotTakenAt: snapshot,
+      manageTransaction: false,
+    });
+  }
+
+  async function historyFor(orderNo: string) {
+    return client.query<{
+      status: string;
+      from_status: string | null;
+      to_status: string;
+      changed_at: string;
+      change_source: string;
+    }>(
+      `SELECT o.status::text AS status,
+              h.from_status::text AS from_status,
+              h.to_status::text AS to_status,
+              to_char(h.changed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') AS changed_at,
+              h.change_source
+       FROM orders o
+       JOIN order_status_history h ON h.order_id = o.id
+       WHERE o.order_no = $1
+       ORDER BY h.changed_at, h.id`,
+      [orderNo],
+    );
+  }
+
+  function assertChronological(rows: { changed_at: string; to_status: string; status: string }[], expected: string[]): void {
+    assert.deepEqual(
+      rows.map((item) => item.to_status),
+      expected,
+    );
+    assert.equal(rows.at(-1)?.status, expected.at(-1));
+    for (let i = 1; i < rows.length; i += 1) {
+      const previous = rows[i - 1];
+      const current = rows[i];
+      assert.ok(previous && current);
+      assert.equal(current.changed_at > previous.changed_at, true);
+    }
+  }
+
+  it("applies Orders confirmed in the afternoon to delivered on a date-only snapshot the same day", async () => {
+    const source = "EXAMPLE: orders afternoon delivered";
+    const first = await writeOrders(
+      "orders-afternoon-1.example.csv",
+      row({ date: "2026-12-20", orderNo: "#9501", phone: "03009501001", status: "Confirmed" }),
+    );
+    await importOrders(first, source, new Date("2027-01-01T15:48:00+05:00"));
+    const second = await writeOrders(
+      "orders-afternoon-2.example.csv",
+      row({
+        date: "2026-12-20",
+        orderNo: "#9501",
+        phone: "03009501001",
+        status: "Delivered",
+        courier: "M&P",
+        cn: "564152690000501",
+      }),
+    );
+    const dry = await importOrders(second, source, new Date("2027-01-01T00:00:00+05:00"), "dry_run");
+    assert.equal(dry.status, "finished");
+    assert.equal(dry.report?.outcomes.applied, 1);
+    assert.equal(dry.rowsError, 0);
+    const still = await client.query<{ status: string }>(`SELECT status::text AS status FROM orders WHERE order_no = '#9501'`);
+    assert.equal(still.rows[0]?.status, "confirmed");
+
+    const applied = await importOrders(second, source, new Date("2027-01-01T00:00:00+05:00"));
+    assert.equal(applied.status, "finished");
+    assert.equal(applied.report?.outcomes.applied, 1);
+    assert.equal(applied.rowsError, 0);
+    const history = await historyFor("#9501");
+    assert.equal(history.rows[0]?.status, "delivered");
+    assertChronological(history.rows, ["confirmed", "dispatched", "delivered"]);
+    assert.equal(history.rows.every((item) => item.change_source === "import"), true);
+
+    await runShipmentImport(client, {
+      filePath: second,
+      kind: "orders",
+      mode: "apply",
+      sourceName: `${source} / shipments`,
+      ordersSourceName: source,
+      example: true,
+      snapshotTakenAt: new Date("2027-01-01T00:00:00+05:00"),
+      manageTransaction: false,
+    });
+    const pnl = await client.query<{ month: string }>(
+      `SELECT to_char(e.month, 'YYYY-MM') AS month
+       FROM pnl_order_events e
+       JOIN orders o ON o.id = e.order_id
+       WHERE o.order_no = '#9501' AND e.to_status = 'delivered'`,
+    );
+    assert.equal(pnl.rows[0]?.month, "2027-01");
+  });
+
+  it("applies Manual Orders confirmed in the afternoon to delivered on a date-only snapshot the same day", async () => {
+    const source = "EXAMPLE: manual afternoon delivered";
+    const first = await writeManual(
+      "manual-afternoon-1.example.csv",
+      manualRow({ orderNo: "M-9502", phone: "03009501002", status: "Pending" }),
+    );
+    await importOrders(first, source, new Date("2027-01-01T15:48:00+05:00"), "apply", "manual");
+    const opened = await historyFor("M-9502");
+    assert.equal(opened.rows[0]?.to_status, "confirmed");
+    assert.equal(opened.rows[0]?.from_status, null);
+
+    const second = await writeManual(
+      "manual-afternoon-2.example.csv",
+      manualRow({ orderNo: "M-9502", phone: "03009501002", status: "Delivered", courier: "M&P", cn: "564152690000502" }),
+    );
+    const dry = await importOrders(second, source, new Date("2027-01-01T00:00:00+05:00"), "dry_run", "manual");
+    assert.equal(dry.status, "finished");
+    assert.equal(dry.rowsError, 0);
+    const still = await client.query<{ status: string }>(`SELECT status::text AS status FROM orders WHERE order_no = 'M-9502'`);
+    assert.equal(still.rows[0]?.status, "confirmed");
+
+    const applied = await importOrders(second, source, new Date("2027-01-01T00:00:00+05:00"), "apply", "manual");
+    assert.equal(applied.status, "finished");
+    assert.equal(applied.report?.outcomes.applied, 1);
+    const history = await historyFor("M-9502");
+    assert.equal(history.rows[0]?.status, "delivered");
+    assertChronological(history.rows, ["confirmed", "dispatched", "delivered"]);
+  });
+
+  it("walks Orders and Manual Orders confirmed to dispatched to delivered, then delivered to returned", async () => {
+    const orderSource = "EXAMPLE: orders walk";
+    const manualSource = "EXAMPLE: manual walk";
+    const orderFirst = await writeOrders(
+      "orders-walk-1.example.csv",
+      row({ date: "2026-12-21", orderNo: "#9503", phone: "03009501003", status: "Confirmed" }),
+    );
+    const manualFirst = await writeManual(
+      "manual-walk-1.example.csv",
+      manualRow({ date: "2026-12-21", orderNo: "M-9504", phone: "03009501004", status: "Pending" }),
+    );
+    await importOrders(orderFirst, orderSource, new Date("2027-01-01T15:48:00+05:00"));
+    await importOrders(manualFirst, manualSource, new Date("2027-01-01T15:48:00+05:00"), "apply", "manual");
+
+    const orderDispatched = await writeOrders(
+      "orders-walk-2.example.csv",
+      row({
+        date: "2026-12-21",
+        orderNo: "#9503",
+        phone: "03009501003",
+        status: "Dispatched",
+        courier: "M&P",
+        cn: "564152690000503",
+      }),
+    );
+    const manualDispatched = await writeManual(
+      "manual-walk-2.example.csv",
+      manualRow({
+        date: "2026-12-21",
+        orderNo: "M-9504",
+        phone: "03009501004",
+        status: "Dispatched",
+        courier: "M&P",
+        cn: "564152690000504",
+      }),
+    );
+    await importOrders(orderDispatched, orderSource, new Date("2027-01-01T00:00:00+05:00"));
+    await importOrders(manualDispatched, manualSource, new Date("2027-01-01T00:00:00+05:00"), "apply", "manual");
+    assertChronological((await historyFor("#9503")).rows, ["confirmed", "dispatched"]);
+    assertChronological((await historyFor("M-9504")).rows, ["confirmed", "dispatched"]);
+
+    const orderDelivered = await writeOrders(
+      "orders-walk-3.example.csv",
+      row({
+        date: "2026-12-21",
+        orderNo: "#9503",
+        phone: "03009501003",
+        status: "Delivered",
+        courier: "M&P",
+        cn: "564152690000503",
+      }),
+    );
+    const manualDelivered = await writeManual(
+      "manual-walk-3.example.csv",
+      manualRow({
+        date: "2026-12-21",
+        orderNo: "M-9504",
+        phone: "03009501004",
+        status: "Delivered",
+        courier: "M&P",
+        cn: "564152690000504",
+      }),
+    );
+    await importOrders(orderDelivered, orderSource, new Date("2027-01-01T18:00:00+05:00"));
+    await importOrders(manualDelivered, manualSource, new Date("2027-01-01T18:00:00+05:00"), "apply", "manual");
+    assertChronological((await historyFor("#9503")).rows, ["confirmed", "dispatched", "delivered"]);
+    assertChronological((await historyFor("M-9504")).rows, ["confirmed", "dispatched", "delivered"]);
+
+    const orderReturned = await writeOrders(
+      "orders-walk-4.example.csv",
+      row({
+        date: "2026-12-21",
+        orderNo: "#9503",
+        phone: "03009501003",
+        status: "Returned",
+        courier: "M&P",
+        cn: "564152690000503",
+      }),
+    );
+    const manualReturned = await writeManual(
+      "manual-walk-4.example.csv",
+      manualRow({
+        date: "2026-12-21",
+        orderNo: "M-9504",
+        phone: "03009501004",
+        status: "Returned",
+        courier: "M&P",
+        cn: "564152690000504",
+      }),
+    );
+    await importOrders(orderReturned, orderSource, new Date("2027-01-01T00:00:00+05:00"));
+    await importOrders(manualReturned, manualSource, new Date("2027-01-01T00:00:00+05:00"), "apply", "manual");
+    assertChronological((await historyFor("#9503")).rows, ["confirmed", "dispatched", "delivered", "returned"]);
+    assertChronological((await historyFor("M-9504")).rows, ["confirmed", "dispatched", "delivered", "returned"]);
+  });
+
+  it("keeps a staff-confirmed order when the sheet later says delivered", async () => {
+    const source = "EXAMPLE: staff stays";
+    const first = await writeOrders(
+      "staff-1.example.csv",
+      row({ orderNo: "#9505", phone: "03009501005", status: "Placed" }),
+    );
+    await importOrders(first, source, new Date("2027-01-01T15:48:00+05:00"));
+    const actor = await client.query<{ id: string }>(
+      `SELECT id::text AS id FROM users WHERE email = 'dispatch.placeholder@selection.pk'`,
+    );
+    const order = await client.query<{ id: string }>(`SELECT id::text AS id FROM orders WHERE order_no = '#9505'`);
+    await client.query(`SELECT confirm_order($1::bigint, $2::bigint)`, [order.rows[0]?.id, actor.rows[0]?.id]);
+    const second = await writeOrders(
+      "staff-2.example.csv",
+      row({ orderNo: "#9505", phone: "03009501005", status: "Delivered", courier: "M&P", cn: "564152690000505" }),
+    );
+    const skipped = await importOrders(second, source, new Date("2027-01-01T00:00:00+05:00"));
+    assert.equal(skipped.report?.outcomes.skipped_for_review, 1);
+    const stored = await client.query<{ status: string }>(`SELECT status::text AS status FROM orders WHERE order_no = '#9505'`);
+    assert.equal(stored.rows[0]?.status, "confirmed");
+  });
+
+  it("rolls back one failing apply savepoint and leaves the next row writable", async () => {
+    const failed = await tryImportSavepoint(client, "isolate_row", async () => {
+      await client.query(
+        `INSERT INTO orders (
+           order_no, channel, ship_name, ship_phone, ship_city,
+           order_date, status, sale_amount, payment_mode, notes
+         ) VALUES (
+           '#9506', 'manual', 'Isolate Example', '03009501006', 'Lahore',
+           DATE '2026-12-20', 'placed', 1500, 'cod', 'EXAMPLE: isolate fail'
+         )`,
+      );
+      throw new Error("forced apply failure for #9506");
+    });
+    assert.equal(failed.ok, false);
+    if (!failed.ok) assert.match(failed.error, /forced apply failure for #9506/);
+    const missing = await client.query(`SELECT 1 FROM orders WHERE order_no = '#9506'`);
+    assert.equal(missing.rowCount, 0);
+
+    const kept = await tryImportSavepoint(client, "isolate_row", async () => {
+      await client.query(
+        `INSERT INTO orders (
+           order_no, channel, ship_name, ship_phone, ship_city,
+           order_date, status, sale_amount, payment_mode, notes
+         ) VALUES (
+           '#9507', 'manual', 'Isolate Example', '03009501007', 'Lahore',
+           DATE '2026-12-20', 'placed', 1500, 'cod', 'EXAMPLE: isolate keep'
+         )`,
+      );
+      await client.query(
+        `INSERT INTO order_status_history (order_id, from_status, to_status, change_source, source_detail)
+         SELECT id, NULL, 'placed', 'import', 'EXAMPLE: isolate keep'
+         FROM orders WHERE order_no = '#9507'`,
+      );
+    });
+    assert.equal(kept.ok, true);
+    const stored = await client.query<{ status: string }>(`SELECT status::text AS status FROM orders WHERE order_no = '#9507'`);
+    assert.equal(stored.rows[0]?.status, "placed");
   });
 });
 
