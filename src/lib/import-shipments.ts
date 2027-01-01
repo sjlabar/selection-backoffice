@@ -40,6 +40,8 @@ import {
   type OrderSheetRow,
 } from "@/lib/import-orders";
 import type { SheetOrderStatus } from "@/lib/sheet-status";
+import { refreshImportedDatesForOrders } from "@/lib/import-dates";
+import { reportMissingFromSheet, updateLinkHashes } from "@/lib/import-reapply";
 import { ImportFileError, readLocalExport } from "@/lib/spreadsheet";
 
 const ISSUE_DETAIL: Record<string, string> = {
@@ -56,8 +58,14 @@ const ISSUE_DETAIL: Record<string, string> = {
   order_already_shipped: "This order already has an active shipment. A second parcel was not created.",
   cn_pattern_warning: "The CN does not match this courier's usual pattern. It was imported anyway. The pattern is a warning.",
   changed_since_last_import:
-    "This source key was imported before with different cell values. The stored shipment was left as it is.",
+    "This source key was imported before with different cell values. A new CN creates the parcel. A CN correction updates an unsettled import parcel that has no API tracking or booking. Other changes stay on this review list.",
   courier_without_cn: "The courier is filled and the CN is blank, and the order is not dispatched. No shipment was created.",
+  cn_locked:
+    "The CN changed, but the parcel is settled or already has API tracking or booking data. The stored CN was left as it is.",
+  human_edited:
+    "A person already booked, tracked, or settled this parcel in the app. The sheet change was not applied.",
+  missing_from_sheet:
+    "This source key was imported earlier and is not in this sheet export. The stored row was left as it is. Nothing was deleted.",
 };
 
 type FlagReason = "duplicate_cn" | "unknown_courier" | "cn_without_courier" | "missing_cn";
@@ -79,6 +87,15 @@ export type CourierRecord = {
   accounts: { id: string; prefix: string | null }[];
 };
 
+export type StoredShipment = {
+  shipmentId: string;
+  orderId: string;
+  cn: string | null;
+  courierCode: string | null;
+  bookingSource: string;
+  locked: boolean;
+};
+
 export type ShipmentPlanExisting = {
   kind: OrderImportKind;
   example: boolean;
@@ -87,6 +104,7 @@ export type ShipmentPlanExisting = {
   couriersByCode: ReadonlyMap<string, CourierRecord>;
   takenCn: ReadonlySet<string>;
   ordersWithShipment: ReadonlySet<string>;
+  storedShipments?: ReadonlyMap<string, StoredShipment>;
 };
 
 export type PlannedShipmentRow = {
@@ -141,6 +159,7 @@ export type RunShipmentImportOptions = {
   snapshotTakenAt?: Date;
   example?: boolean;
   sheetName?: string;
+  reportMissing?: boolean;
   manageTransaction?: boolean;
 };
 
@@ -205,15 +224,63 @@ export function planShipmentSheet(rows: OrderSheetRow[], existing: ShipmentPlanE
     const order = existing.ordersBySourceKey.get(sourceKey) ?? null;
     const plannedRow = blankPlan(row, existing.kind, sourceKey, order);
     const previous = existing.links.get(sourceKey);
-    if (previous !== undefined) {
-      plannedRow.outcome = previous === plannedRow.contentSha256 ? "unchanged" : "changed";
-      plannedRow.issueCodes = plannedRow.outcome === "changed" ? ["changed_since_last_import"] : [];
-      plannedRow.detail = detailFor(plannedRow.issueCodes);
+    if (previous !== undefined && previous === plannedRow.contentSha256) {
+      plannedRow.outcome = "unchanged";
+      plannedRow.issueCodes = [];
+      plannedRow.detail = null;
+      plannedRow.orderNo = order?.orderNo ?? plannedRow.orderNo;
+      planned.push(plannedRow);
+      continue;
+    }
+    const stored = order ? existing.storedShipments?.get(order.orderId) : undefined;
+    if (previous !== undefined && previous !== plannedRow.contentSha256 && stored) {
+      plannedRow.cnNorm = normalizeCn(plannedRow.cn);
+      const mapped = mapCourierText(plannedRow.courier);
+      plannedRow.orderId = stored.orderId;
+      if (stored.locked) {
+        plannedRow.outcome = "changed";
+        plannedRow.issueCodes = ["changed_since_last_import", "human_edited"];
+        plannedRow.detail = ISSUE_DETAIL.human_edited;
+      } else if (plannedRow.cnNorm && stored.cn && plannedRow.cnNorm !== stored.cn) {
+        const courierCode = mapped.kind === "courier" ? mapped.code : stored.courierCode;
+        const key = courierCode && plannedRow.cnNorm ? cnKey(courierCode, plannedRow.cnNorm) : null;
+        if (key && claimed.has(key) && stored.cn !== plannedRow.cnNorm) {
+          plannedRow.outcome = "changed";
+          plannedRow.issueCodes = ["duplicate_cn"];
+          plannedRow.detail = detailFor(plannedRow.issueCodes);
+        } else {
+          plannedRow.outcome = "applied";
+          plannedRow.issueCodes = [];
+          plannedRow.detail = "CN correction";
+          plannedRow.courierCode = courierCode;
+          if (mapped.kind === "courier") {
+            const courier = existing.couriersByCode.get(mapped.code);
+            plannedRow.courierId = courier?.id ?? null;
+            plannedRow.accountId = courier ? pickCourierAccount(courier.accounts, plannedRow.cnNorm) : null;
+          }
+          if (key) claimed.add(key);
+        }
+      } else if (!stored.cn && plannedRow.cnNorm) {
+        plannedRow.outcome = "applied";
+        plannedRow.detail = "CN added";
+        plannedRow.cnPending = false;
+      } else {
+        plannedRow.outcome = "applied";
+        plannedRow.issueCodes = [];
+        plannedRow.detail = "Sheet text changed. The parcel CN is unchanged.";
+      }
       plannedRow.orderNo = order?.orderNo ?? plannedRow.orderNo;
       planned.push(plannedRow);
       continue;
     }
     decide(plannedRow, row, order, existing, claimed);
+    if (previous !== undefined && previous !== plannedRow.contentSha256) {
+      plannedRow.outcome = plannedRow.outcome === "imported" || plannedRow.outcome === "imported_with_flag" ? "applied" : "changed";
+      if (plannedRow.outcome === "changed" && plannedRow.issueCodes.length === 0) {
+        plannedRow.issueCodes = ["changed_since_last_import"];
+        plannedRow.detail = detailFor(plannedRow.issueCodes);
+      }
+    }
     planned.push(plannedRow);
   }
   return planned;
@@ -414,7 +481,7 @@ function finishReview(plannedRow: PlannedShipmentRow): void {
 }
 
 export function buildShipmentReport(rows: PlannedShipmentRow[], kind: OrderImportKind): ShipmentImportReport {
-  const outcomes = { imported: 0, imported_with_flag: 0, unchanged: 0, changed: 0, review: 0, error: 0, no_parcel: 0 };
+  const outcomes = { imported: 0, imported_with_flag: 0, unchanged: 0, changed: 0, applied: 0, skipped_for_review: 0, review: 0, error: 0, no_parcel: 0 };
   const checks = emptyShipmentChecks();
   let sourceCod = 0;
   let importCod = 0;
@@ -423,6 +490,7 @@ export function buildShipmentReport(rows: PlannedShipmentRow[], kind: OrderImpor
 
   for (const row of rows) {
     outcomes[row.outcome] += 1;
+    if (row.outcome === "changed") outcomes.skipped_for_review += 1;
     for (const code of row.issueCodes) {
       if (code in checks) checks[code as keyof ShipmentImportChecks] += 1;
     }
@@ -487,7 +555,16 @@ export async function runShipmentImport(client: SqlClient, options: RunShipmentI
   try {
     await client.query("SET TIME ZONE 'Asia/Karachi'");
     await client.query("SELECT pg_advisory_xact_lock($1::bigint)", [IMPORT_LOCK_KEY]);
-    const result = await runInside(client, { file, example, sourceName, ordersSourceName, snapshot, mode, kind });
+    const result = await runInside(client, {
+      file,
+      example,
+      sourceName,
+      ordersSourceName,
+      snapshot,
+      mode,
+      kind,
+      reportMissing: options.reportMissing === true,
+    });
     if (own) await client.query("COMMIT");
     return result;
   } catch (error) {
@@ -517,6 +594,7 @@ async function runInside(
     snapshot: Date;
     mode: ImportMode;
     kind: OrderImportKind;
+    reportMissing: boolean;
   },
 ): Promise<ShipmentImportResult> {
   const startedBy = await actorId(client);
@@ -556,10 +634,29 @@ async function runInside(
     for (const row of planned) {
       if (row.outcome === "imported" || row.outcome === "imported_with_flag") {
         await applyShipment(client, { runId, sourceName: input.sourceName, row, example: input.example, startedBy });
+      } else if (row.outcome === "applied") {
+        const stored = row.orderId ? existing.storedShipments?.get(row.orderId) : undefined;
+        if (stored) {
+          await applyShipmentCorrection(client, { row, stored, snapshot: input.snapshot });
+          await updateLinkHashes(client, input.sourceName, row.sourceKey, row.contentSha256);
+        } else {
+          await applyShipment(client, { runId, sourceName: input.sourceName, row, example: input.example, startedBy });
+          await updateLinkHashes(client, input.sourceName, row.sourceKey, row.contentSha256);
+        }
       } else if (row.outcome === "review" || row.outcome === "changed") {
         await applyReview(client, { runId, sourceName: input.sourceName, row, example: input.example });
       }
     }
+    if (input.reportMissing) {
+      await reportMissingFromSheet(client, {
+        runId,
+        sourceName: input.sourceName,
+        area: "shipments",
+        seen: new Set(planned.map((row) => row.sourceKey)),
+      });
+    }
+    const touched = [...existing.ordersBySourceKey.values()].map((order) => order.orderId);
+    await refreshImportedDatesForOrders(client, touched);
     const stockAfter = await tableCount(client, "stock_movements");
     const sheetsAfter = await tableCount(client, "loadsheets");
     const couriersAfter = await tableCount(client, "couriers");
@@ -650,6 +747,37 @@ async function loadExisting(
      ORDER BY source_key, (target_table = 'shipments') DESC, id`,
     [sourceName],
   );
+  const storedRows = await client.query<{
+    order_id: string;
+    shipment_id: string;
+    cn: string | null;
+    courier_code: string | null;
+    booking_source: string;
+    locked: boolean;
+  }>(
+    `SELECT so.order_id::text AS order_id,
+            s.id::text AS shipment_id,
+            s.cn,
+            c.code AS courier_code,
+            s.booking_source::text AS booking_source,
+            (
+              s.booking_source IS DISTINCT FROM 'import'
+              OR s.last_tracking_sync_at IS NOT NULL
+              OR s.courier_booking_ref IS NOT NULL
+              OR EXISTS (
+                SELECT 1 FROM shipment_tracking_events AS e
+                WHERE e.shipment_id = s.id AND e.source IN ('api', 'manual')
+              )
+              OR EXISTS (
+                SELECT 1 FROM settlement_lines AS l
+                WHERE l.shipment_id = s.id AND NOT l.is_void
+              )
+            ) AS locked
+     FROM shipment_orders AS so
+     JOIN shipments AS s ON s.id = so.shipment_id
+     LEFT JOIN couriers AS c ON c.id = s.courier_id
+     WHERE so.is_active`,
+  );
 
   const ordersBySourceKey = new Map<string, LinkedOrder>();
   for (const row of orders.rows) {
@@ -687,6 +815,19 @@ async function loadExisting(
     couriersByCode,
     takenCn: new Set(taken.rows.map((row) => cnKey(canonicalCourierCode(row.code), row.cn))),
     ordersWithShipment: new Set(busy.rows.map((row) => row.order_id)),
+    storedShipments: new Map(
+      storedRows.rows.map((row) => [
+        row.order_id,
+        {
+          shipmentId: row.shipment_id,
+          orderId: row.order_id,
+          cn: row.cn,
+          courierCode: row.courier_code,
+          bookingSource: row.booking_source,
+          locked: row.locked,
+        },
+      ]),
+    ),
   };
 }
 
@@ -751,6 +892,44 @@ async function applyShipment(
       detail: ISSUE_DETAIL[issueCode] ?? row.detail,
       raw: reviewRaw(row),
     });
+  }
+}
+
+async function applyShipmentCorrection(
+  client: SqlClient,
+  input: { row: PlannedShipmentRow; stored: StoredShipment; snapshot: Date },
+): Promise<void> {
+  const cn = input.row.cnNorm;
+  if (cn && cn !== input.stored.cn) {
+    await client.query(
+      `UPDATE shipments
+       SET cn = $2,
+           cn_raw = $3,
+           cn_pending = false,
+           cn_added_at = coalesce(cn_added_at, $4::timestamptz),
+           courier_id = coalesce($5::bigint, courier_id),
+           courier_account_id = coalesce($6::bigint, courier_account_id),
+           courier_status_raw = coalesce($7, courier_status_raw)
+       WHERE id = $1::bigint`,
+      [
+        input.stored.shipmentId,
+        cn,
+        input.row.cn,
+        input.snapshot.toISOString(),
+        input.row.courierId,
+        input.row.accountId,
+        input.row.courierStatusRaw === "" ? null : input.row.courierStatusRaw,
+      ],
+    );
+    return;
+  }
+  if (!input.stored.cn && cn) {
+    await client.query(
+      `UPDATE shipments
+       SET cn = $2, cn_raw = $3, cn_pending = false, cn_added_at = $4::timestamptz
+       WHERE id = $1::bigint`,
+      [input.stored.shipmentId, cn, input.row.cn, input.snapshot.toISOString()],
+    );
   }
 }
 
@@ -868,7 +1047,7 @@ async function finishRun(
   },
 ): Promise<ShipmentImportResult> {
   const report = input.report;
-  const rowsImported = (report?.outcomes.imported ?? 0) + (report?.outcomes.imported_with_flag ?? 0);
+  const rowsImported = (report?.outcomes.imported ?? 0) + (report?.outcomes.imported_with_flag ?? 0) + (report?.outcomes.applied ?? 0);
   const rowsUnchanged = report?.outcomes.unchanged ?? 0;
   const rowsChanged = report?.outcomes.changed ?? 0;
   const rowsToReview = (report?.outcomes.imported_with_flag ?? 0) + (report?.outcomes.changed ?? 0) + (report?.outcomes.review ?? 0);
@@ -956,7 +1135,7 @@ async function insertFailedRun(
 
 export function shipmentImportUsage(): string {
   return [
-    "Usage: pnpm import:shipments -- --file <path.csv|xlsx> [--kind orders|manual] [--apply] [--snapshot <YYYY-MM-DD>] [--source <name>] [--orders-source <name>]",
+    "Usage: pnpm import:shipments -- --file <path.csv|xlsx> [--kind orders|manual] [--apply] [--snapshot <YYYY-MM-DD>] [--source <name>] [--orders-source <name>] [--report-missing]",
     "Dry run is the default. It writes the run report only.",
     "Orders is the default kind. Run it again with --kind manual for the Manual Orders export.",
     "--apply writes shipments and shipment links for rows whose orders are already imported. Duplicate CNs, Other, and a missing CN go to review. History sets the shipment status directly and posts no stock.",
@@ -973,6 +1152,7 @@ export type ShipmentCliArgs = {
   snapshotTakenAt?: Date;
   kind: OrderImportKind;
   sheetName?: string;
+  reportMissing?: boolean;
 };
 
 export function parseShipmentImportArgs(argv: string[]): { ok: true; args: ShipmentCliArgs } | { ok: false; error: string } {
@@ -983,6 +1163,7 @@ export function parseShipmentImportArgs(argv: string[]): { ok: true; args: Shipm
   let snapshot: string | undefined;
   let kind: OrderImportKind = "orders";
   let sheetName: string | undefined;
+  let reportMissing = false;
   let apply = false;
   let dryRun = false;
 
@@ -1034,6 +1215,10 @@ export function parseShipmentImportArgs(argv: string[]): { ok: true; args: Shipm
       sheetName = value;
       continue;
     }
+    if (token === "--report-missing") {
+      reportMissing = true;
+      continue;
+    }
     if (token === "--apply") {
       apply = true;
       continue;
@@ -1055,7 +1240,7 @@ export function parseShipmentImportArgs(argv: string[]): { ok: true; args: Shipm
     if (Number.isNaN(parsed.getTime())) return { ok: false, error: "--snapshot needs a date (YYYY-MM-DD) or an ISO time." };
     snapshotTakenAt = parsed;
   }
-  return { ok: true, args: { filePath, mode, sourceName, ordersSourceName, snapshotTakenAt, kind, sheetName } };
+  return { ok: true, args: { filePath, mode, sourceName, ordersSourceName, snapshotTakenAt, kind, sheetName, reportMissing } };
 }
 
 export function shipmentsExampleFilePath(): string {

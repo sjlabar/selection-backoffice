@@ -2,7 +2,7 @@
 
 export type ImportMode = "dry_run" | "apply";
 
-export type RowOutcome = "imported" | "imported_with_flag" | "unchanged" | "changed" | "review";
+export type RowOutcome = "imported" | "imported_with_flag" | "unchanged" | "changed" | "applied" | "review";
 
 // A row that is in the software already, or that this run writes.
 export function outcomeLanded(outcome: RowOutcome | "no_parcel"): boolean {
@@ -10,7 +10,8 @@ export function outcomeLanded(outcome: RowOutcome | "no_parcel"): boolean {
     outcome === "imported" ||
     outcome === "imported_with_flag" ||
     outcome === "unchanged" ||
-    outcome === "changed"
+    outcome === "changed" ||
+    outcome === "applied"
   );
 }
 
@@ -137,6 +138,7 @@ export type SkuImportReport = {
     imported_with_flag: number;
     unchanged: number;
     changed: number;
+    applied: number;
     review: number;
     error: number;
   };
@@ -205,6 +207,8 @@ export type OrderImportChecks = {
   advance_on_cod: number;
   cost_invalid: number;
   changed_since_last_import: number;
+  human_edited: number;
+  missing_from_sheet: number;
   old_business: number;
 };
 
@@ -238,6 +242,8 @@ export type OrderImportReport = {
     imported_with_flag: number;
     unchanged: number;
     changed: number;
+    applied: number;
+    skipped_for_review: number;
     review: number;
     error: number;
   };
@@ -288,6 +294,8 @@ export function emptyOrderChecks(): OrderImportChecks {
     advance_on_cod: 0,
     cost_invalid: 0,
     changed_since_last_import: 0,
+    human_edited: 0,
+    missing_from_sheet: 0,
     old_business: 0,
   };
 }
@@ -310,6 +318,9 @@ export type ShipmentImportChecks = {
   changed_since_last_import: number;
   no_parcel: number;
   courier_without_cn: number;
+  cn_locked: number;
+  human_edited: number;
+  missing_from_sheet: number;
 };
 
 export type ShipmentReviewRow = {
@@ -333,6 +344,8 @@ export type ShipmentImportReport = {
     imported_with_flag: number;
     unchanged: number;
     changed: number;
+    applied: number;
+    skipped_for_review: number;
     review: number;
     error: number;
     no_parcel: number;
@@ -363,6 +376,9 @@ export function emptyShipmentChecks(): ShipmentImportChecks {
     changed_since_last_import: 0,
     no_parcel: 0,
     courier_without_cn: 0,
+    cn_locked: 0,
+    human_edited: 0,
+    missing_from_sheet: 0,
   };
 }
 
@@ -409,6 +425,7 @@ export type ReturnImportReport = {
     imported_with_flag: number;
     unchanged: number;
     changed: number;
+    applied: number;
     review: number;
     error: number;
   };
@@ -490,6 +507,7 @@ export type OpeningStockReport = {
     imported_with_flag: number;
     unchanged: number;
     changed: number;
+    applied: number;
     review: number;
     error: number;
   };

@@ -45,6 +45,14 @@ import {
   type SheetOrderStatus,
   type SheetPaymentStatus,
 } from "@/lib/sheet-status";
+import { firstImportHistoryAt } from "@/lib/import-dates";
+import {
+  applyOrderReimport,
+  decideOrderReapply,
+  loadOrderSnapshots,
+  reportMissingFromSheet,
+  updateLinkHashes,
+} from "@/lib/import-reapply";
 import { ImportFileError, readLocalExport, type SheetRow } from "@/lib/spreadsheet";
 
 const EXAMPLE_NOTE = "EXAMPLE: not real Selection.pk data";
@@ -91,7 +99,11 @@ const ISSUE_DETAIL: Record<string, string> = {
   advance_on_cod: "Advance Received is set on a COD order. It is stored, and COD is sale minus that advance.",
   cost_invalid: "Product Cost is not a PKR amount. The line is imported with no cost snapshot.",
   changed_since_last_import:
-    "This source key was imported before with different cell values. The stored order, customer, and lines were left as they are.",
+    "This source key was imported before with different cell values. Safe sheet changes are applied. Anything a person changed in the app, and COD, sale, lines, or payment mode after dispatch or settlement, stays on this review list.",
+  human_edited:
+    "A person already changed this order in the app. The sheet change was not applied.",
+  missing_from_sheet:
+    "This source key was imported earlier and is not in this sheet export. The stored row was left as it is. Nothing was deleted.",
 };
 
 const SKU_ISSUE: Record<string, string> = {
@@ -261,6 +273,7 @@ export type RunOrderImportOptions = {
   snapshotTakenAt?: Date;
   example?: boolean;
   sheetName?: string;
+  reportMissing?: boolean;
   /** CLI commits. Tests pass false and roll the surrounding transaction back. */
   manageTransaction?: boolean;
 };
@@ -839,7 +852,9 @@ export function planOrderSheet(rows: OrderSheetRow[], existing: OrderPlanExistin
         plannedRow.outcome = "changed";
         plannedRow.issueCodes = ["changed_since_last_import"];
         plannedRow.detail = detailFor(plannedRow.issueCodes);
-        plannedRow.lines = [];
+        if (plannedRow.saleAmount !== null) {
+          plannedRow.lines = buildLines(row, plannedRow.saleAmount, existing).lines;
+        }
       }
       plannedRow.orderNo = existing.linkedOrderNos.get(plannedRow.sourceKey) ?? plannedRow.orderNo;
     } else if (plannedRow.outcome === "imported_with_flag") {
@@ -869,7 +884,7 @@ export function planOrderSheet(rows: OrderSheetRow[], existing: OrderPlanExistin
 }
 
 export function buildOrderReport(rows: PlannedOrderRow[], kind: OrderImportKind, ownParcels: ReadonlyMap<string, OrderParcel>): OrderImportReport {
-  const outcomes = { imported: 0, imported_with_flag: 0, unchanged: 0, changed: 0, review: 0, error: 0 };
+  const outcomes = { imported: 0, imported_with_flag: 0, unchanged: 0, changed: 0, applied: 0, skipped_for_review: 0, review: 0, error: 0 };
   const checks = emptyOrderChecks();
   let sourceSale = 0;
   let importSale = 0;
@@ -889,6 +904,7 @@ export function buildOrderReport(rows: PlannedOrderRow[], kind: OrderImportKind,
 
   for (const row of rows) {
     outcomes[row.outcome] += 1;
+    if (row.outcome === "changed") outcomes.skipped_for_review += 1;
     for (const code of row.issueCodes) {
       if (code in checks) checks[code as keyof OrderImportChecks] += 1;
     }
@@ -950,6 +966,7 @@ export function buildOrderReport(rows: PlannedOrderRow[], kind: OrderImportKind,
       row.cnNorm &&
       (row.outcome === "imported" ||
         row.outcome === "imported_with_flag" ||
+        row.outcome === "applied" ||
         (row.outcome === "unchanged" && row.storedOrder))
     ) {
       parcels.push({ sourceKey: row.sourceKey, orderNo: row.orderNo, courier: row.courier, cn: row.cnNorm });
@@ -1021,7 +1038,15 @@ export async function runOrderImport(client: SqlClient, options: RunOrderImportO
   try {
     await client.query("SET TIME ZONE 'Asia/Karachi'");
     await client.query("SELECT pg_advisory_xact_lock($1::bigint)", [IMPORT_LOCK_KEY]);
-    const result = await runInside(client, { file, example, sourceName, snapshot, mode, kind: options.kind });
+    const result = await runInside(client, {
+      file,
+      example,
+      sourceName,
+      snapshot,
+      mode,
+      kind: options.kind,
+      reportMissing: options.reportMissing === true,
+    });
     if (own) await client.query("COMMIT");
     return result;
   } catch (error) {
@@ -1050,6 +1075,7 @@ async function runInside(
     snapshot: Date;
     mode: ImportMode;
     kind: OrderImportKind;
+    reportMissing: boolean;
   },
 ): Promise<OrderImportResult> {
   const startedBy = await actorId(client);
@@ -1084,15 +1110,77 @@ async function runInside(
   const maps = await loadStatusMaps(client, sheetRows);
   const existing = await loadExisting(client, input.sourceName, input.mode);
   const planned = planOrderSheet(sheetRows, { ...existing, kind: input.kind, example: input.example }, maps);
-  const report = buildOrderReport(planned, input.kind, existing.ownParcels);
-
+  const snapshots = planned.some((row) => row.outcome === "changed")
+    ? await loadOrderSnapshots(client, input.sourceName)
+    : new Map();
+  for (const row of planned) {
+    if (row.outcome !== "changed") continue;
+    const decision = decideOrderReapply(row, snapshots.get(row.sourceKey));
+    if (decision.kind === "apply") {
+      row.outcome = "applied";
+      row.issueCodes = [];
+      row.detail = decision.reasons.join(", ");
+    } else if (decision.kind === "review") {
+      row.outcome = "changed";
+      row.issueCodes = decision.issueCodes;
+      row.detail = decision.detail;
+    }
+  }
   if (input.mode === "apply") {
     for (const row of planned) {
       if (row.outcome === "imported" || row.outcome === "imported_with_flag") {
-        await applyOrder(client, { runId, sourceName: input.sourceName, row, example: input.example, kind: input.kind, startedBy });
+        await applyOrder(client, {
+          runId,
+          sourceName: input.sourceName,
+          row,
+          example: input.example,
+          kind: input.kind,
+          startedBy,
+          snapshot: input.snapshot,
+        });
+      } else if (row.outcome === "applied") {
+        const stored = snapshots.get(row.sourceKey);
+        if (!stored) {
+          row.outcome = "changed";
+          await applyReview(client, { runId, sourceName: input.sourceName, row });
+          continue;
+        }
+        const decision = decideOrderReapply(row, stored);
+        if (decision.kind !== "apply") {
+          row.outcome = "changed";
+          row.issueCodes = decision.kind === "review" ? decision.issueCodes : ["changed_since_last_import"];
+          row.detail = decision.kind === "review" ? decision.detail : row.detail;
+          await applyReview(client, { runId, sourceName: input.sourceName, row });
+          continue;
+        }
+        const applied = await applyOrderReimport(client, {
+          runId,
+          sourceName: input.sourceName,
+          row,
+          stored,
+          decision,
+          snapshot: input.snapshot,
+          startedBy,
+          example: input.example,
+        });
+        if (applied.fullyApplied) {
+          await updateLinkHashes(client, input.sourceName, row.sourceKey, row.contentSha256);
+        } else {
+          row.issueCodes = ["changed_since_last_import"];
+          row.detail = applied.reviewDetail;
+          await applyReview(client, { runId, sourceName: input.sourceName, row });
+        }
       } else if (row.outcome === "review" || row.outcome === "changed") {
         await applyReview(client, { runId, sourceName: input.sourceName, row });
       }
+    }
+    if (input.reportMissing) {
+      await reportMissingFromSheet(client, {
+        runId,
+        sourceName: input.sourceName,
+        area: "orders",
+        seen: new Set(planned.map((row) => row.sourceKey)),
+      });
     }
     await client.query(`
       UPDATE orders AS replacement
@@ -1112,7 +1200,16 @@ async function runInside(
     const cnReviewAfter = await tableCount(client, "shipment_cn_review");
     const syncAfter = await tableCount(client, "shopify_inventory_sync");
     if (stockAfter !== stockBefore) {
-      throw new Error("Order import posted a stock movement. History imports do not move stock.");
+      const unexpected = await client.query<{ n: number }>(
+        `SELECT count(*)::int AS n
+         FROM stock_movements
+         WHERE created_at >= (SELECT started_at FROM import_runs WHERE id = $1::bigint)
+           AND movement_type IS DISTINCT FROM 'sale_dispatch'`,
+        [runId],
+      );
+      if ((unexpected.rows[0]?.n ?? 0) > 0 || stockAfter < stockBefore) {
+        throw new Error("Order import posted a stock movement. History imports do not move stock.");
+      }
     }
     if (shipmentsAfter !== shipmentsBefore || cnReviewAfter !== cnReviewBefore) {
       throw new Error("Order import wrote a shipment. Courier and CN wait for the shipments import.");
@@ -1122,12 +1219,13 @@ async function runInside(
     }
   }
 
+  const finishedReport = buildOrderReport(planned, input.kind, existing.ownParcels);
   return finishRun(client, {
     runId,
     mode: input.mode,
     sourceName: input.sourceName,
     status: "finished",
-    report,
+    report: finishedReport,
     errorSummary: null,
     rowsRead: planned.length,
   });
@@ -1272,6 +1370,7 @@ async function applyOrder(
     example: boolean;
     kind: OrderImportKind;
     startedBy: string | null;
+    snapshot: Date;
   },
 ): Promise<void> {
   const row = input.row;
@@ -1332,10 +1431,10 @@ async function applyOrder(
   if (customerId) await insertLink(client, input, row.sourceKey, "customers", customerId);
 
   const history = await client.query<{ id: string }>(
-    `INSERT INTO order_status_history (order_id, from_status, to_status, change_source, source_detail, changed_by)
-     VALUES ($1, NULL, $2, 'import', $3, $4)
+    `INSERT INTO order_status_history (order_id, from_status, to_status, change_source, source_detail, changed_by, changed_at)
+     VALUES ($1, NULL, $2, 'import', $3, $4, $5::timestamptz)
      RETURNING id::text AS id`,
-    [orderId, row.status, blankToNull(row.stageSource), input.startedBy],
+    [orderId, row.status, blankToNull(row.stageSource), input.startedBy, firstImportHistoryAt(row.status, row.orderDate ?? "", input.snapshot)],
   );
   const historyId = history.rows[0]?.id;
   if (!historyId) throw new Error(`Order ${row.orderNo} has no status history.`);
@@ -1520,7 +1619,7 @@ async function finishRun(
   },
 ): Promise<OrderImportResult> {
   const report = input.report;
-  const rowsImported = (report?.outcomes.imported ?? 0) + (report?.outcomes.imported_with_flag ?? 0);
+  const rowsImported = (report?.outcomes.imported ?? 0) + (report?.outcomes.imported_with_flag ?? 0) + (report?.outcomes.applied ?? 0);
   const rowsUnchanged = report?.outcomes.unchanged ?? 0;
   const rowsChanged = report?.outcomes.changed ?? 0;
   const rowsToReview = (report?.outcomes.imported_with_flag ?? 0) + (report?.outcomes.changed ?? 0) + (report?.outcomes.review ?? 0);
@@ -1620,10 +1719,11 @@ export function orderImportUsage(kind: OrderImportKind): string {
       ? "Orders are keyed by Order #. A Shopify order id or a channel plus external ref also blocks a second copy."
       : "A blank Order # becomes an M- number. The re-run key is sheet_manual:r<row>.";
   return [
-    `Usage: ${command} -- --file <path.csv|xlsx> [--apply] [--snapshot <YYYY-MM-DD>] [--source <name>]`,
+    `Usage: ${command} -- --file <path.csv|xlsx> [--apply] [--snapshot <YYYY-MM-DD>] [--source <name>] [--report-missing]`,
     "Dry run is the default. It writes the run report only.",
     `--apply writes customers, orders, order lines, and one status history row. ${writes}`,
-    "Courier and CN are not imported. History imports do not post stock movements.",
+    "A later run applies safe sheet changes to rows already imported. Courier and CN wait for the shipments import.",
+    "History before opening-stock approval posts no stock. --report-missing lists keys absent from this file and deletes nothing.",
     "The file has to be a local export. This command does not connect to Google Sheets, Shopify, or a courier portal.",
     `Example: ${command} -- --file ${file}`,
   ].join("\n");

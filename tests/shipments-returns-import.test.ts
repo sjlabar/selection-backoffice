@@ -554,7 +554,8 @@ describe("shipment and return import runs", { skip: databaseUrl ? false : "DATAB
       example: true,
       manageTransaction: false,
     });
-    assert.equal(changed.rowsChanged, 1);
+    assert.equal(changed.rowsChanged, 0);
+    assert.equal(changed.report?.outcomes.applied, 1);
     const still = await client.query<{ cn: string }>(
       `SELECT s.cn FROM shipments AS s
        JOIN shipment_orders AS so ON so.shipment_id = s.id

@@ -1,5 +1,6 @@
 import { Client } from "pg";
 import { parseShipmentImportArgs, runShipmentImport, shipmentImportUsage } from "../src/lib/import-shipments";
+
 import { requireDatabaseUrl } from "./load-env";
 
 async function main(): Promise<void> {
@@ -19,7 +20,7 @@ async function main(): Promise<void> {
     const result = await runShipmentImport(client, parsed.args);
     console.log(`run ${result.runId}  ${result.mode}  ${result.status}  ${result.sourceName}`);
     console.log(
-      `read ${result.rowsRead}  imported ${result.rowsImported}  unchanged ${result.rowsUnchanged}  changed ${result.rowsChanged}  review ${result.rowsToReview}  error ${result.rowsError}`,
+      `read ${result.rowsRead}  imported ${result.rowsImported}  applied ${result.report?.outcomes.applied ?? 0}  skipped-for-review ${result.report?.outcomes.skipped_for_review ?? result.rowsChanged}  unchanged ${result.rowsUnchanged}  changed ${result.rowsChanged}  review ${result.rowsToReview}  error ${result.rowsError}`,
     );
     if (result.report) {
       console.log(
