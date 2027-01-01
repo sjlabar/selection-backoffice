@@ -41,6 +41,12 @@ import {
 } from "@/lib/import-orders";
 import type { SheetOrderStatus } from "@/lib/sheet-status";
 import { refreshImportedDatesForOrders } from "@/lib/import-dates";
+import {
+  APPLY_FAILED,
+  applyFailedDetail,
+  tryImportSavepoint,
+  withImportSavepoint,
+} from "@/lib/import-apply";
 import { reportMissingFromSheet, updateLinkHashes } from "@/lib/import-reapply";
 import { ImportFileError, readLocalExport } from "@/lib/spreadsheet";
 
@@ -507,7 +513,7 @@ export function buildShipmentReport(rows: PlannedShipmentRow[], kind: OrderImpor
       else bucket.gap_keys.push({ source_key: row.sourceKey, order_no: row.orderNo });
       byCourier.set(courier, bucket);
     }
-    if (row.outcome === "imported_with_flag" || row.outcome === "changed" || row.outcome === "review") {
+    if (row.outcome === "imported_with_flag" || row.outcome === "changed" || row.outcome === "review" || row.outcome === "error") {
       reviewRows.push({
         sheetRow: row.sheetRow,
         sourceKey: row.sourceKey,
@@ -628,21 +634,26 @@ async function runInside(
   const sheetRows = orderRowsFromSheet(input.file.rows, headers, input.kind);
   const existing = await loadExisting(client, input.sourceName, input.ordersSourceName, input.kind, input.example);
   const planned = planShipmentSheet(sheetRows, existing);
-  const report = buildShipmentReport(planned, input.kind);
 
-  if (input.mode === "apply") {
+  await withImportSavepoint(client, "shipment_import_writes", async () => {
     for (const row of planned) {
       if (row.outcome === "imported" || row.outcome === "imported_with_flag") {
-        await applyShipment(client, { runId, sourceName: input.sourceName, row, example: input.example, startedBy });
+        const applied = await tryImportSavepoint(client, "shipment_import_row", async () => {
+          await applyShipment(client, { runId, sourceName: input.sourceName, row, example: input.example, startedBy });
+        });
+        if (!applied.ok) markShipmentApplyFailed(row, applied.error);
       } else if (row.outcome === "applied") {
         const stored = row.orderId ? existing.storedShipments?.get(row.orderId) : undefined;
-        if (stored) {
-          await applyShipmentCorrection(client, { row, stored, snapshot: input.snapshot });
-          await updateLinkHashes(client, input.sourceName, row.sourceKey, row.contentSha256);
-        } else {
-          await applyShipment(client, { runId, sourceName: input.sourceName, row, example: input.example, startedBy });
-          await updateLinkHashes(client, input.sourceName, row.sourceKey, row.contentSha256);
-        }
+        const applied = await tryImportSavepoint(client, "shipment_import_row", async () => {
+          if (stored) {
+            await applyShipmentCorrection(client, { row, stored, snapshot: input.snapshot });
+            await updateLinkHashes(client, input.sourceName, row.sourceKey, row.contentSha256);
+          } else {
+            await applyShipment(client, { runId, sourceName: input.sourceName, row, example: input.example, startedBy });
+            await updateLinkHashes(client, input.sourceName, row.sourceKey, row.contentSha256);
+          }
+        });
+        if (!applied.ok) markShipmentApplyFailed(row, applied.error);
       } else if (row.outcome === "review" || row.outcome === "changed") {
         await applyReview(client, { runId, sourceName: input.sourceName, row, example: input.example });
       }
@@ -673,8 +684,23 @@ async function runInside(
     if (syncAfter !== syncBefore) {
       throw new Error("Shipment import queued a Shopify stock push. The push stays off.");
     }
+    if (input.mode === "dry_run") {
+      throw new DryRunRollback();
+    }
+  }).catch((error: unknown) => {
+    if (error instanceof DryRunRollback) return;
+    throw error;
+  });
+
+  if (input.mode === "apply") {
+    for (const row of planned) {
+      if (row.outcome === "error") {
+        await applyReview(client, { runId, sourceName: input.sourceName, row, example: input.example });
+      }
+    }
   }
 
+  const report = buildShipmentReport(planned, input.kind);
   return finishRun(client, {
     runId,
     mode: input.mode,
@@ -1050,7 +1076,11 @@ async function finishRun(
   const rowsImported = (report?.outcomes.imported ?? 0) + (report?.outcomes.imported_with_flag ?? 0) + (report?.outcomes.applied ?? 0);
   const rowsUnchanged = report?.outcomes.unchanged ?? 0;
   const rowsChanged = report?.outcomes.changed ?? 0;
-  const rowsToReview = (report?.outcomes.imported_with_flag ?? 0) + (report?.outcomes.changed ?? 0) + (report?.outcomes.review ?? 0);
+  const rowsToReview =
+    (report?.outcomes.imported_with_flag ?? 0) +
+    (report?.outcomes.changed ?? 0) +
+    (report?.outcomes.review ?? 0) +
+    (report?.outcomes.error ?? 0);
   const rowsError = report?.outcomes.error ?? 0;
   await client.query(
     `UPDATE import_runs
@@ -1127,16 +1157,29 @@ async function insertFailedRun(
     rowsUnchanged: 0,
     rowsChanged: 0,
     rowsToReview: 0,
-    rowsError: 0,
+    rowsError: 1,
     report: null,
     errorSummary: errorText(input.error),
   };
 }
 
+class DryRunRollback extends Error {
+  constructor() {
+    super("dry-run rollback");
+    this.name = "DryRunRollback";
+  }
+}
+
+function markShipmentApplyFailed(row: PlannedShipmentRow, error: string): void {
+  row.outcome = "error";
+  row.issueCodes = [APPLY_FAILED];
+  row.detail = applyFailedDetail(row.sheetRow, row.sourceKey, error);
+}
+
 export function shipmentImportUsage(): string {
   return [
     "Usage: pnpm import:shipments -- --file <path.csv|xlsx> [--kind orders|manual] [--apply] [--snapshot <YYYY-MM-DD>] [--source <name>] [--orders-source <name>] [--report-missing]",
-    "Dry run is the default. It writes the run report only.",
+    "Dry run is the default. It applies inside a transaction, writes the report, and rolls the writes back.",
     "Orders is the default kind. Run it again with --kind manual for the Manual Orders export.",
     "--apply writes shipments and shipment links for rows whose orders are already imported. Duplicate CNs, Other, and a missing CN go to review. History sets the shipment status directly and posts no stock.",
     "The file has to be a local export. This command does not connect to Google Sheets, Shopify, or a courier portal.",

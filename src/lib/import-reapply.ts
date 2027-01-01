@@ -1,5 +1,5 @@
 import type { SheetOrderStatus } from "@/lib/sheet-status";
-import { openingStockCutoverDone, runDateStamp } from "@/lib/import-dates";
+import { nextImportHistoryAt, openingStockCutoverDone, runDateStamp } from "@/lib/import-dates";
 import type { SqlClient } from "@/lib/import-run";
 import type { PlannedOrderLine, PlannedOrderRow } from "@/lib/import-orders";
 
@@ -355,7 +355,7 @@ export async function applyOrderReimport(
 
   await client.query(`SELECT set_config('selection.history_import', '1', true)`);
   for (const step of steps) {
-    const at = runDateStamp(input.snapshot);
+    const at = await nextImportHistoryAt(client, stored.orderId, runDateStamp(input.snapshot));
     await client.query(
       `INSERT INTO order_status_history (order_id, from_status, to_status, change_source, source_detail, changed_by, changed_at)
        VALUES ($1::bigint, $2::order_status, $3::order_status, 'import', $4, $5, $6::timestamptz)`,

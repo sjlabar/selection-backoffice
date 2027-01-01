@@ -17,17 +17,41 @@ export function firstImportHistoryAt(status: SheetOrderStatus, orderDate: string
   return runDateStamp(snapshot);
 }
 
+export async function nextImportHistoryAt(client: SqlClient, orderId: string, desired: string): Promise<string> {
+  const rows = await client.query<{ at: string }>(
+    `SELECT import_status_history_at($1::bigint, $2::timestamptz)::text AS at`,
+    [orderId, desired],
+  );
+  const at = rows.rows[0]?.at;
+  if (!at) throw new Error("The next status history timestamp was not computed.");
+  return at;
+}
+
 export async function refreshImportedDatesForOrders(client: SqlClient, orderIds: string[]): Promise<void> {
   if (orderIds.length === 0) return;
   await client.query(`SELECT set_config('selection.import_date_repair', '1', true)`);
   try {
     await client.query(
       `UPDATE order_status_history AS h
-       SET changed_at = CASE h.to_status
-         WHEN 'delivered' THEN imported_delivery_at(h.order_id)
-         WHEN 'returned' THEN imported_return_at(h.order_id)
-         ELSE h.changed_at
-       END
+       SET changed_at = GREATEST(
+         CASE h.to_status
+           WHEN 'delivered' THEN imported_delivery_at(h.order_id)
+           WHEN 'returned' THEN imported_return_at(h.order_id)
+           ELSE h.changed_at
+         END,
+         coalesce(
+           (
+             SELECT max(prev.changed_at) + interval '1 microsecond'
+             FROM order_status_history AS prev
+             WHERE prev.order_id = h.order_id AND prev.id <> h.id
+           ),
+           CASE h.to_status
+             WHEN 'delivered' THEN imported_delivery_at(h.order_id)
+             WHEN 'returned' THEN imported_return_at(h.order_id)
+             ELSE h.changed_at
+           END
+         )
+       )
        WHERE h.order_id = ANY ($1::bigint[])
          AND h.change_source = 'import'
          AND h.to_status IN ('delivered', 'returned')

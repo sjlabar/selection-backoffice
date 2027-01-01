@@ -21,6 +21,12 @@ import {
   type SqlClient,
 } from "@/lib/import-run";
 import { parseSheetDate } from "@/lib/sheet-status";
+import {
+  APPLY_FAILED,
+  applyFailedDetail,
+  tryImportSavepoint,
+  withImportSavepoint,
+} from "@/lib/import-apply";
 import { ImportFileError, readLocalExport, type SheetRow } from "@/lib/spreadsheet";
 
 const BATCH_NOTE = "History import of a returns scan export";
@@ -411,7 +417,7 @@ export function buildReturnReport(rows: PlannedReturnRow[]): ReturnImportReport 
     }
     if (row.opensQueue) queue += 1;
     if (row.marksReturned) marked += 1;
-    if (row.outcome === "imported_with_flag" || row.outcome === "changed" || row.outcome === "review") {
+    if (row.outcome === "imported_with_flag" || row.outcome === "changed" || row.outcome === "review" || row.outcome === "error") {
       reviewRows.push({
         sheetRow: row.sheetRow,
         sourceKey: row.sourceKey,
@@ -519,14 +525,16 @@ async function runInside(
   const sheetRows = returnRowsFromSheet(input.file.rows, headers);
   const existing = await loadExisting(client, input.sourceName);
   const planned = planReturnSheet(sheetRows, existing, input.snapshot.toISOString());
-  const report = buildReturnReport(planned);
 
-  if (input.mode === "apply") {
+  await withImportSavepoint(client, "return_import_writes", async () => {
     const batches = new Set<string>();
     for (const row of planned) {
       if (row.outcome === "imported" || row.outcome === "imported_with_flag") {
-        await applyReturn(client, { runId, sourceName: input.sourceName, row, example: input.example, startedBy });
-        if (row.batchNo) batches.add(row.batchNo);
+        const applied = await tryImportSavepoint(client, "return_import_row", async () => {
+          await applyReturn(client, { runId, sourceName: input.sourceName, row, example: input.example, startedBy });
+        });
+        if (!applied.ok) markReturnApplyFailed(row, applied.error);
+        else if (row.batchNo) batches.add(row.batchNo);
       } else if (row.outcome === "review" || row.outcome === "changed") {
         await applyReview(client, { runId, sourceName: input.sourceName, row });
       }
@@ -553,8 +561,23 @@ async function runInside(
     if (syncAfter !== syncBefore) {
       throw new Error("Returns import queued a Shopify stock push. The push stays off.");
     }
+    if (input.mode === "dry_run") {
+      throw new DryRunRollback();
+    }
+  }).catch((error: unknown) => {
+    if (error instanceof DryRunRollback) return;
+    throw error;
+  });
+
+  if (input.mode === "apply") {
+    for (const row of planned) {
+      if (row.outcome === "error") {
+        await applyReview(client, { runId, sourceName: input.sourceName, row });
+      }
+    }
   }
 
+  const report = buildReturnReport(planned);
   return finishRun(client, {
     runId,
     mode: input.mode,
@@ -800,7 +823,11 @@ async function finishRun(
   const rowsImported = (report?.outcomes.imported ?? 0) + (report?.outcomes.imported_with_flag ?? 0);
   const rowsUnchanged = report?.outcomes.unchanged ?? 0;
   const rowsChanged = report?.outcomes.changed ?? 0;
-  const rowsToReview = (report?.outcomes.imported_with_flag ?? 0) + (report?.outcomes.changed ?? 0) + (report?.outcomes.review ?? 0);
+  const rowsToReview =
+    (report?.outcomes.imported_with_flag ?? 0) +
+    (report?.outcomes.changed ?? 0) +
+    (report?.outcomes.review ?? 0) +
+    (report?.outcomes.error ?? 0);
   const rowsError = report?.outcomes.error ?? 0;
   await client.query(
     `UPDATE import_runs
@@ -877,16 +904,29 @@ async function insertFailedRun(
     rowsUnchanged: 0,
     rowsChanged: 0,
     rowsToReview: 0,
-    rowsError: 0,
+    rowsError: 1,
     report: null,
     errorSummary: errorText(input.error),
   };
 }
 
+class DryRunRollback extends Error {
+  constructor() {
+    super("dry-run rollback");
+    this.name = "DryRunRollback";
+  }
+}
+
+function markReturnApplyFailed(row: PlannedReturnRow, error: string): void {
+  row.outcome = "error";
+  row.issueCodes = [APPLY_FAILED];
+  row.detail = applyFailedDetail(row.sheetRow, row.sourceKey, error);
+}
+
 export function returnImportUsage(): string {
   return [
     "Usage: pnpm import:returns -- --file <path.csv|xlsx> [--apply] [--snapshot <YYYY-MM-DD>] [--source <name>]",
-    "Dry run is the default. It writes the run report only.",
+    "Dry run is the default. It applies inside a transaction, writes the report, and rolls the writes back.",
     "--apply writes return batches, scans, and receipts for CNs that match a shipment. Unmatched scans open the not-found queue. Condition is not on the sheet, so no stock is posted. Courier-returned parcels that are not in this file do not get a receipt.",
     "The file has to be a local export. This command does not connect to Google Sheets, Shopify, or a courier portal.",
     "Example: pnpm import:returns -- --file examples/returns-scan.example.csv",

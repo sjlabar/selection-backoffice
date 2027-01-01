@@ -27,6 +27,7 @@ export function outcomeLabel(outcome: string, mode: string): string {
   if (outcome === "changed") return "Changed since last import";
   if (outcome === "applied") return mode === "dry_run" ? "Would apply" : "Applied";
   if (outcome === "review") return "Review";
+  if (outcome === "error") return "Apply failed";
   return outcome;
 }
 
@@ -42,6 +43,8 @@ export function issueLabel(code: string): string {
       return "Duplicate SKU in the file";
     case "changed_since_last_import":
       return "Changed since last import";
+    case "apply_failed":
+      return "Apply failed";
     case "sku_already_exists":
       return "SKU already exists";
     case "blank_or_missing":

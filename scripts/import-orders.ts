@@ -19,7 +19,7 @@ async function main(): Promise<void> {
   try {
     const result = await runOrderImport(client, { ...parsed.args, kind: "orders" });
     printResult(result);
-    if (result.status !== "finished") process.exitCode = 1;
+    if (result.status !== "finished" || result.rowsError > 0) process.exitCode = 1;
   } finally {
     await client.end();
   }

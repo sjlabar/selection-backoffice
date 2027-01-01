@@ -2,7 +2,7 @@
 
 export type ImportMode = "dry_run" | "apply";
 
-export type RowOutcome = "imported" | "imported_with_flag" | "unchanged" | "changed" | "applied" | "review";
+export type RowOutcome = "imported" | "imported_with_flag" | "unchanged" | "changed" | "applied" | "review" | "error";
 
 // A row that is in the software already, or that this run writes.
 export function outcomeLanded(outcome: RowOutcome | "no_parcel"): boolean {
