@@ -315,6 +315,7 @@ export function buildSkuReport(rows: PlannedSkuRow[]): SkuImportReport {
     imported_with_flag: 0,
     unchanged: 0,
     changed: 0,
+    applied: 0,
     review: 0,
     error: 0,
   };

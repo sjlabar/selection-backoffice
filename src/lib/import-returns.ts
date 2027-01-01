@@ -377,7 +377,7 @@ function finishReview(plannedRow: PlannedReturnRow): void {
 }
 
 export function buildReturnReport(rows: PlannedReturnRow[]): ReturnImportReport {
-  const outcomes = { imported: 0, imported_with_flag: 0, unchanged: 0, changed: 0, review: 0, error: 0 };
+  const outcomes = { imported: 0, imported_with_flag: 0, unchanged: 0, changed: 0, applied: 0, review: 0, error: 0 };
   const checks = emptyReturnChecks();
   const reviewRows: ReturnReviewRow[] = [];
   let receipts = 0;

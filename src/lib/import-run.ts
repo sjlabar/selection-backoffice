@@ -43,6 +43,7 @@ export type SkuImportCliArgs = {
   sourceName?: string;
   snapshotTakenAt?: Date;
   sheetName?: string;
+  reportMissing?: boolean;
 };
 
 export function parseSkuImportArgs(argv: string[]): { ok: true; args: SkuImportCliArgs } | { ok: false; error: string } {
@@ -51,6 +52,7 @@ export function parseSkuImportArgs(argv: string[]): { ok: true; args: SkuImportC
   let sourceName: string | undefined;
   let snapshot: string | undefined;
   let sheetName: string | undefined;
+  let reportMissing = false;
   let apply = false;
   let dryRun = false;
 
@@ -92,6 +94,10 @@ export function parseSkuImportArgs(argv: string[]): { ok: true; args: SkuImportC
       sheetName = value;
       continue;
     }
+    if (token === "--report-missing") {
+      reportMissing = true;
+      continue;
+    }
     if (token === "--apply") {
       apply = true;
       continue;
@@ -114,7 +120,7 @@ export function parseSkuImportArgs(argv: string[]): { ok: true; args: SkuImportC
     snapshotTakenAt = parsed;
   }
 
-  return { ok: true, args: { filePath, mode, sourceName, snapshotTakenAt, sheetName } };
+  return { ok: true, args: { filePath, mode, sourceName, snapshotTakenAt, sheetName, reportMissing } };
 }
 
 function parseSnapshot(value: string): Date | null {

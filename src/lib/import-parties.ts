@@ -872,7 +872,16 @@ async function recordReviews(
 ): Promise<void> {
   for (const party of input.plan.parties) {
     if (party.outcome === "review" || party.outcome === "changed") {
-      await review(client, input, party.sourceKey, party.outcome === "changed" ? "changed_since_last_import" : "party_row", party.detail, party);
+      await review(
+        client,
+        input,
+        party.sourceKey,
+        party.outcome === "changed" ? "changed_since_last_import" : "party_row",
+        party.outcome === "changed"
+          ? (party.detail ?? "This party row changed since the last import. The stored party was left as it is.")
+          : party.detail,
+        party,
+      );
     }
   }
   for (const opening of input.plan.openings) {
@@ -882,14 +891,25 @@ async function recordReviews(
         input,
         opening.sourceKey,
         opening.outcome === "changed" ? "changed_since_last_import" : "opening_row",
-        opening.detail,
+        opening.outcome === "changed"
+          ? (opening.detail ?? "This opening row changed since the last import. The stored opening balance was left as it is.")
+          : opening.detail,
         opening,
       );
     }
   }
   for (const bill of input.plan.bills) {
     if (bill.outcome === "review" || bill.outcome === "changed") {
-      await review(client, input, bill.sourceKey, bill.outcome === "changed" ? "changed_since_last_import" : "bill_row", bill.detail, bill);
+      await review(
+        client,
+        input,
+        bill.sourceKey,
+        bill.outcome === "changed" ? "changed_since_last_import" : "bill_row",
+        bill.outcome === "changed"
+          ? (bill.detail ?? "This bill changed since the last import. The stored bill was left as it is.")
+          : bill.detail,
+        bill,
+      );
     } else if (bill.reviewStatus === "possible_duplicate") {
       await review(client, input, bill.sourceKey, "possible_duplicate", bill.detail, bill);
     }

@@ -25,6 +25,7 @@ export function outcomeLabel(outcome: string, mode: string): string {
   if (outcome === "imported_with_flag") return mode === "dry_run" ? "Would import, flagged" : "Imported, flagged";
   if (outcome === "unchanged") return "Unchanged";
   if (outcome === "changed") return "Changed since last import";
+  if (outcome === "applied") return mode === "dry_run" ? "Would apply" : "Applied";
   if (outcome === "review") return "Review";
   return outcome;
 }
