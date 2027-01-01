@@ -271,14 +271,14 @@ describe("daily re-import", { skip: databaseUrl ? false : "DATABASE_URL is not s
     );
     assert.equal(stamped.rows[0]?.month, "2026-09");
 
-    await client.query(`ALTER TABLE order_status_history DISABLE TRIGGER order_status_history_append_only`);
+    await client.query(`SELECT set_config('selection.import_date_repair', '1', true)`);
     await client.query(
       `UPDATE order_status_history AS h
        SET changed_at = timestamptz '2027-01-01 08:00:00+05'
        FROM orders AS o
        WHERE o.id = h.order_id AND o.order_no = '#9306'`,
     );
-    await client.query(`ALTER TABLE order_status_history ENABLE TRIGGER order_status_history_append_only`);
+    await client.query(`SELECT set_config('selection.import_date_repair', '', true)`);
     await client.query(`SELECT apply_imported_history_dates()`);
     const repaired = await client.query<{ month: string; pnl_month: string }>(
       `SELECT to_char(h.changed_at AT TIME ZONE 'Asia/Karachi', 'YYYY-MM') AS month,
@@ -313,5 +313,47 @@ describe("daily re-import", { skip: databaseUrl ? false : "DATABASE_URL is not s
        WHERE o.order_no = '#9307' AND h.to_status = 'delivered'`,
     );
     assert.equal(delivered.rows[0]?.day, "2027-01-04");
+  });
+});
+
+describe("history date repair lock", { skip: databaseUrl ? false : "DATABASE_URL is not set", concurrency: false }, () => {
+  it("lets another session insert status history while import dates are repaired", async () => {
+    const repair = new Client({ connectionString: databaseUrl, application_name: "selection-date-repair" });
+    const writer = new Client({ connectionString: databaseUrl, application_name: "selection-history-writer" });
+    await repair.connect();
+    await writer.connect();
+    try {
+      await repair.query("BEGIN");
+      await repair.query(`SELECT set_config('selection.import_date_repair', '1', true)`);
+      await repair.query(
+        `UPDATE order_status_history
+         SET changed_at = changed_at
+         WHERE id = (SELECT id FROM order_status_history ORDER BY id LIMIT 1)`,
+      );
+
+      await writer.query("BEGIN");
+      const inserted = await writer.query<{ id: string }>(
+        `INSERT INTO orders (
+           order_no, channel, ship_name, ship_phone, ship_city,
+           order_date, status, sale_amount, payment_mode, notes
+         ) VALUES (
+           '#9399', 'manual', 'Lock Example', '03009399001', 'Lahore',
+           DATE '2026-11-02', 'placed', 1000, 'cod', 'EXAMPLE: lock order'
+         )
+         RETURNING id::text AS id`,
+      );
+      const orderId = inserted.rows[0]?.id;
+      assert.ok(orderId);
+      await writer.query(
+        `INSERT INTO order_status_history (order_id, from_status, to_status, change_source, source_detail)
+         VALUES ($1::bigint, NULL, 'placed', 'import', 'EXAMPLE: concurrent history')`,
+        [orderId],
+      );
+      await writer.query("ROLLBACK");
+      await repair.query("ROLLBACK");
+    } finally {
+      await repair.end();
+      await writer.end();
+    }
   });
 });

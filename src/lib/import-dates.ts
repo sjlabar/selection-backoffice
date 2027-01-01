@@ -19,7 +19,7 @@ export function firstImportHistoryAt(status: SheetOrderStatus, orderDate: string
 
 export async function refreshImportedDatesForOrders(client: SqlClient, orderIds: string[]): Promise<void> {
   if (orderIds.length === 0) return;
-  await client.query(`ALTER TABLE order_status_history DISABLE TRIGGER order_status_history_append_only`);
+  await client.query(`SELECT set_config('selection.import_date_repair', '1', true)`);
   try {
     await client.query(
       `UPDATE order_status_history AS h
@@ -36,7 +36,7 @@ export async function refreshImportedDatesForOrders(client: SqlClient, orderIds:
       [orderIds],
     );
   } finally {
-    await client.query(`ALTER TABLE order_status_history ENABLE TRIGGER order_status_history_append_only`);
+    await client.query(`SELECT set_config('selection.import_date_repair', '', true)`);
   }
 
   await client.query(`SELECT set_config('selection.shipment_status_write', '1', true)`);

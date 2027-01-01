@@ -17,6 +17,45 @@
 -- still the best value.
 --
 -- Courier ageing and the home delivered-not-paid count read the same date.
+--
+-- Date repair must not DISABLE TRIGGER. ALTER TABLE takes AccessExclusiveLock
+-- on order_status_history until commit. A daily import holds that lock for the
+-- whole run, and a Shopify webhook that has already inserted the order then
+-- waits to insert history. If the importer is also waiting on that order
+-- number, the two sessions deadlock. Repair instead sets
+-- selection.import_date_repair and may change only changed_at.
+
+CREATE FUNCTION order_status_history_append_only() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog
+AS $$
+BEGIN
+  IF TG_OP = 'UPDATE'
+     AND current_setting('selection.import_date_repair', true) = '1'
+     AND NEW.id IS NOT DISTINCT FROM OLD.id
+     AND NEW.order_id IS NOT DISTINCT FROM OLD.order_id
+     AND NEW.from_status IS NOT DISTINCT FROM OLD.from_status
+     AND NEW.to_status IS NOT DISTINCT FROM OLD.to_status
+     AND NEW.change_source IS NOT DISTINCT FROM OLD.change_source
+     AND NEW.source_detail IS NOT DISTINCT FROM OLD.source_detail
+     AND NEW.changed_by IS NOT DISTINCT FROM OLD.changed_by
+  THEN
+    RETURN NEW;
+  END IF;
+  RAISE EXCEPTION 'order_status_history is append-only'
+    USING ERRCODE = '55000';
+END;
+$$;
+
+DROP TRIGGER order_status_history_append_only ON order_status_history;
+
+CREATE TRIGGER order_status_history_append_only
+  BEFORE UPDATE OR DELETE ON order_status_history
+  FOR EACH ROW
+  EXECUTE FUNCTION order_status_history_append_only();
+
+COMMENT ON FUNCTION order_status_history_append_only() IS
+  'History stays append-only. Date repair may change only changed_at, and only while selection.import_date_repair is 1.';
 
 -- Daily re-import writes Dispatched through order_status_history with
 -- change_source import. Live handover still requires a loadsheet. History
@@ -224,8 +263,9 @@ DECLARE
   v_track_or_statement boolean;
 BEGIN
   -- History is append-only in the app. This repair rewrites only the timestamp
-  -- on import-sourced delivered and returned rows.
-  ALTER TABLE order_status_history DISABLE TRIGGER order_status_history_append_only;
+  -- on import-sourced delivered and returned rows. A session flag, not
+  -- ALTER TABLE, so a concurrent Shopify insert is not blocked on AccessExclusiveLock.
+  PERFORM set_config('selection.import_date_repair', '1', true);
 
   FOR v_row IN
     SELECT h.id, h.order_id, h.to_status
@@ -252,7 +292,7 @@ BEGIN
     END IF;
   END LOOP;
 
-  ALTER TABLE order_status_history ENABLE TRIGGER order_status_history_append_only;
+  PERFORM set_config('selection.import_date_repair', '', true);
 
   PERFORM set_config('selection.shipment_status_write', '1', true);
   PERFORM set_config('selection.history_import', '1', true);
