@@ -41,3 +41,35 @@ export function readCourierCredentials(
     secrets: { ref, values, secretValues: Object.values(values) },
   };
 }
+
+// Documented prefix for M&P public tracking. No USERNAME or PASSWORD is read.
+export const MNP_PUBLIC_CREDENTIAL_REF = "MNP_PUBLIC";
+
+// Tracking may run without M&P API credentials. Booking still uses
+// readCourierCredentials and needs USERNAME and PASSWORD.
+export function readCourierTrackingCredentials(
+  code: string,
+  ref: string,
+  env: NodeJS.ProcessEnv,
+): { ok: true; secrets: CourierSecrets } | { ok: false; missing: string[] } {
+  const canonical = canonicalCourierCode(code);
+  if (canonical !== "mnp") return readCourierCredentials(code, ref, env);
+  if (!REF_NAME.test(ref)) return { ok: false, missing: [ref || "(blank credential ref)"] };
+
+  const username = env[`${ref}_USERNAME`]?.trim() ?? "";
+  const password = env[`${ref}_PASSWORD`]?.trim() ?? "";
+  if (username && password) {
+    return {
+      ok: true,
+      secrets: { ref, values: { USERNAME: username, PASSWORD: password }, secretValues: [username, password] },
+    };
+  }
+  if (username || password) {
+    const missing = [
+      username ? null : `${ref}_USERNAME`,
+      password ? null : `${ref}_PASSWORD`,
+    ].filter((name): name is string => name != null);
+    return { ok: false, missing };
+  }
+  return { ok: true, secrets: { ref, values: {}, secretValues: [] } };
+}

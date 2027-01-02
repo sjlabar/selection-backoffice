@@ -3,15 +3,15 @@ import { after, afterEach, before, describe, it } from "node:test";
 import { Client } from "pg";
 import { loadLocalEnv } from "../scripts/load-env";
 import { mapUnknownCourierStatus, syncCourierTracking } from "../src/lib/courier-sync";
-import { readCourierCredentials } from "../src/lib/couriers/credentials";
+import { MNP_PUBLIC_CREDENTIAL_REF, readCourierCredentials, readCourierTrackingCredentials } from "../src/lib/couriers/credentials";
 import { courierFetch } from "../src/lib/couriers/http";
 import { leopardsAdapter, LEOPARDS_TRACK_URL } from "../src/lib/couriers/leopards";
-import { mnpAdapter, MNP_TRACK_URL } from "../src/lib/couriers/mnp";
+import { mnpAdapter, MNP_PUBLIC_TRACK_URL, MNP_TRACK_URL } from "../src/lib/couriers/mnp";
 import { postexAdapter, POSTEX_TRACK_URL } from "../src/lib/couriers/postex";
 import { tcsAdapter, TCS_AUTH_URL, TCS_TRACK_URL } from "../src/lib/couriers/tcs";
 import { trackingAdapter } from "../src/lib/couriers/index";
 import { traxAdapter, TRAX_TRACK_URL } from "../src/lib/couriers/trax";
-import { parsePktTimestamp } from "../src/lib/couriers/time";
+import { parseMnpTimestamp, parsePktTimestamp } from "../src/lib/couriers/time";
 import type { CourierSecrets, TrackContext } from "../src/lib/couriers/types";
 
 loadLocalEnv();
@@ -86,6 +86,15 @@ describe("courier tracking adapters", () => {
     assert.equal(parsePktTimestamp("not a time"), null);
   });
 
+  it("reads M&P TransactionTime as month/day in Karachi", () => {
+    assert.equal(parseMnpTimestamp("12/26/2026 16:00:00")?.toISOString(), "2026-12-26T11:00:00.000Z");
+    assert.equal(parseMnpTimestamp("12/14/2026 17:35:47")?.toISOString(), "2026-12-14T12:35:47.000Z");
+    assert.equal(parseMnpTimestamp("02/20/2025 11:49:14")?.toISOString(), "2025-02-20T06:49:14.000Z");
+    assert.equal(parsePktTimestamp("12/26/2026 16:00:00"), null);
+    assert.equal(parseMnpTimestamp("01/02/2027 12:04:06")?.toISOString(), "2027-01-02T07:04:06.000Z");
+    assert.equal(parsePktTimestamp("01/02/2027 12:04:06")?.toISOString(), "2027-02-01T07:04:06.000Z");
+  });
+
   it("retries 429 and does not retry a 400", async () => {
     const waits: number[] = [];
     const { fetchImpl, calls } = createFetch((_call, index) =>
@@ -113,6 +122,15 @@ describe("courier tracking adapters", () => {
     const missing = readCourierCredentials("leopards", "LEOPARDS_EX", testEnv({ LEOPARDS_EX_API_KEY: "fixture-key" }));
     assert.equal(missing.ok, false);
     if (!missing.ok) assert.deepEqual(missing.missing, ["LEOPARDS_EX_API_PASSWORD"]);
+
+    const publicMode = readCourierTrackingCredentials("mnp", MNP_PUBLIC_CREDENTIAL_REF, testEnv());
+    assert.equal(publicMode.ok, true);
+    if (publicMode.ok) assert.deepEqual(publicMode.secrets.values, {});
+    const bookingStillNeedsSecrets = readCourierCredentials("mnp", MNP_PUBLIC_CREDENTIAL_REF, testEnv());
+    assert.equal(bookingStillNeedsSecrets.ok, false);
+    const half = readCourierTrackingCredentials("mnp", "MNP_18A675", testEnv({ MNP_18A675_USERNAME: "only-user" }));
+    assert.equal(half.ok, false);
+    if (!half.ok) assert.deepEqual(half.missing, ["MNP_18A675_PASSWORD"]);
   });
 
   it("tracks Leopards packets and does not book", async () => {
@@ -274,32 +292,143 @@ describe("courier tracking adapters", () => {
     assert.equal(TCS_TRACK_URL.includes("GetDynamicTrackDetail"), true);
   });
 
-  it("tracks an M&P history list", async () => {
+  it("tracks one M&P CN on the public endpoint when credentials are missing", async () => {
     const { fetchImpl, calls } = createFetch(() => ({
       status: 200,
-      body: JSON.stringify({
-        message: "Success",
-        shipment: {
-          originCity: "Lahore",
-          destinationCity: "Karachi",
-          trackingHistory: [
-            { trackingStatus: "Delivered", dateTime: "2026-11-13 15:00:00", location: "Karachi" },
+      body: JSON.stringify([
+        {
+          isSuccess: "true",
+          message: "Consignment Number Valid",
+          tracking_Details: [
+            {
+              ConsignmentNumber: "564152610002496",
+              OriginCity: "MULTAN",
+              DestinationCity: "RAWALPINDI",
+              CNTrackingDetail: [
+                {
+                  TrackingTagID: "10",
+                  TransactionTime: "12/21/2026 15:32:45",
+                  Location: "RAWALPINDI",
+                  TrackingStatus: "Delivered",
+                  TrackingNarration: "The shipment has been delivered at the consignee's address and has been recieved by Ali",
+                  Event: null,
+                },
+                {
+                  TrackingTagID: "1",
+                  TransactionTime: "12/19/2026 13:30:50",
+                  Location: "MULTAN",
+                  TrackingStatus: "Booked",
+                  TrackingNarration: "Your order has been placed. It will be packed and prepared for shipment.",
+                  Event: null,
+                },
+              ],
+            },
           ],
         },
-      }),
+      ]),
     }));
     const results = await mnpAdapter.trackShipments(
-      ["564152690000091"],
-      secrets({ USERNAME: "fixture-mnp-user", PASSWORD: "fixture-mnp-password" }),
-      ctx(fetchImpl, testEnv({ MNP_TRACK_URL: "https://courier.test/mnp/Tracking/ConsignmentTracking" })),
+      ["564152610002496"],
+      { ref: MNP_PUBLIC_CREDENTIAL_REF, values: {}, secretValues: [] },
+      ctx(fetchImpl, testEnv({ MNP_PUBLIC_TRACK_URL: "https://courier.test/mnp/CNTracking" })),
     );
-    assert.equal(calls[0]?.method, "POST");
-    assert.match(calls[0]?.body ?? "", /564152690000091/);
-    assert.doesNotMatch(calls[0]?.body ?? "", /book/i);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.method, "GET");
+    assert.match(calls[0]?.url ?? "", /consignment=564152610002496/);
+    assert.match(calls[0]?.url ?? "", /id=4/);
+    assert.equal(calls[0]?.body, null);
     assertTrackingRead(calls[0]?.url ?? "");
-    assert.equal(results[0]?.events[0]?.courierStatusRaw, "Delivered");
-    assert.equal(results[0]?.events[0]?.location, "Karachi");
-    assert.equal(MNP_TRACK_URL.includes("ConsignmentTracking"), true);
+    assert.equal(results[0]?.error, null);
+    assert.deepEqual(
+      results[0]?.events.map((event) => event.courierStatusRaw),
+      ["Delivered", "Booked"],
+    );
+    assert.equal(results[0]?.events[0]?.eventAt.toISOString(), "2026-12-21T10:32:45.000Z");
+    assert.equal(results[0]?.events[0]?.location, "RAWALPINDI");
+    assert.equal(MNP_PUBLIC_TRACK_URL.includes("CNTracking"), true);
+  });
+
+  it("tracks M&P CNs on the authenticated bulk endpoint when credentials exist", async () => {
+    const { fetchImpl, calls } = createFetch(() => ({
+      status: 200,
+      body: JSON.stringify([
+        {
+          isSuccess: "true",
+          message: "Consignment Number Valid",
+          tracking_Details: [
+            {
+              ConsignmentNumber: "564152610002431",
+              CNTrackingDetail: [
+                {
+                  TrackingTagID: "1",
+                  TransactionTime: "12/14/2026 17:35:47",
+                  Location: "MULTAN",
+                  TrackingStatus: "Booked",
+                  TrackingNarration: "Your order has been placed.",
+                  Event: null,
+                },
+              ],
+            },
+            {
+              ConsignmentNumber: "564152610002497",
+              CNTrackingDetail: [
+                {
+                  TrackingTagID: "15",
+                  TransactionTime: "12/29/2026 12:08:02",
+                  Location: "MULTAN",
+                  TrackingStatus: "Return to Vendor/Return to Shipper",
+                  TrackingNarration: "The shipment has been returned at the shipper's address",
+                  Event: null,
+                },
+                {
+                  TrackingTagID: "16",
+                  TransactionTime: "12/26/2026 12:53:24",
+                  Location: "RAIWIND",
+                  TrackingStatus: "Failed Delivered",
+                  TrackingNarration: "Delivery of the shipment has been cancelled",
+                  Event: null,
+                },
+              ],
+            },
+          ],
+        },
+      ]),
+    }));
+    const results = await mnpAdapter.trackShipments(
+      ["564152610002431", "564152610002497"],
+      secrets({ USERNAME: "fixture-mnp-user", PASSWORD: "fixture-mnp-password" }),
+      {
+        ...ctx(fetchImpl, testEnv({ MNP_TRACK_URL: "https://courier.test/mnp/Tracking/Bulk_Consignment_Tracking_New" })),
+        accountNo: "18A675",
+      },
+    );
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.method, "POST");
+    assert.match(calls[0]?.url ?? "", /Bulk_Consignment_Tracking_New/);
+    assert.match(calls[0]?.body ?? "", /"AccountNo":"18A675"/);
+    assert.match(calls[0]?.body ?? "", /564152610002431/);
+    assert.match(calls[0]?.body ?? "", /fixture-mnp-password/);
+    assert.doesNotMatch(calls[0]?.body ?? "", /InsertBooking/i);
+    assertTrackingRead(calls[0]?.url ?? "");
+    assert.equal(results[0]?.events[0]?.courierStatusRaw, "Booked");
+    assert.equal(results[0]?.events[0]?.eventAt.toISOString(), "2026-12-14T12:35:47.000Z");
+    assert.equal(results[1]?.events[0]?.courierStatusRaw, "Return to Vendor/Return to Shipper");
+    assert.equal(results[1]?.events[1]?.courierStatusRaw, "Failed Delivered");
+    assert.equal(MNP_TRACK_URL.includes("Bulk_Consignment_Tracking_New"), true);
+  });
+
+  it("treats an M&P isSuccess false payload as a tracking error", async () => {
+    const { fetchImpl } = createFetch(() => ({
+      status: 200,
+      body: JSON.stringify([{ isSuccess: "false", message: "Consignment Number Invalid", tracking_Details: [] }]),
+    }));
+    const results = await mnpAdapter.trackShipments(
+      ["564152610002000"],
+      { ref: MNP_PUBLIC_CREDENTIAL_REF, values: {}, secretValues: [] },
+      ctx(fetchImpl, testEnv({ MNP_PUBLIC_TRACK_URL: "https://courier.test/mnp/CNTracking" })),
+    );
+    assert.equal(results[0]?.events.length, 0);
+    assert.match(results[0]?.error ?? "", /Consignment Number Invalid/);
   });
 });
 
@@ -1373,6 +1502,252 @@ describe("courier tracking sync", { skip: databaseUrl ? false : "DATABASE_URL is
       events.rows.map((event) => event.raw),
       ["Assign to Courier", "Delivered"],
     );
+  });
+
+  it("maps M&P wordings and never treats Failed Delivered or a Return scan as delivered or returned", async () => {
+    const mnp = await courier("mnp");
+    const rows = await client.query<{ raw: string; mapped: string | null }>(
+      `
+      SELECT raw, map_courier_status($1::bigint, raw)::text AS mapped
+      FROM unnest($2::text[]) AS raw
+      `,
+      [
+        mnp,
+        [
+          "Booked",
+          "In-transit",
+          "Arrived at OPS Facility",
+          "Reached at Destination",
+          "Out-for-Delivery",
+          "Unsuccessful Delivery Attempt",
+          "Hold for Advice",
+          "Re-Attempt Advice",
+          "Failed Delivered",
+          "Return – In Transit",
+          "Return – Reached at Origin",
+          "Return – Out For Delivery",
+          "Return to Vendor/Return to Shipper",
+          "Delivered",
+          "Hub scan pending review",
+        ],
+      ],
+    );
+    assert.deepEqual(rows.rows, [
+      { raw: "Booked", mapped: "booked" },
+      { raw: "In-transit", mapped: "in_transit" },
+      { raw: "Arrived at OPS Facility", mapped: "picked_up" },
+      { raw: "Reached at Destination", mapped: "in_transit" },
+      { raw: "Out-for-Delivery", mapped: "out_for_delivery" },
+      { raw: "Unsuccessful Delivery Attempt", mapped: "out_for_delivery" },
+      { raw: "Hold for Advice", mapped: "out_for_delivery" },
+      { raw: "Re-Attempt Advice", mapped: "out_for_delivery" },
+      { raw: "Failed Delivered", mapped: "out_for_delivery" },
+      { raw: "Return – In Transit", mapped: "in_transit" },
+      { raw: "Return – Reached at Origin", mapped: "in_transit" },
+      { raw: "Return – Out For Delivery", mapped: "in_transit" },
+      { raw: "Return to Vendor/Return to Shipper", mapped: "returned" },
+      { raw: "Delivered", mapped: "delivered" },
+      { raw: "Hub scan pending review", mapped: null },
+    ]);
+
+    await client.query(
+      `
+      INSERT INTO courier_status_map (
+        courier_id, courier_status_raw, mapped_status, match_kind, is_verified, notes
+      )
+      SELECT id, 'Failed Delivered', 'out_for_delivery', 'exact', true, 'idempotent fixture'
+      FROM couriers WHERE code = 'mnp'
+      ON CONFLICT ON CONSTRAINT courier_status_map_key DO NOTHING
+      `,
+    );
+    const again = await client.query<{ mapped: string | null }>(
+      `SELECT map_courier_status($1::bigint, 'Failed Delivered')::text AS mapped`,
+      [mnp],
+    );
+    assert.equal(again.rows[0]?.mapped, "out_for_delivery");
+  });
+
+  it("tracks M&P in public mode without credentials and puts a 12/26 delivery in December", async () => {
+    await silenceOtherAccounts();
+    const accountId = await openAccount("mnp", "EX-TRACK-214", MNP_PUBLIC_CREDENTIAL_REF);
+    const orderId = await confirmedOrder("#919214", "03009192114");
+    await stampHistory(orderId, "2026-11-12 10:00:00+05");
+    const shipmentId = await book(orderId, accountId, "564152610002496");
+    const { fetchImpl, calls } = createFetch((call) => {
+      assert.equal(call.method, "GET");
+      assert.match(call.url, /consignment=564152610002496/);
+      return {
+        status: 200,
+        body: JSON.stringify([
+          {
+            isSuccess: "true",
+            message: "Consignment Number Valid",
+            tracking_Details: [
+              {
+                ConsignmentNumber: "564152610002496",
+                CNTrackingDetail: [
+                  {
+                    TrackingTagID: "10",
+                    TransactionTime: "12/26/2026 16:00:00",
+                    Location: "RAWALPINDI",
+                    TrackingStatus: "Delivered",
+                    TrackingNarration: "delivered",
+                    Event: null,
+                  },
+                  {
+                    TrackingTagID: "6",
+                    TransactionTime: "12/26/2026 10:27:11",
+                    Location: "RAWALPINDI",
+                    TrackingStatus: "Out-for-Delivery",
+                    TrackingNarration: "scheduled",
+                    Event: null,
+                  },
+                  {
+                    TrackingTagID: "4",
+                    TransactionTime: "12/19/2026 21:27:54",
+                    Location: "MULTAN",
+                    TrackingStatus: "In-transit",
+                    TrackingNarration: "on its way",
+                    Event: null,
+                  },
+                  {
+                    TrackingTagID: "1",
+                    TransactionTime: "12/19/2026 13:30:50",
+                    Location: "MULTAN",
+                    TrackingStatus: "Booked",
+                    TrackingNarration: "placed",
+                    Event: null,
+                  },
+                ],
+              },
+            ],
+          },
+        ]),
+      };
+    });
+    const summary = await run(fetchImpl, {
+      MNP_PUBLIC_TRACK_URL: "https://courier.test/mnp/CNTracking",
+    });
+    assert.equal(calls.length, 1);
+    assert.equal(summary.accountsSkipped, 0);
+    assert.equal(summary.eventsInserted > 0, true);
+    const deliveredAt = parseMnpTimestamp("12/26/2026 16:00:00");
+    assert.ok(deliveredAt);
+    const shipment = await client.query<{ status: string; delivered_at: Date }>(
+      `SELECT status::text AS status, delivered_at FROM shipments WHERE id = $1::bigint`,
+      [shipmentId],
+    );
+    assert.equal(shipment.rows[0]?.status, "delivered");
+    assert.equal(shipment.rows[0]?.delivered_at.toISOString(), deliveredAt.toISOString());
+    assert.equal((await orderState(orderId))?.status, "delivered");
+    const pnl = await client.query<{ month: string }>(
+      `SELECT month::text AS month FROM pnl_order_events WHERE order_id = $1::bigint AND to_status = 'delivered'`,
+      [orderId],
+    );
+    assert.equal(pnl.rows[0]?.month, "2026-12-01");
+  });
+
+  it("does not mark an M&P parcel delivered on Failed Delivered or returned on a Return scan", async () => {
+    await silenceOtherAccounts();
+    const accountId = await openAccount("mnp", "EX-TRACK-215", "MNP_PUBLIC");
+    const failOrder = await confirmedOrder("#919215", "03009192115");
+    const returnOrder = await confirmedOrder("#919216", "03009192116");
+    const failShipment = await book(failOrder, accountId, "564152610002498");
+    const returnShipment = await book(returnOrder, accountId, "564152610002497");
+    const payloads: Record<string, unknown> = {
+      "564152610002498": [
+        {
+          isSuccess: "true",
+          message: "Consignment Number Valid",
+          tracking_Details: [
+            {
+              ConsignmentNumber: "564152610002498",
+              CNTrackingDetail: [
+                { TrackingTagID: "16", TransactionTime: "12/31/2026 17:09:46", Location: "RAWALPINDI", TrackingStatus: "Failed Delivered" },
+                { TrackingTagID: "7", TransactionTime: "12/29/2026 19:39:04", Location: "RAWALPINDI", TrackingStatus: "Unsuccessful Delivery Attempt" },
+                { TrackingTagID: "6", TransactionTime: "12/29/2026 09:53:38", Location: "RAWALPINDI", TrackingStatus: "Out-for-Delivery" },
+                { TrackingTagID: "4", TransactionTime: "12/19/2026 21:27:54", Location: "MULTAN", TrackingStatus: "In-transit" },
+                { TrackingTagID: "1", TransactionTime: "12/19/2026 13:30:52", Location: "MULTAN", TrackingStatus: "Booked" },
+              ],
+            },
+          ],
+        },
+      ],
+      "564152610002497": [
+        {
+          isSuccess: "true",
+          message: "Consignment Number Valid",
+          tracking_Details: [
+            {
+              ConsignmentNumber: "564152610002497",
+              CNTrackingDetail: [
+                { TrackingTagID: "12", TransactionTime: "12/27/2026 07:24:40", Location: "MULTAN", TrackingStatus: "Return – Reached at Origin" },
+                { TrackingTagID: "11", TransactionTime: "12/26/2026 22:11:10", Location: "LAHORE", TrackingStatus: "Return – In Transit" },
+                { TrackingTagID: "16", TransactionTime: "12/26/2026 12:53:24", Location: "RAIWIND", TrackingStatus: "Failed Delivered" },
+                { TrackingTagID: "6", TransactionTime: "12/26/2026 12:49:59", Location: "RAIWIND", TrackingStatus: "Out-for-Delivery" },
+                { TrackingTagID: "4", TransactionTime: "12/23/2026 09:37:42", Location: "RAIWIND", TrackingStatus: "In-transit" },
+                { TrackingTagID: "1", TransactionTime: "12/19/2026 13:30:51", Location: "MULTAN", TrackingStatus: "Booked" },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const first = createFetch((call) => {
+      const cn = new URL(call.url).searchParams.get("consignment") ?? "";
+      return { status: 200, body: JSON.stringify(payloads[cn] ?? []) };
+    });
+    await run(first.fetchImpl, { MNP_PUBLIC_TRACK_URL: "https://courier.test/mnp/CNTracking" });
+    const mid = await client.query<{ id: string; status: string }>(
+      `SELECT id::text AS id, status::text AS status FROM shipments WHERE id IN ($1::bigint, $2::bigint)`,
+      [failShipment, returnShipment],
+    );
+    assert.equal(mid.rows.find((row) => row.id === failShipment)?.status, "out_for_delivery");
+    assert.equal(mid.rows.find((row) => row.id === returnShipment)?.status, "out_for_delivery");
+    assert.equal((await orderState(failOrder))?.status, "dispatched");
+    assert.equal((await orderState(returnOrder))?.flagged, false);
+
+    const finished = createFetch((call) => {
+      const cn = new URL(call.url).searchParams.get("consignment") ?? "";
+      if (cn !== "564152610002497") {
+        return { status: 200, body: JSON.stringify(payloads[cn] ?? []) };
+      }
+      return {
+        status: 200,
+        body: JSON.stringify([
+          {
+            isSuccess: "true",
+            message: "Consignment Number Valid",
+            tracking_Details: [
+              {
+                ConsignmentNumber: "564152610002497",
+                CNTrackingDetail: [
+                  {
+                    TrackingTagID: "15",
+                    TransactionTime: "12/29/2026 12:08:02",
+                    Location: "MULTAN",
+                    TrackingStatus: "Return to Vendor/Return to Shipper",
+                  },
+                ],
+              },
+            ],
+          },
+        ]),
+      };
+    });
+    await run(finished.fetchImpl, { MNP_PUBLIC_TRACK_URL: "https://courier.test/mnp/CNTracking" });
+    const after = await client.query<{ status: string }>(
+      `SELECT status::text AS status FROM shipments WHERE id = $1::bigint`,
+      [returnShipment],
+    );
+    assert.equal(after.rows[0]?.status, "returned");
+    assert.equal((await orderState(returnOrder))?.status, "dispatched");
+    assert.equal((await orderState(returnOrder))?.flagged, true);
+    const stillOpen = await client.query<{ status: string }>(
+      `SELECT status::text AS status FROM shipments WHERE id = $1::bigint`,
+      [failShipment],
+    );
+    assert.equal(stillOpen.rows[0]?.status, "out_for_delivery");
   });
 
   it("does not call a courier when the credential variable is missing", async () => {

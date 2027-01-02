@@ -1,7 +1,7 @@
 import { WAREHOUSE_ACTOR_EMAIL } from "@/lib/actors";
 import { normalizeCn } from "@/lib/cn";
 import { canonicalCourierCode } from "@/lib/courier-sheet";
-import { readCourierCredentials } from "@/lib/couriers/credentials";
+import { readCourierTrackingCredentials } from "@/lib/couriers/credentials";
 import { redactSecrets } from "@/lib/couriers/http";
 import { trackingAdapter } from "@/lib/couriers/index";
 import { trackingEventKey } from "@/lib/couriers/time";
@@ -290,7 +290,7 @@ async function syncAccount(
     };
   }
   const ref = account.api_credential_ref ?? "";
-  const creds = readCourierCredentials(canonicalCourierCode(account.courier_code), ref, ctx.env);
+  const creds = readCourierTrackingCredentials(canonicalCourierCode(account.courier_code), ref, ctx.env);
   if (!creds.ok) {
     const message =
       creds.missing.length > 0
@@ -338,7 +338,7 @@ async function syncAccount(
       const batch = await adapter.trackShipments(
         group.map((shipment) => shipment.cn),
         creds.secrets,
-        { ...ctx, fetch: countingFetch },
+        { ...ctx, fetch: countingFetch, accountNo: account.account_no },
       );
       results.push(...batch);
     } catch (error) {
@@ -389,10 +389,12 @@ export async function syncCourierTracking(
     backoffMs: options.backoffMs ?? DEFAULT_BACKOFF_MS,
     gapMs: options.gapMs ?? DEFAULT_GAP_MS,
     env,
+    deadlineAt: null,
   };
 
   const deadlineAt =
     options.deadlineMs != null && options.deadlineMs > 0 ? Date.now() + options.deadlineMs : null;
+  ctx.deadlineAt = deadlineAt;
   const timedOut = () => deadlineAt != null && Date.now() >= deadlineAt;
   const cnFilter = (options.cns ?? [])
     .map((cn) => normalizeCn(cn))

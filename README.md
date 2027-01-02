@@ -241,7 +241,7 @@ Env vars, with no real values in the repo. `PREFIX` is `courier_accounts.api_cre
 - `PREFIX_TOKEN` — PostEx.
 - `PREFIX_API_KEY` — Trax.
 - `PREFIX_CLIENT_ID`, `PREFIX_CLIENT_SECRET` — TCS. The sync exchanges these for a bearer token and does not store the token.
-- `PREFIX_USERNAME`, `PREFIX_PASSWORD` — M&P.
+- `PREFIX_USERNAME`, `PREFIX_PASSWORD` — M&P, once M&P has issued API credentials. Until then, set the account prefix to `MNP_PUBLIC` and leave those two variables unset. Tracking then uses the public CN lookup and does not skip the account. Booking still needs a username and password, and booking stays off.
 - `COURIER_CRON_SECRET` — shared secret for `GET` or `POST /api/couriers/cron/tracking`. Hostinger cron can call that URL. The secret may be sent as `X-Courier-Cron-Secret`, `Authorization: Bearer …`, or `?secret=`. If the variable is missing, the endpoint refuses and does not run. A second call while a run is in progress returns 409. The handler stops at 90 seconds so Hostinger's 120-second Node.js request limit does not leave the lock held. A leftover `running` row is closed on the next call once the lock is free.
 
 Hostinger cron, every 15 or 30 minutes, with no shell on the app:
@@ -265,7 +265,8 @@ Optional URL overrides. Leave them unset to use the default. Several defaults ar
 - `TRAX_TRACK_URL` — default `https://sonic.pk/api/shipment/track`. TODO-verify: path, `tracking_number` plus `type=0`, the `Authorization` header (the key, not Bearer), and `details.tracking_history`. sonic.pk is Trax's merchant platform. Sonic and Trax are the same courier, so a Sonic-labelled parcel is tracked with this adapter and account `002272`. One CN per call.
 - `TCS_AUTH_URL` — default `https://ociconnect.tcscourier.com/auth/api/auth`.
 - `TCS_TRACK_URL` — default `https://ociconnect.tcscourier.com/tracking/api/Tracking/GetDynamicTrackDetail`. The COD API guide says GET with a JSON body `{ "consignee": ["CN"] }`. TODO-verify: GET versus POST, and whether more than one CN is accepted. This sends one.
-- `MNP_TRACK_URL` — default `https://mnpcourier.com/mycodapi/api/Tracking/ConsignmentTracking`. TODO-verify: the path against M&P's swagger. Public wrappers POST `{ username, password, consignment }` and read `shipment.trackingHistory`. One CN per call.
+- `MNP_PUBLIC_TRACK_URL` — default `https://tracking.mulphilog.com.pk/api/CNTracking`. GET with `consignment` and `id=4`. Used when the account prefix has no `PREFIX_USERNAME` and `PREFIX_PASSWORD`. One CN per call, three at a time.
+- `MNP_TRACK_URL` — default `https://mnpcourier.com/mycodapi/api/Tracking/Bulk_Consignment_Tracking_New`. POST `{ Username, Password, AccountNo, Consignments }` with up to 200 CNs. Used when the prefix username and password are set. `AccountNo` is the courier account number.
 
 The example seed stores one tracking event and one unknown wording, `Hub scan pending review`, on `M-9001`, plus a sync run whose note starts with `EXAMPLE:`. No courier was called. Remove them with `pnpm db:purge-example`. Tests use fake payloads and a mocked `fetch`. They do not call a courier.
 
@@ -307,9 +308,9 @@ Optional booking settings. Leave them unset to use the default, except the Trax 
 - `TCS_CANCEL_URL` — unset. Cancel is not called until this is set. TODO-verify.
 - `TCS_LOADSHEET_URL` — unset. Manual loadsheet until this is set. TODO-verify.
 - `TCS_LABEL_URL` — unset. A label is requested only when this is set. TODO-verify.
-- `MNP_BOOK_URL` — default `https://mnpcourier.com/mycodapi/api/Booking/InsertBookingData`. TODO-verify against the swagger. Weight is kilograms unless `MNP_WEIGHT_UNIT=g`. `MNP_SERVICE` defaults to `Overnight`. TODO-verify both.
-- `MNP_CANCEL_URL` — default `https://mnpcourier.com/mycodapi/api/Booking/VoidConsignment`. TODO-verify `consignmentNumberList`.
-- `MNP_LOADSHEET_URL` — default `https://mnpcourier.com/mycodapi/api/Booking/GenerateLoadSheet`. TODO-verify. `MNP_LOCATION_ID` must be set or the call is not sent.
+- `MNP_BOOK_URL` — default `https://mnpcourier.com/mycodapi/api/Booking/InsertBookingData`. Booking stays off. The body follows the COD API manual: `AccountNo`, `locationID`, `ReturnLocation`, `subAccountId`. The CN comes back in `orderReferenceId`. Weight is kilograms unless `MNP_WEIGHT_UNIT=g`. `MNP_SERVICE` defaults to `Overnight`. `MNP_LOCATION_ID` and `MNP_SUB_ACCOUNT_ID` must be set or the call is not sent. `MNP_RETURN_LOCATION` defaults to `MNP_LOCATION_ID`.
+- `MNP_CANCEL_URL` — default `https://mnpcourier.com/mycodapi/api/Booking/VoidConsignment`. Sends `locationID` and `consignmentNumberList`. Booking stays off.
+- `MNP_LOADSHEET_URL` — default `https://mnpcourier.com/mycodapi/api/Booking/GenerateLoadSheet`. The loadsheet call is not in the COD API manual. `MNP_LOCATION_ID` must be set or the call is not sent. Booking stays off.
 
 The example seed stores one booking log whose text starts with `EXAMPLE:` and did not call a courier. `pnpm db:purge-example` removes it. Tests use fake payloads and a mocked `fetch`. They do not call a courier.
 
