@@ -43,9 +43,9 @@ function historyEvents(cn: string, packet: Record<string, unknown>): TrackShipme
   for (const item of history) {
     const row = asRecord(item);
     if (!row) continue;
-    const raw =
-      textField(row, ["transactionStatusMessage", "status", "orderStatus"]) ??
-      textField(row, ["transactionStatusMessageCode"]);
+    const message = textField(row, ["transactionStatusMessage", "status", "orderStatus"]);
+    const code = textField(row, ["transactionStatusMessageCode"]);
+    const raw = message ?? code;
     const eventAt = parsePostexTimestamp(
       textField(row, ["updatedAt", "modifiedDatetime", "createdDatetime", "dateTime", "transactionDate"]),
     );
@@ -55,7 +55,25 @@ function historyEvents(cn: string, packet: Record<string, unknown>): TrackShipme
       eventAt,
       courierStatusRaw: raw,
       location: textField(row, ["location", "city", "cityName"]),
+      statusCode: code,
     });
+  }
+  const current = textField(body, ["transactionStatus"]);
+  if (current && current.toLowerCase() !== "unbooked") {
+    const last = events[events.length - 1];
+    const already = last?.courierStatusRaw.trim().toLowerCase() === current.trim().toLowerCase();
+    const eventAt =
+      last?.eventAt ??
+      parsePostexTimestamp(textField(body, ["transactionDate", "orderDeliveryDate", "orderPickupDate"]));
+    if (!already && eventAt) {
+      events.push({
+        cn,
+        eventAt,
+        courierStatusRaw: current,
+        location: textField(body, ["cityName", "city"]),
+        statusCode: null,
+      });
+    }
   }
   if (events.length === 0) {
     return { cn, events: [], error: "PostEx returned no tracking history for this CN." };

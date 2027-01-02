@@ -320,6 +320,7 @@ async function writeShipments(
     eventAt: string;
     raw: string;
     location: string | null;
+    code: string | null;
     key: string;
   }[] = [];
 
@@ -338,6 +339,7 @@ async function writeShipments(
         eventAt: event.eventAt.toISOString(),
         raw: event.courierStatusRaw,
         location: event.location,
+        code: event.statusCode ?? null,
         key: trackingEventKey(event.eventAt, event.courierStatusRaw, event.location),
       });
     }
@@ -372,7 +374,7 @@ async function writeShipments(
       `
       SELECT inserted, duplicate, unknown
       FROM record_api_tracking_events(
-        $1::bigint[], $2::timestamptz[], $3::text[], $4::text[], $5::text[], $6::bigint
+        $1::bigint[], $2::timestamptz[], $3::text[], $4::text[], $5::text[], $6::bigint, $7::text[]
       )
       `,
       [
@@ -382,6 +384,7 @@ async function writeShipments(
         fresh.map((event) => event.location),
         fresh.map((event) => event.key),
         actor,
+        fresh.map((event) => event.code),
       ],
     );
     inserted += Number(recorded.rows[0]?.inserted ?? 0);

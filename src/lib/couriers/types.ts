@@ -6,6 +6,7 @@ export type NormalizedTrackingEvent = {
   eventAt: Date;
   courierStatusRaw: string;
   location: string | null;
+  statusCode?: string | null;
 };
 
 export type TrackShipmentResult = {
