@@ -67,6 +67,14 @@ export function parsePktTimestamp(raw: string | null | undefined): Date | null {
 // M&P TransactionTime is MM/dd/yyyy HH:mm:ss in Asia/Karachi. The generic
 // parser reads slash dates as day/month, so 12/26/2026 would be dropped and
 // 12/14/2026 would become 12 April.
+// PostEx sends ISO times with a +0500 offset and no colon.
+export function parsePostexTimestamp(raw: string | null | undefined): Date | null {
+  const value = (raw ?? "").trim();
+  if (!value) return null;
+  const normalized = value.replace(/([+-]\d{2})(\d{2})$/, "$1:$2");
+  return parsePktTimestamp(normalized);
+}
+
 export function parseMnpTimestamp(raw: string | null | undefined): Date | null {
   const value = (raw ?? "").trim();
   if (!value) return null;

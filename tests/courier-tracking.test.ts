@@ -11,7 +11,7 @@ import { postexAdapter, POSTEX_TRACK_URL } from "../src/lib/couriers/postex";
 import { tcsAdapter, TCS_AUTH_URL, TCS_TRACK_URL } from "../src/lib/couriers/tcs";
 import { trackingAdapter } from "../src/lib/couriers/index";
 import { traxAdapter, TRAX_TRACK_URL } from "../src/lib/couriers/trax";
-import { parseMnpTimestamp, parsePktTimestamp } from "../src/lib/couriers/time";
+import { parseMnpTimestamp, parsePktTimestamp, parsePostexTimestamp } from "../src/lib/couriers/time";
 import type { CourierSecrets, TrackContext } from "../src/lib/couriers/types";
 
 loadLocalEnv();
@@ -93,6 +93,7 @@ describe("courier tracking adapters", () => {
     assert.equal(parsePktTimestamp("12/26/2026 16:00:00"), null);
     assert.equal(parseMnpTimestamp("01/02/2027 12:04:06")?.toISOString(), "2027-01-02T07:04:06.000Z");
     assert.equal(parsePktTimestamp("01/02/2027 12:04:06")?.toISOString(), "2027-02-01T07:04:06.000Z");
+    assert.equal(parsePostexTimestamp("2026-12-16T16:43:49.000+0500")?.toISOString(), "2026-12-16T11:43:49.000Z");
   });
 
   it("retries 429 and does not retry a 400", async () => {
@@ -197,30 +198,55 @@ describe("courier tracking adapters", () => {
           statusMessage: "SUCCESSFULLY OPERATED",
           dist: [
             {
-              trackingNumber: "21623000000901",
-              transactionStatusHistory: [
-                {
-                  transactionStatusMessage: "Delivered",
-                  transactionStatusMessageCode: "0005",
-                  updatedAt: "2026-11-13T16:20:00",
-                },
-              ],
+              trackingNumber: "26623000000158",
+              message: "SUCCESSFULLY OPERATED",
+              trackingResponse: {
+                trackingNumber: "26623000000158",
+                transactionStatus: "En-Route to Lahore warehouse",
+                transactionDate: "2026-10-12T17:25:41.000+0500",
+                transactionStatusHistory: [
+                  {
+                    transactionStatusMessage: "At ASA HUB Warehouse",
+                    transactionStatusMessageCode: "0001",
+                    updatedAt: "2026-12-16T16:43:49.000+0500",
+                  },
+                  {
+                    transactionStatusMessage: "Departed to PostEx. Warehouse",
+                    transactionStatusMessageCode: "0031",
+                    updatedAt: "2026-12-22T16:31:44.000+0500",
+                  },
+                  {
+                    transactionStatusMessage: "Received at MUL Warehouse",
+                    transactionStatusMessageCode: "0003",
+                    updatedAt: "2026-12-23T10:00:00.000+0500",
+                  },
+                ],
+              },
             },
           ],
         }),
       };
     });
     const ok = await postexAdapter.trackShipments(
-      ["21623000000901"],
+      ["26623000000158"],
       secrets({ TOKEN: token }),
       ctx(fetchImpl, testEnv({ POSTEX_TRACK_URL: "https://courier.test/postex/track-bulk-order" })),
     );
+    assert.equal(calls.length, 1);
     assert.equal(calls[0]?.method, "GET");
-    assert.match(calls[0]?.url ?? "", /TrackingNumbers=21623000000901/);
+    assert.match(calls[0]?.url ?? "", /TrackingNumbers=26623000000158/);
     assert.equal(calls[0]?.headers.token, token);
     assertTrackingRead(calls[0]?.url ?? "");
-    assert.equal(ok[0]?.events[0]?.courierStatusRaw, "Delivered");
-    assert.equal(ok[0]?.events[0]?.eventAt.toISOString(), "2026-11-13T11:20:00.000Z");
+    assert.deepEqual(
+      ok[0]?.events.map((event) => event.courierStatusRaw),
+      [
+        "At ASA HUB Warehouse",
+        "Departed to PostEx. Warehouse",
+        "Received at MUL Warehouse",
+        "En-Route to Lahore warehouse",
+      ],
+    );
+    assert.equal(ok[0]?.events[0]?.eventAt.toISOString(), "2026-12-16T11:43:49.000Z");
 
     const bad = await postexAdapter.trackShipments(
       ["21623000000902"],
@@ -231,6 +257,65 @@ describe("courier tracking adapters", () => {
     assert.match(bad[0]?.error ?? "", /rejected/);
     assert.doesNotMatch(bad[0]?.error ?? "", /fixture-postex-token-9001/);
     assert.equal(POSTEX_TRACK_URL.includes("track-bulk-order"), true);
+  });
+
+  it("falls back to PostEx track-order when bulk history is missing, and notes an unbooked CN", async () => {
+    const { fetchImpl, calls } = createFetch((call) => {
+      if (call.url.includes("/track-order/26623000000158")) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            statusCode: "200",
+            statusMessage: "SUCCESSFULLY OPERATED",
+            dist: {
+              trackingNumber: "26623000000158",
+              transactionStatus: "En-Route to Lahore warehouse",
+              transactionStatusHistory: [
+                {
+                  transactionStatusMessage: "At ASA HUB Warehouse",
+                  transactionStatusMessageCode: "0001",
+                  updatedAt: "2026-12-16T16:43:49.000+0500",
+                },
+              ],
+            },
+          }),
+        };
+      }
+      if (call.url.includes("/track-order/22623000000070")) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            statusCode: "200",
+            dist: { trackingNumber: "22623000000070", transactionStatus: "Unbooked", transactionStatusHistory: [] },
+          }),
+        };
+      }
+      return {
+        status: 200,
+        body: JSON.stringify({
+          statusCode: "200",
+          dist: [
+            { trackingNumber: "26623000000158", message: "SUCCESSFULLY OPERATED", trackingResponse: { trackingNumber: "26623000000158" } },
+            { trackingNumber: "22623000000070", message: "Unbooked", trackingResponse: null },
+          ],
+        }),
+      };
+    });
+    const results = await postexAdapter.trackShipments(
+      ["26623000000158", "22623000000070"],
+      secrets({ TOKEN: "fixture-postex-token" }),
+      ctx(
+        fetchImpl,
+        testEnv({
+          POSTEX_TRACK_URL: "https://courier.test/postex/track-bulk-order",
+          POSTEX_TRACK_ORDER_URL: "https://courier.test/postex/track-order",
+        }),
+      ),
+    );
+    assert.equal(calls.some((call) => call.url.includes("/track-order/26623000000158")), true);
+    assert.equal(results[0]?.events[0]?.courierStatusRaw, "At ASA HUB Warehouse");
+    assert.equal(results[1]?.events.length, 0);
+    assert.match(results[1]?.error ?? "", /no tracking history/);
   });
 
   it("tracks Trax one CN at a time", async () => {
@@ -1269,16 +1354,19 @@ describe("courier tracking sync", { skip: databaseUrl ? false : "DATABASE_URL is
         dist: [
           {
             trackingNumber: "21623000000913",
-            transactionStatusHistory: [
-              { transactionStatusMessage: "Picked Up", updatedAt: "2026-12-30T11:00:00" },
-              { transactionStatusMessage: "Delivered", updatedAt: "2026-12-31T16:20:00" },
-            ],
+            trackingResponse: {
+              trackingNumber: "21623000000913",
+              transactionStatusHistory: [
+                { transactionStatusMessage: "Picked Up", updatedAt: "2026-12-30T11:00:00" },
+                { transactionStatusMessage: "Delivered", updatedAt: "2026-12-31T16:20:00.000+0500" },
+              ],
+            },
           },
         ],
       }),
     }));
     await run(postex.fetchImpl, { POSTEX_EX_113_TOKEN: "fixture-postex-token" });
-    const postexDelivered = parsePktTimestamp("2026-12-31T16:20:00");
+    const postexDelivered = parsePostexTimestamp("2026-12-31T16:20:00.000+0500");
     assert.ok(postexDelivered);
     const postexPnl = await client.query<{ month: string; at: Date }>(
       `
@@ -1958,6 +2046,338 @@ describe("courier tracking sync", { skip: databaseUrl ? false : "DATABASE_URL is
     );
     assert.equal(review.rows[0]?.status, "open");
     assert.match(review.rows[0]?.reason ?? "", /Delivered/);
+  });
+
+  it("maps PostEx guide codes and live scan messages", async () => {
+    const postex = await courier("postex");
+    const rows = await client.query<{ raw: string; mapped: string | null }>(
+      `
+      SELECT raw, map_courier_status($1::bigint, raw)::text AS mapped
+      FROM unnest($2::text[]) AS raw
+      `,
+      [
+        postex,
+        [
+          "0001",
+          "0005",
+          "0006",
+          "0002",
+          "0007",
+          "At ASA HUB Warehouse",
+          "Departed to PostEx. Warehouse",
+          "Received at MUL Warehouse",
+          "Departed to LAHORE",
+          "En-Route to Lahore warehouse",
+          "Out For Return",
+          "Attempt Made: Consignee not available",
+          "Unbooked",
+          "Un-Assigned By Me",
+          "Returned at Merchant Warehouse",
+          "Arrived at Transit Hub Lahore",
+          "Waiting for Delivery",
+          "Enroute for Delivery",
+          "Return in Transit to Merchant",
+        ],
+      ],
+    );
+    assert.deepEqual(rows.rows, [
+      { raw: "0001", mapped: "booked" },
+      { raw: "0005", mapped: "delivered" },
+      { raw: "0006", mapped: "returned" },
+      { raw: "0002", mapped: null },
+      { raw: "0007", mapped: "returned" },
+      { raw: "At ASA HUB Warehouse", mapped: "booked" },
+      { raw: "Departed to PostEx. Warehouse", mapped: "picked_up" },
+      { raw: "Received at MUL Warehouse", mapped: "in_transit" },
+      { raw: "Departed to LAHORE", mapped: "in_transit" },
+      { raw: "En-Route to Lahore warehouse", mapped: "in_transit" },
+      { raw: "Out For Return", mapped: "in_transit" },
+      { raw: "Attempt Made: Consignee not available", mapped: "out_for_delivery" },
+      { raw: "Unbooked", mapped: null },
+      { raw: "Un-Assigned By Me", mapped: null },
+      { raw: "Returned at Merchant Warehouse", mapped: "returned" },
+      { raw: "Arrived at Transit Hub Lahore", mapped: "in_transit" },
+      { raw: "Waiting for Delivery", mapped: "in_transit" },
+      { raw: "Enroute for Delivery", mapped: "out_for_delivery" },
+      { raw: "Return in Transit to Merchant", mapped: "in_transit" },
+    ]);
+  });
+
+  it("returns PostEx parcels whose last scan is Returned at Merchant Warehouse", async () => {
+    await silenceOtherAccounts();
+    const accountId = await openAccount("postex", "EX-TRACK-240", "POSTEX_EX_240");
+    const firstOrder = await confirmedOrder("#919240", "03009192400");
+    const secondOrder = await confirmedOrder("#919241", "03009192401");
+    const firstShipment = await book(firstOrder, accountId, "27623000000083");
+    const secondShipment = await book(secondOrder, accountId, "27623000000145");
+    const { fetchImpl } = createFetch(() => ({
+      status: 200,
+      body: JSON.stringify({
+        statusCode: "200",
+        dist: [
+          {
+            trackingNumber: "27623000000083",
+            trackingResponse: {
+              trackingNumber: "27623000000083",
+              transactionStatus: "Returned",
+              transactionStatusHistory: [
+                {
+                  transactionStatusMessage: "At ASA HUB Warehouse",
+                  transactionStatusMessageCode: "0001",
+                  updatedAt: "2026-11-10T11:00:00.000+0500",
+                },
+                {
+                  transactionStatusMessage: "Departed to PostEx. Warehouse",
+                  transactionStatusMessageCode: "0031",
+                  updatedAt: "2026-11-11T12:00:00.000+0500",
+                },
+                {
+                  transactionStatusMessage: "Returned at Merchant Warehouse",
+                  transactionStatusMessageCode: "0006",
+                  updatedAt: "2026-11-21T16:40:00.000+0500",
+                },
+              ],
+            },
+          },
+          {
+            trackingNumber: "27623000000145",
+            trackingResponse: {
+              trackingNumber: "27623000000145",
+              transactionStatus: "Returned",
+              transactionStatusHistory: [
+                {
+                  transactionStatusMessage: "Departed to PostEx. Warehouse",
+                  transactionStatusMessageCode: "0031",
+                  updatedAt: "2026-12-10T12:00:00.000+0500",
+                },
+                {
+                  transactionStatusMessage: "Return in Transit to Merchant",
+                  transactionStatusMessageCode: "0032",
+                  updatedAt: "2026-12-18T09:15:00.000+0500",
+                },
+                {
+                  transactionStatusMessage: "Returned at Merchant Warehouse",
+                  transactionStatusMessageCode: "0006",
+                  updatedAt: "2026-12-22T18:05:00.000+0500",
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    }));
+    await run(fetchImpl, { POSTEX_EX_240_TOKEN: "fixture-postex-token" });
+    const rows = await client.query<{ cn: string; status: string; returned_at: Date }>(
+      `
+      SELECT cn, status::text AS status, returned_at
+      FROM shipments
+      WHERE id = ANY ($1::bigint[])
+      ORDER BY cn
+      `,
+      [[firstShipment, secondShipment]],
+    );
+    assert.equal(rows.rows[0]?.status, "returned");
+    assert.equal(rows.rows[0]?.returned_at.toISOString(), parsePostexTimestamp("2026-11-21T16:40:00.000+0500")?.toISOString());
+    assert.equal(rows.rows[1]?.status, "returned");
+    assert.equal(rows.rows[1]?.returned_at.toISOString(), parsePostexTimestamp("2026-12-22T18:05:00.000+0500")?.toISOString());
+    assert.equal((await orderState(firstOrder))?.flagged, true);
+    assert.equal((await orderState(secondOrder))?.flagged, true);
+  });
+
+  it("falls back to a PostEx status code when the scan wording is unmapped", async () => {
+    await silenceOtherAccounts();
+    const accountId = await openAccount("postex", "EX-TRACK-241", "POSTEX_EX_241");
+    const orderId = await confirmedOrder("#919242", "03009192402");
+    const shipmentId = await book(orderId, accountId, "27623000000241");
+    const { fetchImpl } = createFetch(() => ({
+      status: 200,
+      body: JSON.stringify({
+        statusCode: "200",
+        dist: [
+          {
+            trackingNumber: "27623000000241",
+            trackingResponse: {
+              trackingNumber: "27623000000241",
+              transactionStatusHistory: [
+                {
+                  transactionStatusMessage: "Departed to PostEx. Warehouse",
+                  transactionStatusMessageCode: "0031",
+                  updatedAt: "2026-12-01T10:00:00.000+0500",
+                },
+                {
+                  transactionStatusMessage: "Merchant warehouse receipt scan",
+                  transactionStatusMessageCode: "0006",
+                  updatedAt: "2026-12-04T15:00:00.000+0500",
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    }));
+    await run(fetchImpl, { POSTEX_EX_241_TOKEN: "fixture-postex-token" });
+    const shipment = await client.query<{ status: string }>(
+      `SELECT status::text AS status FROM shipments WHERE id = $1::bigint`,
+      [shipmentId],
+    );
+    assert.equal(shipment.rows[0]?.status, "returned");
+  });
+
+  it("leaves an Unbooked PostEx parcel unchanged when the only scan is the merchant warehouse", async () => {
+    await silenceOtherAccounts();
+    const accountId = await openAccount("postex", "EX-TRACK-242", "POSTEX_EX_242");
+    const orderId = await confirmedOrder("#919243", "03009192403");
+    const shipmentId = await book(orderId, accountId, "22623000000242");
+    const { fetchImpl } = createFetch(() => ({
+      status: 200,
+      body: JSON.stringify({
+        statusCode: "200",
+        dist: [
+          {
+            trackingNumber: "22623000000242",
+            trackingResponse: {
+              trackingNumber: "22623000000242",
+              transactionStatus: "Unbooked",
+              transactionStatusHistory: [
+                {
+                  transactionStatusMessage: "At ASA HUB Warehouse",
+                  transactionStatusMessageCode: "0001",
+                  updatedAt: "2026-12-16T16:43:49.000+0500",
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    }));
+    await run(fetchImpl, { POSTEX_EX_242_TOKEN: "fixture-postex-token" });
+    const shipment = await client.query<{ status: string }>(
+      `SELECT status::text AS status FROM shipments WHERE id = $1::bigint`,
+      [shipmentId],
+    );
+    assert.equal(shipment.rows[0]?.status, "booked");
+    assert.equal((await orderState(orderId))?.status, "confirmed");
+  });
+
+  it("uses the last PostEx delivery scan when a failed attempt follows an earlier delivery", async () => {
+    await silenceOtherAccounts();
+    const accountId = await openAccount("postex", "EX-TRACK-243", "POSTEX_EX_243");
+    const orderId = await confirmedOrder("#919244", "03009192404");
+    await stampHistory(orderId, "2026-11-12 10:00:00+05");
+    const shipmentId = await book(orderId, accountId, "28623000000187");
+    const { fetchImpl } = createFetch(() => ({
+      status: 200,
+      body: JSON.stringify({
+        statusCode: "200",
+        dist: [
+          {
+            trackingNumber: "28623000000187",
+            trackingResponse: {
+              trackingNumber: "28623000000187",
+              transactionStatus: "Delivered",
+              transactionStatusHistory: [
+                {
+                  transactionStatusMessage: "Departed to PostEx. Warehouse",
+                  transactionStatusMessageCode: "0031",
+                  updatedAt: "2026-12-28T11:00:00.000+0500",
+                },
+                {
+                  transactionStatusMessage: "Delivered to Customer",
+                  transactionStatusMessageCode: "0005",
+                  updatedAt: "2026-12-30T16:20:00.000+0500",
+                },
+                {
+                  transactionStatusMessage: "Attempt Made: Consignee not available",
+                  transactionStatusMessageCode: "0013",
+                  updatedAt: "2026-12-31T12:00:00.000+0500",
+                },
+                {
+                  transactionStatusMessage: "Delivered to Customer",
+                  transactionStatusMessageCode: "0005",
+                  updatedAt: "2027-01-02T17:10:00.000+0500",
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    }));
+    await run(fetchImpl, { POSTEX_EX_243_TOKEN: "fixture-postex-token" });
+    const lastDelivery = parsePostexTimestamp("2027-01-02T17:10:00.000+0500");
+    assert.ok(lastDelivery);
+    const shipment = await client.query<{ status: string; delivered_at: Date }>(
+      `SELECT status::text AS status, delivered_at FROM shipments WHERE id = $1::bigint`,
+      [shipmentId],
+    );
+    assert.equal(shipment.rows[0]?.status, "delivered");
+    assert.equal(shipment.rows[0]?.delivered_at.toISOString(), lastDelivery.toISOString());
+    const pnl = await client.query<{ month: string; at: Date }>(
+      `
+      SELECT month::text AS month, changed_at AS at
+      FROM pnl_order_events
+      WHERE order_id = $1::bigint AND to_status = 'delivered'
+      `,
+      [orderId],
+    );
+    assert.equal(pnl.rows[0]?.month, "2027-01-01");
+    assert.equal(pnl.rows[0]?.at.toISOString(), lastDelivery.toISOString());
+  });
+
+  it("does not fail a PostEx run when one CN has no tracking history", async () => {
+    await silenceOtherAccounts();
+    const accountId = await openAccount("postex", "EX-TRACK-230", "POSTEX_EX_230");
+    const liveOrder = await confirmedOrder("#919230", "03009192300");
+    const openOrder = await confirmedOrder("#919231", "03009192301");
+    await book(liveOrder, accountId, "26623000000158");
+    await book(openOrder, accountId, "22623000000070");
+    const { fetchImpl } = createFetch((call) => {
+      if (call.url.includes("track-order/")) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            statusCode: "200",
+            dist: { trackingNumber: "22623000000070", transactionStatus: "Unbooked", transactionStatusHistory: [] },
+          }),
+        };
+      }
+      return {
+        status: 200,
+        body: JSON.stringify({
+          statusCode: "200",
+          dist: [
+            {
+              trackingNumber: "26623000000158",
+              trackingResponse: {
+                trackingNumber: "26623000000158",
+                transactionStatusHistory: [
+                  {
+                    transactionStatusMessage: "At ASA HUB Warehouse",
+                    transactionStatusMessageCode: "0001",
+                    updatedAt: "2026-12-16T16:43:49.000+0500",
+                  },
+                  {
+                    transactionStatusMessage: "Delivered",
+                    transactionStatusMessageCode: "0005",
+                    updatedAt: "2026-12-31T16:20:00.000+0500",
+                  },
+                ],
+              },
+            },
+            { trackingNumber: "22623000000070", message: "Unbooked", trackingResponse: null },
+          ],
+        }),
+      };
+    });
+    const summary = await run(fetchImpl, {
+      POSTEX_EX_230_TOKEN: "fixture-postex-token",
+      POSTEX_TRACK_URL: "https://courier.test/postex/track-bulk-order",
+      POSTEX_TRACK_ORDER_URL: "https://courier.test/postex/track-order",
+    });
+    assert.notEqual(summary.status, "failed");
+    assert.match(summary.errorSummary ?? "", /22623000000070/);
+    assert.match(summary.errorSummary ?? "", /no tracking history/);
+    assert.equal((await orderState(liveOrder))?.status, "delivered");
+    assert.equal((await orderState(openOrder))?.status, "confirmed");
   });
 
   it("does not call a courier when the credential variable is missing", async () => {
