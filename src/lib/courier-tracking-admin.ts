@@ -76,6 +76,36 @@ export function listTrackingAccounts(): Promise<TrackingAccountRow[]> {
   `);
 }
 
+export type ApplyReviewRow = {
+  id: string;
+  cn: string;
+  courier_name: string;
+  courier_status_raw: string | null;
+  shipment_status: string;
+  order_status: string | null;
+  reason: string;
+  last_seen_at: Date;
+};
+
+export function listTrackingApplyReviews(): Promise<ApplyReviewRow[]> {
+  return query<ApplyReviewRow>(`
+    SELECT
+      r.id::text AS id,
+      r.cn,
+      c.name AS courier_name,
+      r.courier_status_raw,
+      r.shipment_status::text AS shipment_status,
+      r.order_status,
+      r.reason,
+      r.last_seen_at
+    FROM courier_tracking_apply_reviews AS r
+    JOIN shipments AS s ON s.id = r.shipment_id
+    JOIN couriers AS c ON c.id = s.courier_id
+    WHERE r.status = 'open'
+    ORDER BY r.last_seen_at DESC, r.id
+  `);
+}
+
 export function listUnknownCourierStatuses(): Promise<UnknownStatusRow[]> {
   return query<UnknownStatusRow>(`
     SELECT
