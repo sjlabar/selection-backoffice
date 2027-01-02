@@ -68,6 +68,7 @@ describe("database schema", { skip: url ? false : "DATABASE_URL is not set", con
         "courier_settlements",
         "courier_status_map",
         "courier_status_reviews",
+        "courier_tracking_apply_reviews",
         "courier_tracking_sync_accounts",
         "courier_tracking_sync_runs",
         "couriers",

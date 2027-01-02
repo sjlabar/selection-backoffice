@@ -1825,6 +1825,141 @@ describe("courier tracking sync", { skip: databaseUrl ? false : "DATABASE_URL is
     assert.equal(stillOpen.rows[0]?.status, "out_for_delivery");
   });
 
+  it("writes a tracking batch in a bounded number of database round-trips", async () => {
+    await silenceOtherAccounts();
+    const accountId = await openAccount("leopards", "EX-TRACK-220", "LEOPARDS_EX_220");
+    const payloads: Record<string, unknown> = {};
+    for (let index = 0; index < 8; index += 1) {
+      const cn = `MX759100022${index}`;
+      const orderId = await confirmedOrder(`#91922${index}`, `0300919220${index}`);
+      await book(orderId, accountId, cn);
+      payloads[cn] = {
+        track_number: cn,
+        "Tracking Detail": [
+          { Status: "Picked Up", Activity_Date: "2026-12-20", Activity_Time: "10:00:00" },
+          { Status: "In Transit", Activity_Date: "2026-12-21", Activity_Time: "11:00:00" },
+          { Status: "Arrived at Station Lahore", Activity_Date: "2026-12-22", Activity_Time: "12:00:00" },
+          { Status: "Out for Delivery", Activity_Date: "2026-12-23", Activity_Time: "09:00:00" },
+          { Status: "Delivered", Activity_Date: "2026-12-26", Activity_Time: "16:00:00", Location: "Lahore" },
+        ],
+      };
+    }
+    const { fetchImpl } = createFetch((call) => {
+      const body = call.body ?? "";
+      const packets = Object.keys(payloads)
+        .filter((cn) => body.includes(cn))
+        .map((cn) => payloads[cn]);
+      return { status: 200, body: JSON.stringify({ status: 1, error: 0, packet_list: packets }) };
+    });
+    let queries = 0;
+    const original = client.query.bind(client);
+    client.query = ((sql: string, params?: unknown[]) => {
+      queries += 1;
+      return original(sql, params);
+    }) as typeof client.query;
+    try {
+      const summary = await run(fetchImpl, {
+        LEOPARDS_EX_220_API_KEY: "fixture-key",
+        LEOPARDS_EX_220_API_PASSWORD: "fixture-password",
+      });
+      assert.equal(summary.eventsInserted, 40);
+    } finally {
+      client.query = original;
+    }
+    assert.ok(queries < 30, `tracking sync used ${queries} database round-trips`);
+  });
+
+  it("saves finished courier batches when the time limit stops the rest", async () => {
+    await silenceOtherAccounts();
+    const accountId = await openAccount("leopards", "EX-TRACK-221", "LEOPARDS_EX_221");
+    const payloads: Record<string, unknown> = {};
+    const shipmentIds: string[] = [];
+    for (let index = 0; index < 11; index += 1) {
+      const cn = `MX759100023${String(index).padStart(2, "0")}`;
+      const orderId = await confirmedOrder(`#91923${index}`, `030091923${String(index).padStart(2, "0")}`);
+      shipmentIds.push(await book(orderId, accountId, cn));
+      payloads[cn] = {
+        track_number: cn,
+        "Tracking Detail": [{ Status: "Picked Up", Activity_Date: "2026-12-20", Activity_Time: "10:00:00" }],
+      };
+    }
+    const { fetchImpl, calls } = createFetch((call) => {
+      const body = call.body ?? "";
+      const packets = Object.keys(payloads)
+        .filter((cn) => body.includes(cn))
+        .map((cn) => payloads[cn]);
+      return { status: 200, body: JSON.stringify({ status: 1, error: 0, packet_list: packets }) };
+    });
+    const summary = await syncCourierTracking(client, {
+      fetch: async (input, init) => {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        return fetchImpl(input, init);
+      },
+      trigger: "app",
+      isolate: false,
+      env: testEnv({
+        LEOPARDS_TRACK_URL: "https://courier.test/leopards/trackBookedPacket/format/json/",
+        LEOPARDS_EX_221_API_KEY: "fixture-key",
+        LEOPARDS_EX_221_API_PASSWORD: "fixture-password",
+      }),
+      sleep: async () => {},
+      gapMs: 0,
+      backoffMs: 1,
+      timeoutMs: 1000,
+      deadlineMs: 25,
+    });
+    assert.equal(calls.length, 1);
+    assert.equal(summary.status, "partial");
+    assert.match(summary.errorSummary ?? "", /time limit/);
+    const saved = await client.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM shipment_tracking_events WHERE shipment_id = ANY ($1::bigint[])`,
+      [shipmentIds],
+    );
+    assert.equal(saved.rows[0]?.n, 10);
+  });
+
+  it("lists a delivered courier scan that could not move a confirmed order", async () => {
+    await silenceOtherAccounts();
+    const accountId = await openAccount("leopards", "EX-TRACK-222", "LEOPARDS_EX_222");
+    const orderId = await confirmedOrder("#919222", "03009192222");
+    const product = await client.query<{ id: string }>(
+      `INSERT INTO products (product_code, name, notes) VALUES ('SEL-9192B', 'EXAMPLE tracking suit', 'EXAMPLE: tracking test') RETURNING id::text AS id`,
+    );
+    const sku = await client.query<{ id: string }>(
+      `INSERT INTO skus (product_id, sku_code, notes) VALUES ($1::bigint, 'SEL-9192B', 'EXAMPLE: tracking test') RETURNING id::text AS id`,
+      [product.rows[0]?.id],
+    );
+    const skuId = sku.rows[0]?.id;
+    assert.ok(skuId);
+    const shipmentId = await book(orderId, accountId, "MX7591000222", skuId);
+    const { fetchImpl } = leopardFetch({
+      MX7591000222: {
+        track_number: "MX7591000222",
+        "Tracking Detail": [
+          { Status: "Delivered", Activity_Date: "2026-12-26", Activity_Time: "16:00:00", Location: "Karachi" },
+        ],
+      },
+    });
+    const summary = await run(fetchImpl, {
+      LEOPARDS_EX_222_API_KEY: "fixture-key",
+      LEOPARDS_EX_222_API_PASSWORD: "fixture-password",
+    });
+    assert.match(summary.errorSummary ?? "", /MX7591000222/);
+    assert.match(summary.errorSummary ?? "", /still Confirmed|still booked|Stock would go below 0/);
+    const shipment = await client.query<{ status: string }>(
+      `SELECT status::text AS status FROM shipments WHERE id = $1::bigint`,
+      [shipmentId],
+    );
+    assert.equal(shipment.rows[0]?.status, "booked");
+    assert.equal((await orderState(orderId))?.status, "confirmed");
+    const review = await client.query<{ status: string; reason: string }>(
+      `SELECT status, reason FROM courier_tracking_apply_reviews WHERE shipment_id = $1::bigint`,
+      [shipmentId],
+    );
+    assert.equal(review.rows[0]?.status, "open");
+    assert.match(review.rows[0]?.reason ?? "", /Delivered/);
+  });
+
   it("does not call a courier when the credential variable is missing", async () => {
     await silenceOtherAccounts();
     const accountId = await openAccount("postex", "EX-TRACK-108", "POSTEX_EX_108");

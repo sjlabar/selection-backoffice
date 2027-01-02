@@ -4,9 +4,11 @@ import { SHIPMENT_STATUSES, statusChoiceLabel } from "@/lib/courier-sync";
 import {
   listRecentApiCalls,
   listTrackingAccounts,
+  listTrackingApplyReviews,
   listTrackingRuns,
   listUnknownCourierStatuses,
   type ApiCallRow,
+  type ApplyReviewRow,
   type TrackingAccountRow,
   type TrackingRunRow,
   type UnknownStatusRow,
@@ -45,13 +47,15 @@ export default async function CourierTrackingPage({
 
   let accounts: TrackingAccountRow[] = [];
   let unknown: UnknownStatusRow[] = [];
+  let applyReviews: ApplyReviewRow[] = [];
   let runs: TrackingRunRow[] = [];
   let calls: ApiCallRow[] = [];
   let error: string | null = null;
   try {
-    [accounts, unknown, runs, calls] = await Promise.all([
+    [accounts, unknown, applyReviews, runs, calls] = await Promise.all([
       listTrackingAccounts(),
       listUnknownCourierStatuses(),
+      listTrackingApplyReviews(),
       listTrackingRuns(),
       listRecentApiCalls(),
     ]);
@@ -242,6 +246,43 @@ export default async function CourierTrackingPage({
                       <span className={call.ok ? "badge ok" : "badge warn"}>{call.ok ? "Saved" : "Failed"}</span>
                       <div className="muted">{call.response_summary}</div>
                     </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      <section className="panel" id="apply-review">
+        <h2>Delivered or returned, not applied</h2>
+        <p className="muted">
+          The courier reported a final status, but the parcel or order did not move. The next sync tries again.
+        </p>
+        {applyReviews.length === 0 ? (
+          <p className="muted">None open.</p>
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>CN</th>
+                  <th>Courier</th>
+                  <th>Courier status</th>
+                  <th>Parcel</th>
+                  <th>Order</th>
+                  <th>Reason</th>
+                </tr>
+              </thead>
+              <tbody>
+                {applyReviews.map((row) => (
+                  <tr key={row.id}>
+                    <td>{row.cn}</td>
+                    <td>{row.courier_name}</td>
+                    <td>{row.courier_status_raw ?? "—"}</td>
+                    <td>{row.shipment_status}</td>
+                    <td>{row.order_status ?? "—"}</td>
+                    <td>{row.reason}</td>
                   </tr>
                 ))}
               </tbody>

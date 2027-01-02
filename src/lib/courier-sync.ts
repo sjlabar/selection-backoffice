@@ -38,6 +38,7 @@ const TIME_LIMIT_MESSAGE = "The sync stopped at the time limit. The next run con
 // Session lock so a Hostinger cron call, the CLI, and a second cron tick cannot overlap.
 export const COURIER_TRACKING_LOCK_KEY = 861234040;
 // Hostinger stops a Node.js request after 120 seconds. Finish and release the lock before that.
+// The write path checks this budget after every courier batch, not only before the next call.
 export const COURIER_CRON_DEADLINE_MS = 90_000;
 
 export type SyncCourierTrackingOptions = {
@@ -200,30 +201,105 @@ async function loadShipments(
   return result.rows.map((row) => ({ id: text(row.id), cn: text(row.cn) }));
 }
 
-async function applyOne(client: SqlClient, shipmentId: string, actor: string): Promise<string | null> {
-  await client.query("SAVEPOINT tracking_apply");
-  try {
-    const applied = await client.query(
-      `SELECT apply_tracking_status($1::bigint, $2::bigint) AS result`,
-      [shipmentId, actor],
-    );
-    await client.query("RELEASE SAVEPOINT tracking_apply");
-    if (text(applied.rows[0]?.result) === "held") {
-      return "A tracking status was stored and did not move the shipment.";
-    }
-    return null;
-  } catch (error) {
-    await client.query("ROLLBACK TO SAVEPOINT tracking_apply");
-    await client.query("RELEASE SAVEPOINT tracking_apply");
-    const message = error instanceof Error ? error.message : "Could not apply the tracking status.";
-    if (/stock would go below 0/i.test(message)) {
-      return "Stock would go below 0, so the status was stored and not applied.";
-    }
-    if (/tracking cannot move an order/i.test(message)) {
-      return "The order is not Confirmed, so the status was stored and not applied.";
-    }
-    return "The tracking status was stored and not applied.";
+function applyErrorText(message: string): string {
+  if (/stock would go below 0/i.test(message)) {
+    return "Stock would go below 0, so the status was stored and not applied.";
   }
+  if (/tracking cannot move an order/i.test(message)) {
+    return "The order is not Confirmed, so the status was stored and not applied.";
+  }
+  return "The tracking status was stored and not applied.";
+}
+
+async function flagStuckFinalStatuses(
+  client: SqlClient,
+  shipmentIds: readonly string[],
+): Promise<string[]> {
+  if (shipmentIds.length === 0) return [];
+  const stuck = await client.query(
+    `
+    SELECT
+      s.id::text AS shipment_id,
+      s.cn,
+      s.status::text AS shipment_status,
+      o.id::text AS order_id,
+      o.status::text AS order_status,
+      e.courier_status_raw
+    FROM shipments AS s
+    JOIN shipment_orders AS so ON so.shipment_id = s.id AND so.is_active
+    JOIN orders AS o ON o.id = so.order_id AND o.deleted_at IS NULL
+    JOIN LATERAL (
+      SELECT courier_status_raw, mapped_status
+      FROM shipment_tracking_events
+      WHERE shipment_id = s.id
+        AND source = 'api'
+        AND mapped_status IN ('delivered', 'returned')
+      ORDER BY event_at DESC, id DESC
+      LIMIT 1
+    ) AS e ON true
+    WHERE s.id = ANY ($1::bigint[])
+      AND (
+        (e.mapped_status = 'delivered' AND (s.status IS DISTINCT FROM 'delivered' OR o.status = 'confirmed'))
+        OR (e.mapped_status = 'returned' AND s.status IS DISTINCT FROM 'returned')
+      )
+    `,
+    [shipmentIds],
+  );
+
+  const errors: string[] = [];
+  const openIds: string[] = [];
+  for (const row of stuck.rows) {
+    const shipmentId = text(row.shipment_id);
+    const cn = text(row.cn);
+    const shipmentStatus = text(row.shipment_status);
+    const orderStatus = text(row.order_status);
+    const raw = text(row.courier_status_raw);
+    const reason =
+      orderStatus === "confirmed"
+        ? `Courier reported ${raw}, but the order is still Confirmed and the parcel is ${shipmentStatus}.`
+        : `Courier reported ${raw}, but the parcel is still ${shipmentStatus}.`;
+    errors.push(`${cn}: ${reason}`);
+    openIds.push(shipmentId);
+    await client.query(
+      `
+      INSERT INTO courier_tracking_apply_reviews (
+        shipment_id, order_id, cn, courier_status_raw, shipment_status, order_status, reason
+      ) VALUES (
+        $1::bigint, $2::bigint, $3, $4, $5::shipment_status, $6, $7
+      )
+      ON CONFLICT (shipment_id) WHERE status = 'open' DO UPDATE
+      SET
+        order_id = EXCLUDED.order_id,
+        courier_status_raw = EXCLUDED.courier_status_raw,
+        shipment_status = EXCLUDED.shipment_status,
+        order_status = EXCLUDED.order_status,
+        reason = EXCLUDED.reason,
+        last_seen_at = now()
+      `,
+      [shipmentId, text(row.order_id) || null, cn, raw || null, shipmentStatus, orderStatus, reason],
+    );
+  }
+
+  await client.query(
+    `
+    UPDATE courier_tracking_apply_reviews AS r
+    SET status = 'resolved', resolved_at = now()
+    FROM shipments AS s
+    JOIN shipment_orders AS so ON so.shipment_id = s.id AND so.is_active
+    JOIN orders AS o ON o.id = so.order_id
+    WHERE r.shipment_id = s.id
+      AND r.status = 'open'
+      AND s.id = ANY ($1::bigint[])
+      AND NOT (s.id = ANY ($2::bigint[]))
+      AND (
+        s.status IN ('delivered', 'returned', 'cancelled', 'lost')
+        OR o.status IN ('delivered', 'returned', 'cancelled')
+      )
+    `,
+    [shipmentIds, openIds],
+  );
+
+  return errors;
 }
 
 async function writeShipments(
@@ -238,6 +314,14 @@ async function writeShipments(
   let duplicate = 0;
   let unknown = 0;
   const errors: string[] = [];
+  const shipmentIds: string[] = [];
+  const pending: {
+    shipmentId: string;
+    eventAt: string;
+    raw: string;
+    location: string | null;
+    key: string;
+  }[] = [];
 
   for (const result of results) {
     const cn = normalizeCn(result.cn);
@@ -246,23 +330,83 @@ async function writeShipments(
       errors.push("A tracking response named a CN that was not requested.");
       continue;
     }
+    shipmentIds.push(shipment.id);
     if (result.error) errors.push(`${shipment.cn}: ${redactSecrets(result.error, secrets)}`);
     for (const event of result.events) {
-      const key = trackingEventKey(event.eventAt, event.courierStatusRaw, event.location);
-      const recorded = await client.query(
-        `SELECT record_api_tracking_event(
-           $1::bigint, $2::timestamptz, $3, $4, $5, $6::bigint
-         ) AS result`,
-        [shipment.id, event.eventAt.toISOString(), event.courierStatusRaw, event.location, key, actor],
-      );
-      const kind = text(recorded.rows[0]?.result);
-      if (kind === "duplicate") duplicate += 1;
-      else if (kind === "unknown") unknown += 1;
-      else inserted += 1;
+      pending.push({
+        shipmentId: shipment.id,
+        eventAt: event.eventAt.toISOString(),
+        raw: event.courierStatusRaw,
+        location: event.location,
+        key: trackingEventKey(event.eventAt, event.courierStatusRaw, event.location),
+      });
     }
-    const applyError = await applyOne(client, shipment.id, actor);
-    if (applyError) errors.push(`${shipment.cn}: ${applyError}`);
-    await client.query(`UPDATE shipments SET last_tracking_sync_at = now() WHERE id = $1::bigint`, [shipment.id]);
+  }
+
+  const uniqueIds = [...new Set(shipmentIds)];
+  const existing = new Set<string>();
+  if (uniqueIds.length > 0) {
+    const stored = await client.query(
+      `
+      SELECT shipment_id::text AS shipment_id, event_key
+      FROM shipment_tracking_events
+      WHERE shipment_id = ANY ($1::bigint[])
+      `,
+      [uniqueIds],
+    );
+    for (const row of stored.rows) existing.add(`${text(row.shipment_id)}\n${text(row.event_key)}`);
+  }
+
+  const fresh = pending.filter((event) => {
+    const stamp = `${event.shipmentId}\n${event.key}`;
+    if (existing.has(stamp)) {
+      duplicate += 1;
+      return false;
+    }
+    existing.add(stamp);
+    return true;
+  });
+
+  if (fresh.length > 0) {
+    const recorded = await client.query(
+      `
+      SELECT inserted, duplicate, unknown
+      FROM record_api_tracking_events(
+        $1::bigint[], $2::timestamptz[], $3::text[], $4::text[], $5::text[], $6::bigint
+      )
+      `,
+      [
+        fresh.map((event) => event.shipmentId),
+        fresh.map((event) => event.eventAt),
+        fresh.map((event) => event.raw),
+        fresh.map((event) => event.location),
+        fresh.map((event) => event.key),
+        actor,
+      ],
+    );
+    inserted += Number(recorded.rows[0]?.inserted ?? 0);
+    duplicate += Number(recorded.rows[0]?.duplicate ?? 0);
+    unknown += Number(recorded.rows[0]?.unknown ?? 0);
+  }
+
+  if (uniqueIds.length > 0) {
+    const applied = await client.query(
+      `
+      SELECT shipment_id::text AS shipment_id, result, error
+      FROM apply_tracking_status_many($1::bigint[], $2::bigint)
+      `,
+      [uniqueIds, actor],
+    );
+    const cnById = new Map(shipments.map((shipment) => [shipment.id, shipment.cn]));
+    for (const row of applied.rows) {
+      const cn = cnById.get(text(row.shipment_id)) ?? text(row.shipment_id);
+      if (row.error) errors.push(`${cn}: ${applyErrorText(text(row.error))}`);
+      else if (text(row.result) === "held") {
+        errors.push(`${cn}: A tracking status was stored and did not move the shipment.`);
+      }
+    }
+    errors.push(...(await flagStuckFinalStatuses(client, uniqueIds)));
+    await client.query(`UPDATE shipments SET last_tracking_sync_at = now() WHERE id = ANY ($1::bigint[])`, [uniqueIds]);
   }
 
   return { inserted, duplicate, unknown, errors };
@@ -327,6 +471,9 @@ async function syncAccount(
   };
   const results: TrackShipmentResult[] = [];
   const errors: string[] = [];
+  let inserted = 0;
+  let duplicate = 0;
+  let unknown = 0;
   let stoppedEarly = false;
   for (const group of chunk(shipments, adapter.batchSize)) {
     if (timedOut()) {
@@ -334,44 +481,50 @@ async function syncAccount(
       errors.push(TIME_LIMIT_MESSAGE);
       break;
     }
+    let batch: TrackShipmentResult[] = [];
     try {
-      const batch = await adapter.trackShipments(
+      batch = await adapter.trackShipments(
         group.map((shipment) => shipment.cn),
         creds.secrets,
         { ...ctx, fetch: countingFetch, accountNo: account.account_no },
       );
-      results.push(...batch);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Tracking request failed.";
       errors.push(redactSecrets(message, creds.secrets.secretValues));
-      for (const shipment of group) {
-        results.push({ cn: shipment.cn, events: [], error: "Tracking request failed." });
-      }
+      batch = group.map((shipment) => ({ cn: shipment.cn, events: [], error: "Tracking request failed." }));
+    }
+    results.push(...batch);
+    const written = await withOptionalTx(client, isolate, () =>
+      writeShipments(client, group, batch, actor, creds.secrets.secretValues),
+    );
+    inserted += written.inserted;
+    duplicate += written.duplicate;
+    unknown += written.unknown;
+    errors.push(...written.errors);
+    if (timedOut()) {
+      stoppedEarly = true;
+      errors.push(TIME_LIMIT_MESSAGE);
+      break;
     }
   }
 
-  const write = async () =>
-    writeShipments(client, shipments, results, actor, creds.secrets.secretValues);
-
-  const written = await withOptionalTx(client, isolate, write);
-  const allErrors = [...errors, ...written.errors];
   const failedCalls = results.filter((result) => result.error).length;
   let status: AccountOutcome["status"] = "finished";
   if (stoppedEarly) {
     status = results.length === 0 ? "failed" : "partial";
-  } else if (allErrors.length > 0 && written.inserted === 0 && written.duplicate === 0 && failedCalls === results.length) {
+  } else if (errors.length > 0 && inserted === 0 && duplicate === 0 && failedCalls === results.length) {
     status = "failed";
-  } else if (allErrors.length > 0) {
+  } else if (errors.length > 0) {
     status = "partial";
   }
   return {
     status,
     shipments: results.length,
-    inserted: written.inserted,
-    duplicate: written.duplicate,
-    unknown: written.unknown,
+    inserted,
+    duplicate,
+    unknown,
     httpCalls,
-    errors: allErrors,
+    errors,
   };
 }
 
