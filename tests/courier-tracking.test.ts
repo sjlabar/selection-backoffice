@@ -1164,7 +1164,7 @@ describe("courier tracking sync", { skip: databaseUrl ? false : "DATABASE_URL is
       `SELECT month::text AS month FROM pnl_order_events WHERE order_id = $1::bigint AND to_status = 'delivered'`,
       [orderId],
     );
-    assert.equal(before.rows[0]?.month, "2027-01-01");
+    assert.equal(before.rows[0]?.month, "2026-12-01");
 
     await client.query(`SELECT repair_courier_tracking_history_dates()`);
 
@@ -1188,6 +1188,92 @@ describe("courier tracking sync", { skip: databaseUrl ? false : "DATABASE_URL is
       [orderId],
     );
     assert.equal(after.rows[0]?.month, "2026-12-01");
+  });
+
+  it("counts a 26 Dec courier delivery in December even when import history is stamped 1 Jan", async () => {
+    await silenceOtherAccounts();
+    const accountId = await openAccount("leopards", "EX-TRACK-117", "LEOPARDS_EX_117");
+    const orderId = await confirmedOrder("#919117", "03009191017");
+    await stampHistory(orderId, "2026-11-12 10:00:00+05");
+    const shipmentId = await book(orderId, accountId, "MX7591000117");
+    await client.query(`SELECT set_config('selection.history_import', '1', true)`);
+    await client.query(
+      `
+      INSERT INTO order_status_history (
+        order_id, from_status, to_status, change_source, source_detail, changed_at
+      ) VALUES (
+        $1::bigint, 'confirmed', 'dispatched', 'import', 'EXAMPLE: sheet re-import',
+        timestamptz '2027-01-01 08:00:00+05'
+      )
+      `,
+      [orderId],
+    );
+    await client.query(`SELECT set_config('selection.history_import', '', true)`);
+    assert.equal((await orderState(orderId))?.status, "dispatched");
+
+    const { fetchImpl } = leopardFetch({
+      MX7591000117: {
+        track_number: "MX7591000117",
+        "Tracking Detail": [
+          { Status: "Delivered", Activity_Date: "2026-12-26", Activity_Time: "16:00:00", Location: "Karachi" },
+        ],
+      },
+    });
+    await run(fetchImpl, {
+      LEOPARDS_EX_117_API_KEY: "fixture-key",
+      LEOPARDS_EX_117_API_PASSWORD: "fixture-password",
+    });
+
+    const deliveredAt = parsePktTimestamp("2026-12-26 16:00:00");
+    assert.ok(deliveredAt);
+    const history = await client.query<{ to_status: string; source: string; at: Date }>(
+      `
+      SELECT to_status::text AS to_status, change_source AS source, changed_at AS at
+      FROM order_status_history
+      WHERE order_id = $1::bigint AND from_status IS NOT NULL
+      ORDER BY id
+      `,
+      [orderId],
+    );
+    assert.equal(history.rows[0]?.to_status, "dispatched");
+    assert.equal(history.rows[0]?.source, "import");
+    assert.equal(history.rows[0]?.at.toISOString(), "2027-01-01T03:00:00.000Z");
+    assert.equal(history.rows[1]?.to_status, "delivered");
+    assert.equal(history.rows[1]?.source, "courier");
+    const latest = await client.query<{ to_status: string }>(
+      `
+      SELECT to_status::text AS to_status
+      FROM order_status_history
+      WHERE order_id = $1::bigint
+      ORDER BY changed_at DESC, id DESC
+      LIMIT 1
+      `,
+      [orderId],
+    );
+    assert.equal(latest.rows[0]?.to_status, "delivered");
+
+    const pnl = await client.query<{ month: string; at: Date }>(
+      `
+      SELECT month::text AS month, changed_at AS at
+      FROM pnl_order_events
+      WHERE order_id = $1::bigint AND to_status = 'delivered'
+      `,
+      [orderId],
+    );
+    assert.equal(pnl.rows[0]?.month, "2026-12-01");
+    assert.equal(pnl.rows[0]?.at.toISOString(), deliveredAt.toISOString());
+
+    const unpaid = await client.query<{ delivered_at: Date; aging: string }>(
+      `
+      SELECT delivered_at, aging_from_date::text AS aging
+      FROM settlements_delivered_not_paid
+      WHERE shipment_id = $1::bigint
+      `,
+      [shipmentId],
+    );
+    assert.equal(unpaid.rows[0]?.delivered_at.toISOString(), deliveredAt.toISOString());
+    assert.equal(unpaid.rows[0]?.aging, "2026-12-26");
+    assert.equal((await orderState(orderId))?.status, "delivered");
   });
 
   it("delivers a confirmed booked parcel when Leopards reports Delivered, without a handover", async () => {
