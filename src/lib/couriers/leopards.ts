@@ -62,6 +62,9 @@ function eventsForPacket(cn: string, packet: Record<string, unknown>): TrackShip
       location: textField(row, ["Location", "location"]),
     });
   }
+  // Tracking Detail is the scan history. booked_packet_status is only a fallback
+  // when that list is empty: a summary such as "Assign to Courier" can lag a
+  // later Delivered scan, and the scan wins.
   if (events.length === 0) {
     const raw = textField(packet, ["booked_packet_status", "Status", "status"]);
     const eventAt = parsePktTimestamp(bookingDate);

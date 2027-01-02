@@ -384,6 +384,15 @@ describe("courier tracking sync", { skip: databaseUrl ? false : "DATABASE_URL is
     return id;
   }
 
+  async function stampHistory(orderId: string, at: string): Promise<void> {
+    await client.query(`SELECT set_config('selection.import_date_repair', '1', true)`);
+    await client.query(
+      `UPDATE order_status_history SET changed_at = $2::timestamptz WHERE order_id = $1::bigint`,
+      [orderId, at],
+    );
+    await client.query(`SELECT set_config('selection.import_date_repair', '', true)`);
+  }
+
   async function book(orderId: string, accountId: string, cn: string, skuId?: string): Promise<string> {
     const user = await actor();
     if (skuId) {
@@ -1006,6 +1015,278 @@ describe("courier tracking sync", { skip: databaseUrl ? false : "DATABASE_URL is
     );
     assert.equal(switches.rows[0]?.api_enabled, false);
     assert.equal(switches.rows[0]?.booking, false);
+  });
+
+  it("stamps P&L and delivered history with the courier event time, not the sync clock", async () => {
+    await silenceOtherAccounts();
+    const accountId = await openAccount("leopards", "EX-TRACK-112", "LEOPARDS_EX_112");
+    const orderId = await confirmedOrder("#919112", "03009191012");
+    await stampHistory(orderId, "2026-11-12 10:00:00+05");
+    const shipmentId = await book(orderId, accountId, "MX7591000112");
+    const { fetchImpl } = leopardFetch({
+      MX7591000112: {
+        track_number: "MX7591000112",
+        "Tracking Detail": [
+          { Status: "Picked Up", Activity_Date: "2026-12-24", Activity_Time: "18:00:00" },
+          { Status: "Delivered", Activity_Date: "2026-12-26", Activity_Time: "16:00:00", Location: "Karachi" },
+        ],
+      },
+    });
+    const before = Date.now();
+    await run(fetchImpl, {
+      LEOPARDS_EX_112_API_KEY: "fixture-key",
+      LEOPARDS_EX_112_API_PASSWORD: "fixture-password",
+    });
+    const pickupAt = parsePktTimestamp("2026-12-24 18:00:00");
+    const deliveredAt = parsePktTimestamp("2026-12-26 16:00:00");
+    assert.ok(pickupAt);
+    assert.ok(deliveredAt);
+
+    const shipment = await client.query<{ delivered_at: Date }>(
+      `SELECT delivered_at FROM shipments WHERE id = $1::bigint`,
+      [shipmentId],
+    );
+    assert.equal(shipment.rows[0]?.delivered_at.toISOString(), deliveredAt.toISOString());
+
+    const history = await client.query<{ to_status: string; at: Date }>(
+      `
+      SELECT to_status::text AS to_status, changed_at AS at
+      FROM order_status_history
+      WHERE order_id = $1::bigint AND from_status IS NOT NULL
+      ORDER BY changed_at, id
+      `,
+      [orderId],
+    );
+    assert.equal(history.rows[0]?.to_status, "dispatched");
+    assert.equal(history.rows[0]?.at.toISOString(), pickupAt.toISOString());
+    assert.equal(history.rows[1]?.to_status, "delivered");
+    assert.equal(history.rows[1]?.at.toISOString(), deliveredAt.toISOString());
+    assert.ok((history.rows[1]?.at.getTime() ?? 0) > (history.rows[0]?.at.getTime() ?? 0));
+    assert.ok((history.rows[1]?.at.getTime() ?? 0) < before);
+
+    const pnl = await client.query<{ month: string; at: Date }>(
+      `
+      SELECT month::text AS month, changed_at AS at
+      FROM pnl_order_events
+      WHERE order_id = $1::bigint AND to_status = 'delivered'
+      `,
+      [orderId],
+    );
+    assert.equal(pnl.rows[0]?.month, "2026-12-01");
+    assert.equal(pnl.rows[0]?.at.toISOString(), deliveredAt.toISOString());
+
+    const unpaid = await client.query<{ delivered_at: Date }>(
+      `SELECT delivered_at FROM settlements_delivered_not_paid WHERE shipment_id = $1::bigint`,
+      [shipmentId],
+    );
+    assert.equal(unpaid.rows[0]?.delivered_at.toISOString(), deliveredAt.toISOString());
+
+    await silenceOtherAccounts();
+    const postexId = await openAccount("postex", "EX-TRACK-113", "POSTEX_EX_113");
+    const postexOrder = await confirmedOrder("#919113", "03009191013");
+    await stampHistory(postexOrder, "2026-11-12 10:00:00+05");
+    const postexShipment = await book(postexOrder, postexId, "21623000000913");
+    const postex = createFetch(() => ({
+      status: 200,
+      body: JSON.stringify({
+        statusCode: "200",
+        dist: [
+          {
+            trackingNumber: "21623000000913",
+            transactionStatusHistory: [
+              { transactionStatusMessage: "Picked Up", updatedAt: "2026-12-30T11:00:00" },
+              { transactionStatusMessage: "Delivered", updatedAt: "2026-12-31T16:20:00" },
+            ],
+          },
+        ],
+      }),
+    }));
+    await run(postex.fetchImpl, { POSTEX_EX_113_TOKEN: "fixture-postex-token" });
+    const postexDelivered = parsePktTimestamp("2026-12-31T16:20:00");
+    assert.ok(postexDelivered);
+    const postexPnl = await client.query<{ month: string; at: Date }>(
+      `
+      SELECT month::text AS month, changed_at AS at
+      FROM pnl_order_events
+      WHERE order_id = $1::bigint AND to_status = 'delivered'
+      `,
+      [postexOrder],
+    );
+    assert.equal(postexPnl.rows[0]?.month, "2026-12-01");
+    assert.equal(postexPnl.rows[0]?.at.toISOString(), postexDelivered.toISOString());
+    const postexShip = await client.query<{ delivered_at: Date }>(
+      `SELECT delivered_at FROM shipments WHERE id = $1::bigint`,
+      [postexShipment],
+    );
+    assert.equal(postexShip.rows[0]?.delivered_at.toISOString(), postexDelivered.toISOString());
+  });
+
+  it("backfills courier history that was stamped with the sync clock", async () => {
+    await silenceOtherAccounts();
+    const accountId = await openAccount("leopards", "EX-TRACK-114", "LEOPARDS_EX_114");
+    const orderId = await confirmedOrder("#919114", "03009191014");
+    await stampHistory(orderId, "2026-11-12 10:00:00+05");
+    await book(orderId, accountId, "MX7591000114");
+    const { fetchImpl } = leopardFetch({
+      MX7591000114: {
+        track_number: "MX7591000114",
+        "Tracking Detail": [
+          { Status: "Picked Up", Activity_Date: "2026-12-24", Activity_Time: "18:00:00" },
+          { Status: "Delivered", Activity_Date: "2026-12-26", Activity_Time: "16:00:00" },
+        ],
+      },
+    });
+    await run(fetchImpl, {
+      LEOPARDS_EX_114_API_KEY: "fixture-key",
+      LEOPARDS_EX_114_API_PASSWORD: "fixture-password",
+    });
+
+    await client.query(`SELECT set_config('selection.tracking_date_repair', '1', true)`);
+    await client.query(
+      `
+      UPDATE order_status_history
+      SET changed_at = timestamptz '2027-01-02 09:00:00+05'
+      WHERE order_id = $1::bigint AND change_source = 'courier' AND to_status = 'dispatched'
+      `,
+      [orderId],
+    );
+    await client.query(
+      `
+      UPDATE order_status_history
+      SET changed_at = timestamptz '2027-01-02 09:00:01+05'
+      WHERE order_id = $1::bigint AND change_source = 'courier' AND to_status = 'delivered'
+      `,
+      [orderId],
+    );
+    await client.query(`SELECT set_config('selection.tracking_date_repair', '', true)`);
+
+    const before = await client.query<{ month: string }>(
+      `SELECT month::text AS month FROM pnl_order_events WHERE order_id = $1::bigint AND to_status = 'delivered'`,
+      [orderId],
+    );
+    assert.equal(before.rows[0]?.month, "2027-01-01");
+
+    await client.query(`SELECT repair_courier_tracking_history_dates()`);
+
+    const deliveredAt = parsePktTimestamp("2026-12-26 16:00:00");
+    const pickupAt = parsePktTimestamp("2026-12-24 18:00:00");
+    assert.ok(deliveredAt);
+    assert.ok(pickupAt);
+    const history = await client.query<{ to_status: string; at: Date }>(
+      `
+      SELECT to_status::text AS to_status, changed_at AS at
+      FROM order_status_history
+      WHERE order_id = $1::bigint AND change_source = 'courier'
+      ORDER BY id
+      `,
+      [orderId],
+    );
+    assert.equal(history.rows[0]?.at.toISOString(), pickupAt.toISOString());
+    assert.equal(history.rows[1]?.at.toISOString(), deliveredAt.toISOString());
+    const after = await client.query<{ month: string }>(
+      `SELECT month::text AS month FROM pnl_order_events WHERE order_id = $1::bigint AND to_status = 'delivered'`,
+      [orderId],
+    );
+    assert.equal(after.rows[0]?.month, "2026-12-01");
+  });
+
+  it("delivers a confirmed booked parcel when Leopards reports Delivered, without a handover", async () => {
+    await silenceOtherAccounts();
+    const accountId = await openAccount("leopards", "EX-TRACK-115", "LEOPARDS_EX_115");
+    const orderId = await confirmedOrder("#919115", "03009191015");
+    await stampHistory(orderId, "2026-11-12 10:00:00+05");
+    const shipmentId = await book(orderId, accountId, "MX7591000115");
+    const before = await client.query<{ order_status: string; shipment_status: string }>(
+      `
+      SELECT o.status::text AS order_status, s.status::text AS shipment_status
+      FROM orders AS o
+      JOIN shipment_orders AS so ON so.order_id = o.id AND so.is_active
+      JOIN shipments AS s ON s.id = so.shipment_id
+      WHERE o.id = $1::bigint
+      `,
+      [orderId],
+    );
+    assert.equal(before.rows[0]?.order_status, "confirmed");
+    assert.equal(before.rows[0]?.shipment_status, "booked");
+    const { fetchImpl } = leopardFetch({
+      MX7591000115: {
+        track_number: "MX7591000115",
+        booked_packet_status: "Delivered",
+        "Tracking Detail": [
+          { Status: "Delivered", Activity_Date: "2026-12-26", Activity_Time: "16:00:00", Location: "Karachi" },
+        ],
+      },
+    });
+    await run(fetchImpl, {
+      LEOPARDS_EX_115_API_KEY: "fixture-key",
+      LEOPARDS_EX_115_API_PASSWORD: "fixture-password",
+    });
+    const after = await client.query<{ order_status: string; shipment_status: string }>(
+      `
+      SELECT o.status::text AS order_status, s.status::text AS shipment_status
+      FROM orders AS o
+      JOIN shipment_orders AS so ON so.order_id = o.id AND so.is_active
+      JOIN shipments AS s ON s.id = so.shipment_id
+      WHERE o.id = $1::bigint
+      `,
+      [orderId],
+    );
+    assert.equal(after.rows[0]?.order_status, "delivered");
+    assert.equal(after.rows[0]?.shipment_status, "delivered");
+    const deliveredAt = parsePktTimestamp("2026-12-26 16:00:00");
+    assert.ok(deliveredAt);
+    const pnl = await client.query<{ month: string }>(
+      `SELECT month::text AS month FROM pnl_order_events WHERE order_id = $1::bigint AND to_status = 'delivered'`,
+      [orderId],
+    );
+    assert.equal(pnl.rows[0]?.month, "2026-12-01");
+    const ship = await client.query<{ delivered_at: Date }>(
+      `SELECT delivered_at FROM shipments WHERE id = $1::bigint`,
+      [shipmentId],
+    );
+    assert.equal(ship.rows[0]?.delivered_at.toISOString(), deliveredAt.toISOString());
+  });
+
+  it("lets a Leopards Delivered scan win over a stale Assign to Courier summary", async () => {
+    await silenceOtherAccounts();
+    const accountId = await openAccount("leopards", "EX-TRACK-116", "LEOPARDS_EX_116");
+    const orderId = await confirmedOrder("#919116", "03009191016");
+    await stampHistory(orderId, "2026-11-12 10:00:00+05");
+    const shipmentId = await book(orderId, accountId, "MX7591000116");
+    const { fetchImpl } = leopardFetch({
+      MX7591000116: {
+        track_number: "MX7591000116",
+        booked_packet_status: "Assign to Courier",
+        "Tracking Detail": [
+          { Status: "Assign to Courier", Activity_Date: "2026-12-28", Activity_Time: "09:00:00" },
+          { Status: "Delivered", Activity_Date: "2026-12-31", Activity_Time: "14:00:00", Location: "Lahore" },
+        ],
+      },
+    });
+    await run(fetchImpl, {
+      LEOPARDS_EX_116_API_KEY: "fixture-key",
+      LEOPARDS_EX_116_API_PASSWORD: "fixture-password",
+    });
+    const row = await client.query<{ order_status: string; shipment_status: string }>(
+      `
+      SELECT o.status::text AS order_status, s.status::text AS shipment_status
+      FROM orders AS o
+      JOIN shipment_orders AS so ON so.order_id = o.id AND so.is_active
+      JOIN shipments AS s ON s.id = so.shipment_id
+      WHERE s.id = $1::bigint
+      `,
+      [shipmentId],
+    );
+    assert.equal(row.rows[0]?.shipment_status, "delivered");
+    assert.equal(row.rows[0]?.order_status, "delivered");
+    const events = await client.query<{ raw: string }>(
+      `SELECT courier_status_raw AS raw FROM shipment_tracking_events WHERE shipment_id = $1::bigint ORDER BY event_at, id`,
+      [shipmentId],
+    );
+    assert.deepEqual(
+      events.rows.map((event) => event.raw),
+      ["Assign to Courier", "Delivered"],
+    );
   });
 
   it("does not call a courier when the credential variable is missing", async () => {
