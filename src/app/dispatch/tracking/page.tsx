@@ -72,7 +72,8 @@ export default async function CourierTrackingPage({
           <p className="eyebrow">Dispatch</p>
           <h1>Courier tracking</h1>
           <p className="lede">
-            <code>pnpm couriers:sync-tracking</code> asks each account with tracking on for open CNs
+            <code>pnpm couriers:sync-tracking</code> or Hostinger cron on{" "}
+            <code>/api/couriers/cron/tracking</code> asks each account with tracking on for open CNs
             and stores the scans. Booking is a separate switch and stays off until it is turned on.
             Payment status is not set from tracking.
             An unknown wording waits here until it is mapped.
