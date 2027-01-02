@@ -122,6 +122,8 @@ function existing(partial: Partial<OrderPlanExisting> = {}): OrderPlanExisting {
     ordersByNo: new Set(),
     ordersByShopifyId: new Set(),
     ordersByExternalRef: new Set(),
+    unlinkedShopifyByNo: new Map(),
+    unlinkedShopifyById: new Map(),
     skuByCode: new Map([["SEL-9001A", "1"]]),
     skuByAlias: new Map([[normalizeSkuText("sel 9001 a"), "1"]]),
     heldCns: new Set(),
@@ -254,6 +256,19 @@ describe("order sheet decisions", () => {
       existing({ ordersByShopifyId: new Set(["9101001"]) }),
     );
     assert.deepEqual(already[0]?.issueCodes, ["order_already_exists"]);
+    const adopted = plan(
+      [sheetRow({ sheetRow: 2, orderNo: "#9199", shopifyOrderIdRaw: "9101001", statusRaw: "Confirmed" })],
+      existing({
+        ordersByShopifyId: new Set(["9101001"]),
+        ordersByNo: new Set(["#9199"]),
+        unlinkedShopifyById: new Map([["9101001", "77"]]),
+        unlinkedShopifyByNo: new Map([["#9199", "77"]]),
+      }),
+    );
+    assert.equal(adopted[0]?.outcome, "changed");
+    assert.equal(adopted[0]?.adoptShopifyOrder, true);
+    assert.equal(adopted[0]?.adoptOrderId, "77");
+    assert.deepEqual(adopted[0]?.issueCodes, ["changed_since_last_import"]);
     const first = plan([sheetRow({ sheetRow: 2, orderNo: "#9101", saleRaw: "1000" })]);
     const changed = plan([sheetRow({ sheetRow: 2, orderNo: "#9101", saleRaw: "1800" })], existing({
       links: new Map([["sheet_orders:#9101", first[0]?.contentSha256 ?? ""]]),

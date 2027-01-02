@@ -819,6 +819,43 @@ async function loadExisting(
       orderDate: row.order_date,
     });
   }
+  if (kind === "orders") {
+    const shopifyOrders = await client.query<{
+      order_id: string;
+      order_no: string;
+      status: string;
+      payment_mode: string;
+      courier_returned: boolean;
+      cod_amount: string;
+      order_date: string;
+    }>(
+      `SELECT o.id::text AS order_id,
+              o.order_no,
+              o.status::text AS status,
+              o.payment_mode::text AS payment_mode,
+              o.courier_returned_at IS NOT NULL AS courier_returned,
+              o.cod_amount::text AS cod_amount,
+              o.order_date::text AS order_date
+       FROM orders AS o
+       WHERE o.deleted_at IS NULL
+         AND o.channel = 'shopify'`,
+    );
+    for (const row of shopifyOrders.rows) {
+      const sourceKey = `sheet_orders:${row.order_no}`;
+      if (ordersBySourceKey.has(sourceKey)) continue;
+      if (!isOrderStatus(row.status)) continue;
+      if (row.payment_mode !== "cod" && row.payment_mode !== "bank_prepaid") continue;
+      ordersBySourceKey.set(sourceKey, {
+        orderId: row.order_id,
+        orderNo: row.order_no,
+        status: row.status,
+        paymentMode: row.payment_mode,
+        courierReturned: row.courier_returned,
+        codAmount: row.cod_amount,
+        orderDate: row.order_date,
+      });
+    }
+  }
   const couriersByCode = new Map<string, CourierRecord>();
   for (const row of couriers.rows) {
     const current = couriersByCode.get(row.code) ?? {
@@ -1181,7 +1218,7 @@ export function shipmentImportUsage(): string {
     "Usage: pnpm import:shipments -- --file <path.csv|xlsx> [--kind orders|manual] [--apply] [--snapshot <YYYY-MM-DD>] [--source <name>] [--orders-source <name>] [--report-missing]",
     "Dry run is the default. It applies inside a transaction, writes the report, and rolls the writes back.",
     "Orders is the default kind. Run it again with --kind manual for the Manual Orders export.",
-    "--apply writes shipments and shipment links for rows whose orders are already imported. Duplicate CNs, Other, and a missing CN go to review. History sets the shipment status directly and posts no stock.",
+    "--apply writes shipments and shipment links for rows whose orders are already imported, including Shopify-synced orders matched by order number. Duplicate CNs, Other, and a missing CN go to review. History sets the shipment status directly and posts no stock.",
     "The file has to be a local export. This command does not connect to Google Sheets, Shopify, or a courier portal.",
     "Example: pnpm import:shipments -- --file examples/orders.example.csv",
   ].join("\n");
