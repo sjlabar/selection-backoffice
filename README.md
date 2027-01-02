@@ -384,7 +384,16 @@ pnpm import:parties -- --file /path/parties.csv --apply
 pnpm import:expenses -- --file /path/expenses.csv --apply
 ```
 
-`--sheet Orders` (or the matching tab) reads a workbook. `--snapshot YYYY-MM-DD` sets the run date. A row that becomes Delivered or Returned on that daily run is stamped with the run time, and the parcel `delivered_at` or `returned_at` follows that history. That history stamp is never earlier than the previous status row, so a date-only snapshot cannot land before an afternoon first import. P&L still uses the best delivery or return date for an import-only order. A Shopify-synced order that the sheet later marks Delivered is counted once, on that delivered history row. The command prints applied, skipped-for-review, unchanged, and error counts. A row that fails to apply is rolled back on its own savepoint and listed as an error. It does not open Google Sheets.
+`--sheet Orders` (or the matching tab) reads a workbook. `--snapshot YYYY-MM-DD` sets the run date. A row that becomes Delivered or Returned on that daily run is stamped with the run time, and the parcel `delivered_at` or `returned_at` follows that history. That history stamp is never earlier than the previous status row, so a date-only snapshot cannot land before an afternoon first import. P&L still uses the best delivery or return date for an import-only order. A Shopify-synced order that the sheet later marks Delivered is counted once, on that delivered history row. Courier tracking and Shopify sync are not treated as a person's edit. A sheet status that is behind a tracked status is left as stored, the hash is updated, and no review row is opened. A missing product cost can be filled from the sheet when the stored line cost is empty; a different non-zero cost, and a sale, SKU, or CN correction after dispatch or settlement, opens one review row that lists the changed fields. That row reopens if the sheet row changes again after it was closed. A SKU Quantity change is informational, because this import does not post stock.
+
+After a backup, close review rows that the new rules would auto-resolve, without changing business data:
+
+```bash
+pnpm import:close-stale-reviews
+pnpm import:close-stale-reviews -- --apply
+```
+
+The first command is a dry run. The command prints applied, skipped-for-review, unchanged, and error counts. A row that fails to apply is rolled back on its own savepoint and listed as an error. It does not open Google Sheets.
 
 Migration `033` rewrites import-only delivered and returned history already on live to the best date available: a courier tracking time, else the matched statement date, else `shipments.delivered_at` / `returned_at`, else the order date. An order with any staff, courier, Shopify, or returns-scan history is left alone. P&L, the delivered-not-paid ageing list, and the home delivered-not-paid count read that same date.
 

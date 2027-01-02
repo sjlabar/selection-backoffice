@@ -412,6 +412,44 @@ describe("SKU import runs", { skip: databaseUrl ? false : "DATABASE_URL is not s
     assert.equal(afterSecond.movements, before.movements);
   });
 
+  it("treats a quantity-only SKU change as informational and does not open a review", async () => {
+    const sourceName = "EXAMPLE: quantity only";
+    const filePath = path.join(directory, "qty.example.csv");
+    await writeFile(filePath, "SKU,Quantity,Cost Price\nSEL-9119Q,1,1500\n");
+    const first = await runSkuImport(client, {
+      filePath,
+      mode: "apply",
+      sourceName,
+      example: true,
+      manageTransaction: false,
+    });
+    assert.equal(first.rowsImported, 1);
+    await writeFile(filePath, "SKU,Quantity,Cost Price\nSEL-9119Q,4,1500\n");
+    const second = await runSkuImport(client, {
+      filePath,
+      mode: "apply",
+      sourceName,
+      example: true,
+      manageTransaction: false,
+    });
+    assert.equal(second.rowsChanged, 0);
+    assert.equal(second.report?.outcomes.applied, 1);
+    const review = await client.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM import_review_items
+       WHERE source_name = $1 AND source_key = 'SEL-9119Q' AND status = 'open'`,
+      [sourceName],
+    );
+    assert.equal(review.rows[0]?.n, 0);
+    const again = await runSkuImport(client, {
+      filePath,
+      mode: "apply",
+      sourceName,
+      example: true,
+      manageTransaction: false,
+    });
+    assert.equal(again.rowsUnchanged, 1);
+  });
+
   it("lists a changed row for review and leaves the stored cost as it was", async () => {
     const sourceName = "EXAMPLE: changed cost";
     const filePath = path.join(directory, "changed.example.csv");

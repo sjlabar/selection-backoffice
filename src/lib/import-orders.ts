@@ -54,6 +54,7 @@ import {
 } from "@/lib/import-apply";
 import {
   applyOrderReimport,
+  closeAutoResolvedReviews,
   decideOrderReapply,
   loadOrderSnapshots,
   reportMissingFromSheet,
@@ -1232,6 +1233,11 @@ async function runInside(
           });
           if (result.fullyApplied) {
             await updateLinkHashes(client, input.sourceName, row.sourceKey, row.contentSha256);
+            await closeAutoResolvedReviews(client, {
+              area: "orders",
+              sourceName: input.sourceName,
+              sourceKey: row.sourceKey,
+            });
           } else {
             row.issueCodes = ["changed_since_last_import"];
             row.detail = result.reviewDetail;
@@ -1642,7 +1648,7 @@ async function applyReview(
       sourceName: input.sourceName,
       sourceKey: input.row.sourceKey,
       issueCode: code,
-      detail: ISSUE_DETAIL[code] ?? input.row.detail,
+      detail: input.row.detail ?? ISSUE_DETAIL[code] ?? null,
       raw: reviewRaw(input.row),
     });
     if (!linked) {
@@ -1670,8 +1676,13 @@ async function insertReviewItem(
      ON CONFLICT (area, issue_code, source_name, source_key) DO UPDATE
        SET raw_values = EXCLUDED.raw_values,
            detail = EXCLUDED.detail,
-           import_run_id = EXCLUDED.import_run_id
+           import_run_id = EXCLUDED.import_run_id,
+           status = 'open',
+           resolved_at = NULL,
+           resolved_by = NULL,
+           resolution_note = NULL
        WHERE import_review_items.status = 'open'
+          OR import_review_items.raw_values->>'content_sha256' IS DISTINCT FROM EXCLUDED.raw_values->>'content_sha256'
      RETURNING id::text AS id`,
     [input.runId, input.issueCode, input.sourceName, input.sourceKey, JSON.stringify(input.raw), input.detail],
   );

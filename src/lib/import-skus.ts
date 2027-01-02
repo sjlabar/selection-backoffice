@@ -16,6 +16,7 @@ import {
   type SqlClient,
   IMPORT_LOCK_KEY,
 } from "@/lib/import-run";
+import { closeAutoResolvedReviews, updateLinkHashes } from "@/lib/import-reapply";
 import { normalizeSkuText, parseSkuCode, type ParsedSku } from "@/lib/sku";
 import { ImportFileError, readLocalExport, type SheetRow } from "@/lib/spreadsheet";
 
@@ -195,6 +196,7 @@ export function planSkuSheet(
     skuCodes: ReadonlySet<string>;
     colourShapes: ReadonlyMap<string, ColourShape>;
     links: ReadonlyMap<string, string>;
+    costs?: ReadonlyMap<string, string | null>;
     example: boolean;
   },
 ): PlannedSkuRow[] {
@@ -289,6 +291,20 @@ export function planSkuSheet(
       row.outcome = "unchanged";
       row.issueCodes = [];
       row.detail = null;
+      row.queueReason = null;
+      row.costAmount = null;
+      continue;
+    }
+    const storedCost = row.parsed ? existing.costs?.get(row.parsed.skuCode) : undefined;
+    const sheetCost = parseMoney(row.cost);
+    const costSame =
+      storedCost !== undefined &&
+      ((storedCost === null && row.cost.trim() === "") ||
+        (sheetCost.ok && storedCost !== null && Number(sheetCost.amount) === Number(storedCost)));
+    if (costSame) {
+      row.outcome = "applied";
+      row.issueCodes = [];
+      row.detail = "Quantity changed. Stock is not posted by this import.";
       row.queueReason = null;
       row.costAmount = null;
       continue;
@@ -471,6 +487,13 @@ async function runInside(
         await applyImportedSku(client, { runId, sourceName: input.sourceName, row, effectiveFrom, note, startedBy });
       } else if (row.outcome === "review") {
         await applyReviewRow(client, { runId, sourceName: input.sourceName, row });
+      } else if (row.outcome === "applied") {
+        await updateLinkHashes(client, input.sourceName, row.sourceKey, row.contentSha256);
+        await closeAutoResolvedReviews(client, {
+          area: "skus_products",
+          sourceName: input.sourceName,
+          sourceKey: row.sourceKey,
+        });
       } else if (row.outcome === "changed") {
         await insertReviewItem(client, {
           runId,
@@ -564,8 +587,15 @@ async function loadExisting(client: SqlClient, sourceName: string): Promise<{
   skuCodes: Set<string>;
   colourShapes: Map<string, ColourShape>;
   links: Map<string, string>;
+  costs: Map<string, string | null>;
 }> {
   const skus = await client.query<{ sku_code: string }>("SELECT sku_code FROM skus");
+  const costs = await client.query<{ sku_code: string; unit_cost: string | null }>(
+    `SELECT DISTINCT ON (s.sku_code) s.sku_code, h.unit_cost::text AS unit_cost
+     FROM skus AS s
+     LEFT JOIN sku_cost_history AS h ON h.sku_id = s.id
+     ORDER BY s.sku_code, h.effective_from DESC NULLS LAST, h.id DESC`,
+  );
   const shapes = await client.query<{ product_code: string; plain: boolean; numbered: boolean }>(`
     SELECT p.product_code,
            bool_or(s.colour_no IS NULL) AS plain,
@@ -585,6 +615,7 @@ async function loadExisting(client: SqlClient, sourceName: string): Promise<{
     skuCodes: new Set(skus.rows.map((row) => row.sku_code)),
     colourShapes: new Map(shapes.rows.map((row) => [row.product_code, { plain: row.plain, numbered: row.numbered }])),
     links: new Map(links.rows.map((row) => [row.source_key, row.content_sha256])),
+    costs: new Map(costs.rows.map((row) => [row.sku_code, row.unit_cost])),
   };
 }
 
@@ -709,8 +740,13 @@ async function insertReviewItem(
      ON CONFLICT (area, issue_code, source_name, source_key) DO UPDATE
        SET raw_values = EXCLUDED.raw_values,
            detail = EXCLUDED.detail,
-           import_run_id = EXCLUDED.import_run_id
+           import_run_id = EXCLUDED.import_run_id,
+           status = 'open',
+           resolved_at = NULL,
+           resolved_by = NULL,
+           resolution_note = NULL
        WHERE import_review_items.status = 'open'
+          OR import_review_items.raw_values->>'content_sha256' IS DISTINCT FROM EXCLUDED.raw_values->>'content_sha256'
      RETURNING id::text AS id`,
     [input.runId, input.issueCode, input.sourceName, input.sourceKey, JSON.stringify(input.raw), input.detail],
   );

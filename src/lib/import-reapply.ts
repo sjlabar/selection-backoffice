@@ -38,7 +38,8 @@ export type StoredOrderSnapshot = {
   dispatchedOrLater: boolean;
   /** True when Shopify created the order. Sheet re-import must not replace Shopify lines or prices. */
   shopifyOwned: boolean;
-  lines: { lineNo: number; skuText: string; qty: number; unitPrice: string }[];
+  trackingOwned: boolean;
+  lines: { lineNo: number; skuText: string; qty: number; unitPrice: string; unitCost: string | null }[];
 };
 
 export type ReapplyDecision =
@@ -109,6 +110,43 @@ function linesDiffer(stored: StoredOrderSnapshot["lines"], planned: PlannedOrder
   return false;
 }
 
+function costMissing(value: string | null): boolean {
+  return value === null || Number(value) === 0;
+}
+
+function costPlan(
+  stored: StoredOrderSnapshot["lines"],
+  planned: PlannedOrderLine[],
+): { fill: boolean; conflict: boolean } {
+  let fill = false;
+  let conflict = false;
+  const count = Math.max(stored.length, planned.length);
+  for (let i = 0; i < count; i += 1) {
+    const left = stored[i];
+    const right = planned[i];
+    if (!left || !right) {
+      if (right?.unitCost && !costMissing(right.unitCost)) conflict = true;
+      continue;
+    }
+    if (right.unitCost === null || right.unitCost === "") continue;
+    if (costMissing(left.unitCost)) {
+      if (!costMissing(right.unitCost)) fill = true;
+      continue;
+    }
+    if (Number(left.unitCost) !== Number(right.unitCost)) conflict = true;
+  }
+  return { fill, conflict };
+}
+
+const STATUS_RANK: Record<SheetOrderStatus, number> = {
+  placed: 0,
+  confirmed: 1,
+  dispatched: 2,
+  delivered: 3,
+  returned: 4,
+  cancelled: 5,
+};
+
 export function decideOrderReapply(row: PlannedOrderRow, stored: StoredOrderSnapshot | undefined): ReapplyDecision {
   if (!stored) {
     return {
@@ -120,7 +158,7 @@ export function decideOrderReapply(row: PlannedOrderRow, stored: StoredOrderSnap
   if (stored.humanLocked) {
     return {
       kind: "review",
-      issueCodes: ["changed_since_last_import", "human_edited"],
+      issueCodes: ["human_edited"],
       detail: "A person already changed this order in the app (confirm, cancel, edit, delivery mark, exchange, or booking). The sheet change was not applied.",
     };
   }
@@ -136,11 +174,19 @@ export function decideOrderReapply(row: PlannedOrderRow, stored: StoredOrderSnap
   const skipped: string[] = [];
 
   if (row.status !== stored.status) {
-    const steps = statusSteps(stored.status, row.status);
-    if (!steps) {
-      skipped.push(`status ${stored.status} cannot move to ${row.status}`);
-    } else if (steps.length > 0) {
-      reasons.push("status");
+    const storedAhead =
+      stored.status !== "cancelled" &&
+      row.status !== "cancelled" &&
+      STATUS_RANK[stored.status] > STATUS_RANK[row.status];
+    if (storedAhead || stored.trackingOwned) {
+      // Tracking owns status. A sheet status that is behind, or that tracking has not reached, stays as stored.
+    } else {
+      const steps = statusSteps(stored.status, row.status);
+      if (!steps) {
+        skipped.push(`status ${stored.status} cannot move to ${row.status}`);
+      } else if (steps.length > 0) {
+        reasons.push("status");
+      }
     }
   }
   if (row.cancelPending !== stored.cancelPending) reasons.push("cancel_pending");
@@ -151,6 +197,7 @@ export function decideOrderReapply(row: PlannedOrderRow, stored: StoredOrderSnap
     moneyDiffers(row.advanceReceived, stored.advanceReceived) ||
     row.paymentMode !== stored.paymentMode ||
     linesDiffer(stored.lines, row.lines);
+  const costs = costPlan(stored.lines, row.lines);
 
   if (amountChanged) {
     if (stored.shopifyOwned) {
@@ -160,6 +207,11 @@ export function decideOrderReapply(row: PlannedOrderRow, stored: StoredOrderSnap
     } else {
       reasons.push("amounts");
     }
+  }
+  if (costs.conflict) {
+    skipped.push("product cost differs from the stored non-zero cost");
+  } else if (costs.fill) {
+    reasons.push("cost_fill");
   }
 
   if (skipped.length > 0 && reasons.length === 0) {
@@ -186,8 +238,7 @@ const HUMAN_LOCKED_SQL = `
               EXISTS (
                 SELECT 1 FROM order_status_history AS h
                 WHERE h.order_id = o.id
-                  AND h.change_source IS DISTINCT FROM 'import'
-                  AND h.change_source IS DISTINCT FROM 'shopify'
+                  AND h.change_source IN ('user', 'returns_scan')
               )
               OR EXISTS (
                 SELECT 1 FROM audit_log AS a
@@ -200,7 +251,6 @@ const HUMAN_LOCKED_SQL = `
                 WHERE so.order_id = o.id
                   AND (
                     s.booking_source IS DISTINCT FROM 'import'
-                    OR s.last_tracking_sync_at IS NOT NULL
                     OR s.courier_booking_ref IS NOT NULL
                   )
               )
@@ -208,7 +258,7 @@ const HUMAN_LOCKED_SQL = `
                 SELECT 1
                 FROM shipment_orders AS so
                 JOIN shipment_tracking_events AS e ON e.shipment_id = so.shipment_id
-                WHERE so.order_id = o.id AND e.source IN ('api', 'manual')
+                WHERE so.order_id = o.id AND e.source = 'manual'
               )
               OR o.exchange_reason IN ('customer_choice', 'our_mistake')
               OR EXISTS (
@@ -226,7 +276,19 @@ const HUMAN_LOCKED_SQL = `
             EXISTS (
               SELECT 1 FROM order_status_history AS h
               WHERE h.order_id = o.id AND h.change_source = 'shopify'
-            ) AS shopify_owned`;
+            ) AS shopify_owned,
+            (
+              EXISTS (
+                SELECT 1 FROM order_status_history AS h
+                WHERE h.order_id = o.id AND h.change_source = 'courier'
+              )
+              OR EXISTS (
+                SELECT 1
+                FROM shipment_orders AS so
+                JOIN shipment_tracking_events AS e ON e.shipment_id = so.shipment_id
+                WHERE so.order_id = o.id AND e.source = 'api'
+              )
+            ) AS tracking_owned`;
 
 type SnapshotRow = {
   source_key: string;
@@ -244,6 +306,7 @@ type SnapshotRow = {
   settled: boolean;
   dispatched_or_later: boolean;
   shopify_owned: boolean;
+  tracking_owned: boolean;
 };
 
 export async function loadOrderSnapshots(
@@ -299,12 +362,14 @@ export async function loadOrderSnapshots(
     sku_text: string;
     qty: number;
     unit_price: string;
+    unit_cost: string | null;
   }>(
     `SELECT ol.order_id::text AS order_id,
             ol.line_no,
             coalesce(ol.sku_text_raw, s.sku_code, '') AS sku_text,
             ol.qty,
-            ol.unit_price::text AS unit_price
+            ol.unit_price::text AS unit_price,
+            ol.unit_cost_snapshot::text AS unit_cost
      FROM order_lines AS ol
      LEFT JOIN skus AS s ON s.id = ol.sku_id
      WHERE ol.removed_at IS NULL
@@ -316,7 +381,13 @@ export async function loadOrderSnapshots(
   const linesByOrder = new Map<string, StoredOrderSnapshot["lines"]>();
   for (const line of lines.rows) {
     const list = linesByOrder.get(line.order_id) ?? [];
-    list.push({ lineNo: line.line_no, skuText: line.sku_text, qty: line.qty, unitPrice: line.unit_price });
+    list.push({
+      lineNo: line.line_no,
+      skuText: line.sku_text,
+      qty: line.qty,
+      unitPrice: line.unit_price,
+      unitCost: line.unit_cost,
+    });
     linesByOrder.set(line.order_id, list);
   }
 
@@ -338,6 +409,7 @@ export async function loadOrderSnapshots(
       settled: row.settled,
       dispatchedOrLater: row.dispatched_or_later,
       shopifyOwned: row.shopify_owned,
+      trackingOwned: row.tracking_owned,
       lines: linesByOrder.get(row.order_id) ?? [],
     });
   }
@@ -361,7 +433,7 @@ export async function applyOrderReimport(
   const cutover = await openingStockCutoverDone(client);
   let current = stored.status;
   const target = row.status ?? stored.status;
-  const steps = statusSteps(current, target) ?? [];
+  const steps = stored.trackingOwned ? [] : (statusSteps(current, target) ?? []);
   const newlyDelivered = steps.includes("delivered");
   const newlyReturned = steps.includes("returned");
   const newlyDispatched = steps.includes("dispatched") || (current !== "dispatched" && target === "dispatched");
@@ -385,6 +457,8 @@ export async function applyOrderReimport(
       ],
     );
     await replaceLines(client, stored.orderId, row.lines);
+  } else if (input.decision.reasons.includes("cost_fill")) {
+    await fillMissingCosts(client, stored, row.lines, input.startedBy);
   }
 
   if (row.cancelPending !== stored.cancelPending) {
@@ -423,6 +497,39 @@ export async function applyOrderReimport(
     fullyApplied: leftover === undefined,
     reviewDetail: leftover ? leftover.slice("review:".length) : null,
   };
+}
+
+async function fillMissingCosts(
+  client: SqlClient,
+  stored: StoredOrderSnapshot,
+  lines: PlannedOrderLine[],
+  actor: string | null,
+): Promise<void> {
+  for (const line of lines) {
+    const current = stored.lines.find((item) => item.lineNo === line.lineNo);
+    if (!current || !costMissing(current.unitCost) || !line.unitCost || costMissing(line.unitCost)) continue;
+    const updated = await client.query<{ id: string }>(
+      `UPDATE order_lines
+       SET unit_cost_snapshot = $3
+       WHERE order_id = $1::bigint AND line_no = $2 AND removed_at IS NULL
+         AND (unit_cost_snapshot IS NULL OR unit_cost_snapshot = 0)
+       RETURNING id::text AS id`,
+      [stored.orderId, line.lineNo, line.unitCost],
+    );
+    const lineId = updated.rows[0]?.id;
+    if (!lineId) continue;
+    await client.query(
+      `INSERT INTO audit_log (table_name, row_id, action, old_values, new_values, reason, changed_by)
+       VALUES ('order_lines', $1::bigint, 'update', $2::jsonb, $3::jsonb, $4, $5::bigint)`,
+      [
+        lineId,
+        JSON.stringify({ unit_cost_snapshot: current.unitCost }),
+        JSON.stringify({ unit_cost_snapshot: line.unitCost }),
+        "Sheet re-import filled a missing product cost.",
+        actor,
+      ],
+    );
+  }
 }
 
 async function replaceLines(client: SqlClient, orderId: string, lines: PlannedOrderLine[]): Promise<void> {
@@ -545,8 +652,8 @@ async function moveShipmentForward(
       `UPDATE shipments
        SET status = $2::shipment_status,
            picked_up_at = CASE WHEN $2 IN ('picked_up', 'in_transit', 'out_for_delivery', 'delivered', 'returned') THEN coalesce(picked_up_at, $3::timestamptz) ELSE picked_up_at END,
-           delivered_at = CASE WHEN $2 = 'delivered' THEN $3::timestamptz ELSE delivered_at END,
-           returned_at = CASE WHEN $2 = 'returned' THEN $3::timestamptz ELSE returned_at END,
+           delivered_at = CASE WHEN $2 = 'delivered' THEN coalesce(delivered_at, $3::timestamptz) ELSE delivered_at END,
+           returned_at = CASE WHEN $2 = 'returned' THEN coalesce(returned_at, $3::timestamptz) ELSE returned_at END,
            cancelled_at = CASE WHEN $2 = 'cancelled' THEN $3::timestamptz ELSE cancelled_at END
        WHERE id = $1::bigint`,
       [shipmentId, next, snapshot.toISOString()],
@@ -570,17 +677,35 @@ async function setShipmentTimes(
 ): Promise<void> {
   await client.query("SELECT set_config('selection.shipment_status_write', '1', true)");
   if (kind === "delivered") {
-    await client.query(`UPDATE shipments SET delivered_at = $2::timestamptz WHERE id = $1::bigint`, [
-      shipmentId,
-      snapshot.toISOString(),
-    ]);
+    await client.query(
+      `UPDATE shipments SET delivered_at = $2::timestamptz WHERE id = $1::bigint AND delivered_at IS NULL`,
+      [shipmentId, snapshot.toISOString()],
+    );
   } else {
-    await client.query(`UPDATE shipments SET returned_at = $2::timestamptz WHERE id = $1::bigint`, [
-      shipmentId,
-      snapshot.toISOString(),
-    ]);
+    await client.query(
+      `UPDATE shipments SET returned_at = $2::timestamptz WHERE id = $1::bigint AND returned_at IS NULL`,
+      [shipmentId, snapshot.toISOString()],
+    );
   }
   await client.query("SELECT set_config('selection.shipment_status_write', '', true)");
+}
+
+export async function closeAutoResolvedReviews(
+  client: SqlClient,
+  input: { area: "orders" | "shipments" | "skus_products"; sourceName: string; sourceKey: string },
+): Promise<void> {
+  await client.query(
+    `UPDATE import_review_items
+     SET status = 'skipped',
+         resolved_at = now(),
+         resolution_note = 'Auto-resolved: the stored row already matches the sheet, or tracking already holds a newer status.'
+     WHERE area = $1
+       AND source_name = $2
+       AND source_key = $3
+       AND status = 'open'
+       AND issue_code IN ('changed_since_last_import', 'human_edited')`,
+    [input.area, input.sourceName, input.sourceKey],
+  );
 }
 
 export async function updateLinkHashes(
