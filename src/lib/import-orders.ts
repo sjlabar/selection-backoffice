@@ -229,6 +229,9 @@ export type PlannedOrderRow = {
   sourcePieces: number | null;
   computedCod: string | null;
   storedOrder: boolean;
+  /** Sheet row matched a Shopify-synced order that has no import link yet. */
+  adoptShopifyOrder: boolean;
+  adoptOrderId: string | null;
   lines: PlannedOrderLine[];
   skuRaw: string;
   saleRaw: string;
@@ -243,6 +246,10 @@ export type OrderPlanExisting = {
   ordersByNo: ReadonlySet<string>;
   ordersByShopifyId: ReadonlySet<string>;
   ordersByExternalRef: ReadonlySet<string>;
+  /** channel=shopify orders with no import_row_links row, keyed by order_no. */
+  unlinkedShopifyByNo: ReadonlyMap<string, string>;
+  /** Same unlinked Shopify orders, keyed by shopify_order_id. */
+  unlinkedShopifyById: ReadonlyMap<string, string>;
   skuByCode: ReadonlyMap<string, string>;
   skuByAlias: ReadonlyMap<string, string>;
   heldCns: ReadonlySet<string>;
@@ -685,6 +692,20 @@ function externalKey(channel: OrderChannel, externalRef: string): string {
   return `${channel}\u0000${externalRef}`;
 }
 
+function unlinkedShopifyMatch(
+  existing: OrderPlanExisting,
+  shopifyOrderId: string | null,
+  orderNo: string,
+): string | null {
+  if (existing.kind !== "orders") return null;
+  if (shopifyOrderId) {
+    const byId = existing.unlinkedShopifyById.get(shopifyOrderId);
+    if (byId) return byId;
+  }
+  if (orderNo !== "") return existing.unlinkedShopifyByNo.get(orderNo) ?? null;
+  return null;
+}
+
 export function planOrderSheet(rows: OrderSheetRow[], existing: OrderPlanExisting, maps: OrderStatusMaps): PlannedOrderRow[] {
   const keySeen = new Map<string, number>();
   const seenOrderNos = new Set<string>();
@@ -763,6 +784,8 @@ export function planOrderSheet(rows: OrderSheetRow[], existing: OrderPlanExistin
       sourcePieces: pieces,
       computedCod: cod,
       storedOrder: false,
+      adoptShopifyOrder: false,
+      adoptOrderId: null,
       lines: [],
       skuRaw: row.skuRaw,
       saleRaw: row.saleRaw,
@@ -794,15 +817,21 @@ export function planOrderSheet(rows: OrderSheetRow[], existing: OrderPlanExistin
     } else if (cnNorm && (seenCns.has(cnNorm) || existing.heldCns.has(cnNorm))) {
       plannedRow.issueCodes = ["duplicate_order_row"];
       accept = false;
-    } else if (shopify.id && existing.ordersByShopifyId.has(shopify.id)) {
-      plannedRow.issueCodes = ["order_already_exists"];
-      accept = false;
-    } else if (channel && notes.externalRef && existing.ordersByExternalRef.has(externalKey(channel, notes.externalRef))) {
-      plannedRow.issueCodes = ["order_already_exists"];
-      accept = false;
-    } else if (row.orderNo !== "" && existing.ordersByNo.has(row.orderNo)) {
-      plannedRow.issueCodes = ["order_already_exists"];
-      accept = false;
+    } else {
+      const adoptId = unlinkedShopifyMatch(existing, shopify.id, row.orderNo);
+      if (adoptId) {
+        plannedRow.adoptShopifyOrder = true;
+        plannedRow.adoptOrderId = adoptId;
+      } else if (shopify.id && existing.ordersByShopifyId.has(shopify.id)) {
+        plannedRow.issueCodes = ["order_already_exists"];
+        accept = false;
+      } else if (channel && notes.externalRef && existing.ordersByExternalRef.has(externalKey(channel, notes.externalRef))) {
+        plannedRow.issueCodes = ["order_already_exists"];
+        accept = false;
+      } else if (row.orderNo !== "" && existing.ordersByNo.has(row.orderNo)) {
+        plannedRow.issueCodes = ["order_already_exists"];
+        accept = false;
+      }
     }
 
     if (accept && saleAmount !== null) {
@@ -849,6 +878,8 @@ export function planOrderSheet(rows: OrderSheetRow[], existing: OrderPlanExistin
     const previous = existing.links.get(plannedRow.sourceKey);
     if (previous !== undefined) {
       plannedRow.storedOrder = existing.linkedOrderNos.has(plannedRow.sourceKey);
+      plannedRow.adoptShopifyOrder = false;
+      plannedRow.adoptOrderId = null;
       if (previous === plannedRow.contentSha256) {
         plannedRow.outcome = "unchanged";
         plannedRow.issueCodes = [];
@@ -863,6 +894,11 @@ export function planOrderSheet(rows: OrderSheetRow[], existing: OrderPlanExistin
         }
       }
       plannedRow.orderNo = existing.linkedOrderNos.get(plannedRow.sourceKey) ?? plannedRow.orderNo;
+    } else if (plannedRow.adoptShopifyOrder && (plannedRow.outcome === "imported" || plannedRow.outcome === "imported_with_flag")) {
+      plannedRow.storedOrder = true;
+      plannedRow.outcome = "changed";
+      plannedRow.issueCodes = ["changed_since_last_import"];
+      plannedRow.detail = detailFor(plannedRow.issueCodes);
     } else if (plannedRow.outcome === "imported_with_flag") {
       plannedRow.detail = detailFor(plannedRow.issueCodes);
     }
@@ -1117,7 +1153,13 @@ async function runInside(
   const existing = await loadExisting(client, input.sourceName, input.mode);
   const planned = planOrderSheet(sheetRows, { ...existing, kind: input.kind, example: input.example }, maps);
   const snapshots = planned.some((row) => row.outcome === "changed")
-    ? await loadOrderSnapshots(client, input.sourceName)
+    ? await loadOrderSnapshots(
+        client,
+        input.sourceName,
+        planned
+          .filter((row) => row.adoptShopifyOrder && row.adoptOrderId)
+          .map((row) => ({ sourceKey: row.sourceKey, orderId: row.adoptOrderId as string })),
+      )
     : new Map();
   for (const row of planned) {
     if (row.outcome !== "changed") continue;
@@ -1151,6 +1193,15 @@ async function runInside(
         const stored = snapshots.get(row.sourceKey);
         if (!stored) {
           row.outcome = "changed";
+          if (row.adoptShopifyOrder && row.adoptOrderId) {
+            await insertLink(
+              client,
+              { runId, sourceName: input.sourceName, row },
+              row.sourceKey,
+              "orders",
+              row.adoptOrderId,
+            );
+          }
           await applyReview(client, { runId, sourceName: input.sourceName, row });
           continue;
         }
@@ -1159,10 +1210,16 @@ async function runInside(
           row.outcome = "changed";
           row.issueCodes = decision.kind === "review" ? decision.issueCodes : ["changed_since_last_import"];
           row.detail = decision.kind === "review" ? decision.detail : row.detail;
+          if (row.adoptShopifyOrder) {
+            await insertLink(client, { runId, sourceName: input.sourceName, row }, row.sourceKey, "orders", stored.orderId);
+          }
           await applyReview(client, { runId, sourceName: input.sourceName, row });
           continue;
         }
         const applied = await tryImportSavepoint(client, "order_import_row", async () => {
+          if (row.adoptShopifyOrder) {
+            await insertLink(client, { runId, sourceName: input.sourceName, row }, row.sourceKey, "orders", stored.orderId);
+          }
           const result = await applyOrderReimport(client, {
             runId,
             sourceName: input.sourceName,
@@ -1183,6 +1240,15 @@ async function runInside(
         });
         if (!applied.ok) markOrderApplyFailed(row, applied.error);
       } else if (row.outcome === "review" || row.outcome === "changed") {
+        if (row.adoptShopifyOrder && row.adoptOrderId) {
+          await insertLink(
+            client,
+            { runId, sourceName: input.sourceName, row },
+            row.sourceKey,
+            "orders",
+            row.adoptOrderId,
+          );
+        }
         await applyReview(client, { runId, sourceName: input.sourceName, row });
       }
     }
@@ -1352,6 +1418,23 @@ async function loadExisting(client: SqlClient, sourceName: string, mode: ImportM
     if (order.external_ref) ordersByExternalRef.add(externalKey(order.channel as OrderChannel, order.external_ref));
   }
 
+  const unlinked = await client.query<{ id: string; order_no: string; shopify_order_id: string | null }>(
+    `SELECT o.id::text AS id, o.order_no, o.shopify_order_id::text AS shopify_order_id
+     FROM orders AS o
+     WHERE o.deleted_at IS NULL
+       AND o.channel = 'shopify'
+       AND NOT EXISTS (
+         SELECT 1 FROM import_row_links AS l
+         WHERE l.target_table = 'orders' AND l.target_id = o.id
+       )`,
+  );
+  const unlinkedShopifyByNo = new Map<string, string>();
+  const unlinkedShopifyById = new Map<string, string>();
+  for (const order of unlinked.rows) {
+    unlinkedShopifyByNo.set(order.order_no, order.id);
+    if (order.shopify_order_id) unlinkedShopifyById.set(order.shopify_order_id, order.id);
+  }
+
   return {
     links: new Map(links.rows.map((row) => [row.source_key, row.content_sha256])),
     linkedOrderNos: new Map(
@@ -1360,6 +1443,8 @@ async function loadExisting(client: SqlClient, sourceName: string, mode: ImportM
     ordersByNo,
     ordersByShopifyId,
     ordersByExternalRef,
+    unlinkedShopifyByNo,
+    unlinkedShopifyById,
     skuByCode: new Map(skus.rows.map((row) => [row.sku_code, row.id])),
     skuByAlias: new Map(aliases.rows.map((row) => [row.alias_norm, row.sku_id])),
     heldCns,
@@ -1765,7 +1850,7 @@ export function orderImportUsage(kind: OrderImportKind): string {
     `Usage: ${command} -- --file <path.csv|xlsx> [--apply] [--snapshot <YYYY-MM-DD>] [--source <name>] [--report-missing]`,
     "Dry run is the default. It applies inside a transaction, writes the report, and rolls the writes back.",
     `--apply writes customers, orders, order lines, and one status history row. ${writes}`,
-    "A later run applies safe sheet changes to rows already imported. Courier and CN wait for the shipments import.",
+    "A later run applies safe sheet changes to rows already imported. A Shopify-synced order with no import link is linked and brought forward the same way. Courier and CN wait for the shipments import.",
     "History before opening-stock approval posts no stock. --report-missing lists keys absent from this file and deletes nothing.",
     "The file has to be a local export. This command does not connect to Google Sheets, Shopify, or a courier portal.",
     `Example: ${command} -- --file ${file}`,

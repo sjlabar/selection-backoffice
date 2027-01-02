@@ -36,6 +36,8 @@ export type StoredOrderSnapshot = {
   humanLocked: boolean;
   settled: boolean;
   dispatchedOrLater: boolean;
+  /** True when Shopify created the order. Sheet re-import must not replace Shopify lines or prices. */
+  shopifyOwned: boolean;
   lines: { lineNo: number; skuText: string; qty: number; unitPrice: string }[];
 };
 
@@ -151,7 +153,9 @@ export function decideOrderReapply(row: PlannedOrderRow, stored: StoredOrderSnap
     linesDiffer(stored.lines, row.lines);
 
   if (amountChanged) {
-    if (stored.dispatchedOrLater || stored.settled) {
+    if (stored.shopifyOwned) {
+      // Shopify owns the customer, lines, and prices. A later sheet run leaves them.
+    } else if (stored.dispatchedOrLater || stored.settled) {
       skipped.push("COD, sale, lines, or payment mode changed after dispatch or settlement");
     } else {
       reasons.push("amounts");
@@ -177,41 +181,13 @@ export function decideOrderReapply(row: PlannedOrderRow, stored: StoredOrderSnap
   return { kind: "apply", reasons };
 }
 
-export async function loadOrderSnapshots(
-  client: SqlClient,
-  sourceName: string,
-): Promise<Map<string, StoredOrderSnapshot>> {
-  const orders = await client.query<{
-    source_key: string;
-    order_id: string;
-    order_no: string;
-    status: SheetOrderStatus;
-    sale_amount: string;
-    advance_received: string;
-    payment_mode: "cod" | "bank_prepaid";
-    payment_status: string;
-    cancel_pending: boolean;
-    courier_returned: boolean;
-    sale_amount_unknown: boolean;
-    human_locked: boolean;
-    settled: boolean;
-    dispatched_or_later: boolean;
-  }>(
-    `SELECT l.source_key,
-            o.id::text AS order_id,
-            o.order_no,
-            o.status::text AS status,
-            o.sale_amount::text AS sale_amount,
-            o.advance_received::text AS advance_received,
-            o.payment_mode::text AS payment_mode,
-            o.payment_status::text AS payment_status,
-            o.cancel_pending,
-            o.courier_returned_at IS NOT NULL AS courier_returned,
-            o.sale_amount_unknown,
+const HUMAN_LOCKED_SQL = `
             (
               EXISTS (
                 SELECT 1 FROM order_status_history AS h
-                WHERE h.order_id = o.id AND h.change_source IS DISTINCT FROM 'import'
+                WHERE h.order_id = o.id
+                  AND h.change_source IS DISTINCT FROM 'import'
+                  AND h.change_source IS DISTINCT FROM 'shopify'
               )
               OR EXISTS (
                 SELECT 1 FROM audit_log AS a
@@ -246,13 +222,77 @@ export async function loadOrderSnapshots(
               JOIN settlement_lines AS sl ON sl.shipment_id = so.shipment_id
               WHERE so.order_id = o.id AND NOT sl.is_void
             ) AS settled,
-            o.status IN ('dispatched', 'delivered', 'returned') AS dispatched_or_later
+            o.status IN ('dispatched', 'delivered', 'returned') AS dispatched_or_later,
+            EXISTS (
+              SELECT 1 FROM order_status_history AS h
+              WHERE h.order_id = o.id AND h.change_source = 'shopify'
+            ) AS shopify_owned`;
+
+type SnapshotRow = {
+  source_key: string;
+  order_id: string;
+  order_no: string;
+  status: SheetOrderStatus;
+  sale_amount: string;
+  advance_received: string;
+  payment_mode: "cod" | "bank_prepaid";
+  payment_status: string;
+  cancel_pending: boolean;
+  courier_returned: boolean;
+  sale_amount_unknown: boolean;
+  human_locked: boolean;
+  settled: boolean;
+  dispatched_or_later: boolean;
+  shopify_owned: boolean;
+};
+
+export async function loadOrderSnapshots(
+  client: SqlClient,
+  sourceName: string,
+  extraOrders: ReadonlyArray<{ sourceKey: string; orderId: string }> = [],
+): Promise<Map<string, StoredOrderSnapshot>> {
+  const orders = await client.query<SnapshotRow>(
+    `SELECT l.source_key,
+            o.id::text AS order_id,
+            o.order_no,
+            o.status::text AS status,
+            o.sale_amount::text AS sale_amount,
+            o.advance_received::text AS advance_received,
+            o.payment_mode::text AS payment_mode,
+            o.payment_status::text AS payment_status,
+            o.cancel_pending,
+            o.courier_returned_at IS NOT NULL AS courier_returned,
+            o.sale_amount_unknown,
+            ${HUMAN_LOCKED_SQL}
      FROM import_row_links AS l
      JOIN orders AS o ON o.id = l.target_id AND l.target_table = 'orders'
      WHERE l.source_name = $1 AND o.deleted_at IS NULL`,
     [sourceName],
   );
 
+  if (extraOrders.length > 0) {
+    const extra = await client.query<SnapshotRow>(
+      `SELECT extra.source_key,
+              o.id::text AS order_id,
+              o.order_no,
+              o.status::text AS status,
+              o.sale_amount::text AS sale_amount,
+              o.advance_received::text AS advance_received,
+              o.payment_mode::text AS payment_mode,
+              o.payment_status::text AS payment_status,
+              o.cancel_pending,
+              o.courier_returned_at IS NOT NULL AS courier_returned,
+              o.sale_amount_unknown,
+              ${HUMAN_LOCKED_SQL}
+       FROM unnest($1::text[], $2::bigint[]) AS extra(source_key, order_id)
+       JOIN orders AS o ON o.id = extra.order_id
+       WHERE o.deleted_at IS NULL`,
+      [extraOrders.map((row) => row.sourceKey), extraOrders.map((row) => row.orderId)],
+    );
+    orders.rows.push(...extra.rows);
+  }
+
+  const orderIds = [...new Set(orders.rows.map((row) => row.order_id))];
   const lines = await client.query<{
     order_id: string;
     line_no: number;
@@ -268,12 +308,9 @@ export async function loadOrderSnapshots(
      FROM order_lines AS ol
      LEFT JOIN skus AS s ON s.id = ol.sku_id
      WHERE ol.removed_at IS NULL
-       AND ol.order_id IN (
-         SELECT l.target_id FROM import_row_links AS l
-         WHERE l.source_name = $1 AND l.target_table = 'orders'
-       )
+       AND ol.order_id = ANY ($1::bigint[])
      ORDER BY ol.order_id, ol.line_no`,
-    [sourceName],
+    [orderIds],
   );
 
   const linesByOrder = new Map<string, StoredOrderSnapshot["lines"]>();
@@ -300,6 +337,7 @@ export async function loadOrderSnapshots(
       humanLocked: row.human_locked,
       settled: row.settled,
       dispatchedOrLater: row.dispatched_or_later,
+      shopifyOwned: row.shopify_owned,
       lines: linesByOrder.get(row.order_id) ?? [],
     });
   }
@@ -328,7 +366,7 @@ export async function applyOrderReimport(
   const newlyReturned = steps.includes("returned");
   const newlyDispatched = steps.includes("dispatched") || (current !== "dispatched" && target === "dispatched");
 
-  if (input.decision.reasons.includes("amounts") && row.saleAmount && row.paymentMode) {
+  if (!stored.shopifyOwned && input.decision.reasons.includes("amounts") && row.saleAmount && row.paymentMode) {
     await client.query(
       `UPDATE orders
        SET sale_amount = $2,
