@@ -29,6 +29,10 @@ export type TrackContext = {
   gapMs: number;
   env: NodeJS.ProcessEnv;
   callLabel?: string;
+  // Merchant account number. M&P bulk tracking sends this as AccountNo.
+  accountNo?: string;
+  // Epoch ms. Public M&P tracking stops starting new CN calls after this.
+  deadlineAt?: number | null;
 };
 
 export type CourierCallLog = {

@@ -105,7 +105,9 @@ export default async function CourierTrackingPage({
           the secret. Leopards reads <code>PREFIX_API_KEY</code> and <code>PREFIX_API_PASSWORD</code>. PostEx
           reads <code>PREFIX_TOKEN</code>. Trax reads <code>PREFIX_API_KEY</code>. TCS reads{" "}
           <code>PREFIX_CLIENT_ID</code> and <code>PREFIX_CLIENT_SECRET</code>. M&amp;P reads{" "}
-          <code>PREFIX_USERNAME</code> and <code>PREFIX_PASSWORD</code>.
+          <code>PREFIX_USERNAME</code> and <code>PREFIX_PASSWORD</code>. For account 18A675 use prefix{" "}
+          <code>MNP</code> and set <code>MNP_USERNAME</code> and <code>MNP_PASSWORD</code>. If those are
+          unset, tracking falls back to the public CN lookup.
         </p>
         <div className="table-wrap">
           <table>

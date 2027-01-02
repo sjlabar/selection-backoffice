@@ -64,6 +64,24 @@ export function parsePktTimestamp(raw: string | null | undefined): Date | null {
   return null;
 }
 
+// M&P TransactionTime is MM/dd/yyyy HH:mm:ss in Asia/Karachi. The generic
+// parser reads slash dates as day/month, so 12/26/2026 would be dropped and
+// 12/14/2026 would become 12 April.
+export function parseMnpTimestamp(raw: string | null | undefined): Date | null {
+  const value = (raw ?? "").trim();
+  if (!value) return null;
+  const mdy = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(value);
+  if (!mdy) return null;
+  return karachi(
+    Number(mdy[3]),
+    Number(mdy[1]),
+    Number(mdy[2]),
+    Number(mdy[4] ?? "0"),
+    Number(mdy[5] ?? "0"),
+    Number(mdy[6] ?? "0"),
+  );
+}
+
 export function trackingEventKey(eventAt: Date, raw: string, location: string | null): string {
   const payload = `${eventAt.toISOString()}\n${raw.trim().toLowerCase()}\n${(location ?? "").trim().toLowerCase()}`;
   return createHash("sha256").update(payload).digest("hex");

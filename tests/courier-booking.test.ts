@@ -378,20 +378,30 @@ describe("courier booking adapters", () => {
     const { fetchImpl, calls } = createFetch(() => ({
       status: 200,
       body: JSON.stringify([
-        { isSuccess: true, consignmentNumber: "564152692000001", orderReferenceId: "REF-920001" },
+        { isSuccess: "true", message: "Order saved successfully!", orderReferenceId: "564152692000001" },
       ]),
     }));
     const result = await mnpAdapter.bookShipment(
-      parcel,
+      { ...parcel, accountNo: "18A675" },
       secrets({ USERNAME: "fixture-mnp-user", PASSWORD: "fixture-mnp-password" }),
-      ctx(fetchImpl, testEnv({ MNP_BOOK_URL: "https://courier.test/mnp/InsertBookingData" })),
+      ctx(
+        fetchImpl,
+        testEnv({
+          MNP_BOOK_URL: "https://courier.test/mnp/InsertBookingData",
+          MNP_LOCATION_ID: "41",
+          MNP_SUB_ACCOUNT_ID: "3376",
+        }),
+      ),
     );
     assert.equal(result.ok, true);
     if (!result.ok) return;
     assert.equal(result.cn, "564152692000001");
-    assert.equal(result.courierBookingRef, "REF-920001");
+    assert.equal(result.courierBookingRef, "564152692000001");
     assert.match(calls[0]?.body ?? "", /fixture-mnp-password/);
     assert.match(calls[0]?.body ?? "", /"weight":0.5/);
+    assert.match(calls[0]?.body ?? "", /"AccountNo":"18A675"/);
+    assert.match(calls[0]?.body ?? "", /"locationID":"41"/);
+    assert.match(calls[0]?.body ?? "", /"subAccountId":3376/);
     assert.doesNotMatch(result.log.requestSummary, /fixture-mnp-password/);
     assert.doesNotMatch(result.log.requestSummary, /fixture-mnp-user/);
     const sheet = await mnpAdapter.generateLoadsheet(
