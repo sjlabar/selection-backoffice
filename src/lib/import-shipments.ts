@@ -47,7 +47,7 @@ import {
   tryImportSavepoint,
   withImportSavepoint,
 } from "@/lib/import-apply";
-import { reportMissingFromSheet, updateLinkHashes } from "@/lib/import-reapply";
+import { closeAutoResolvedReviews, reportMissingFromSheet, updateLinkHashes } from "@/lib/import-reapply";
 import { ImportFileError, readLocalExport } from "@/lib/spreadsheet";
 
 const ISSUE_DETAIL: Record<string, string> = {
@@ -100,6 +100,8 @@ export type StoredShipment = {
   courierCode: string | null;
   bookingSource: string;
   locked: boolean;
+  settled: boolean;
+  trackingOwned: boolean;
 };
 
 export type ShipmentPlanExisting = {
@@ -245,8 +247,17 @@ export function planShipmentSheet(rows: OrderSheetRow[], existing: ShipmentPlanE
       plannedRow.orderId = stored.orderId;
       if (stored.locked) {
         plannedRow.outcome = "changed";
-        plannedRow.issueCodes = ["changed_since_last_import", "human_edited"];
+        plannedRow.issueCodes = ["human_edited"];
         plannedRow.detail = ISSUE_DETAIL.human_edited;
+      } else if (
+        plannedRow.cnNorm &&
+        stored.cn &&
+        plannedRow.cnNorm !== stored.cn &&
+        (stored.settled || stored.trackingOwned || order?.status === "dispatched" || order?.status === "delivered" || order?.status === "returned")
+      ) {
+        plannedRow.outcome = "changed";
+        plannedRow.issueCodes = ["changed_since_last_import"];
+        plannedRow.detail = `CN changed from ${stored.cn} to ${plannedRow.cnNorm} after dispatch, tracking, or settlement. The stored CN was left as it is.`;
       } else if (plannedRow.cnNorm && stored.cn && plannedRow.cnNorm !== stored.cn) {
         const courierCode = mapped.kind === "courier" ? mapped.code : stored.courierCode;
         const key = courierCode && plannedRow.cnNorm ? cnKey(courierCode, plannedRow.cnNorm) : null;
@@ -648,6 +659,11 @@ async function runInside(
           if (stored) {
             await applyShipmentCorrection(client, { row, stored, snapshot: input.snapshot });
             await updateLinkHashes(client, input.sourceName, row.sourceKey, row.contentSha256);
+            await closeAutoResolvedReviews(client, {
+              area: "shipments",
+              sourceName: input.sourceName,
+              sourceKey: row.sourceKey,
+            });
           } else {
             await applyShipment(client, { runId, sourceName: input.sourceName, row, example: input.example, startedBy });
             await updateLinkHashes(client, input.sourceName, row.sourceKey, row.contentSha256);
@@ -780,6 +796,8 @@ async function loadExisting(
     courier_code: string | null;
     booking_source: string;
     locked: boolean;
+    settled: boolean;
+    tracking_owned: boolean;
   }>(
     `SELECT so.order_id::text AS order_id,
             s.id::text AS shipment_id,
@@ -788,17 +806,20 @@ async function loadExisting(
             s.booking_source::text AS booking_source,
             (
               s.booking_source IS DISTINCT FROM 'import'
-              OR s.last_tracking_sync_at IS NOT NULL
               OR s.courier_booking_ref IS NOT NULL
               OR EXISTS (
                 SELECT 1 FROM shipment_tracking_events AS e
-                WHERE e.shipment_id = s.id AND e.source IN ('api', 'manual')
+                WHERE e.shipment_id = s.id AND e.source = 'manual'
               )
-              OR EXISTS (
-                SELECT 1 FROM settlement_lines AS l
-                WHERE l.shipment_id = s.id AND NOT l.is_void
-              )
-            ) AS locked
+            ) AS locked,
+            EXISTS (
+              SELECT 1 FROM settlement_lines AS l
+              WHERE l.shipment_id = s.id AND NOT l.is_void
+            ) AS settled,
+            EXISTS (
+              SELECT 1 FROM shipment_tracking_events AS e
+              WHERE e.shipment_id = s.id AND e.source = 'api'
+            ) AS tracking_owned
      FROM shipment_orders AS so
      JOIN shipments AS s ON s.id = so.shipment_id
      LEFT JOIN couriers AS c ON c.id = s.courier_id
@@ -888,6 +909,8 @@ async function loadExisting(
           courierCode: row.courier_code,
           bookingSource: row.booking_source,
           locked: row.locked,
+          settled: row.settled,
+          trackingOwned: row.tracking_owned,
         },
       ]),
     ),
@@ -1024,7 +1047,7 @@ async function applyReview(
       sourceName: input.sourceName,
       sourceKey: row.sourceKey,
       issueCode: code,
-      detail: ISSUE_DETAIL[code] ?? row.detail,
+      detail: row.detail ?? ISSUE_DETAIL[code] ?? null,
       raw: reviewRaw(row),
     });
     if (!linked) {
@@ -1052,8 +1075,13 @@ async function insertReviewItem(
      ON CONFLICT (area, issue_code, source_name, source_key) DO UPDATE
        SET raw_values = EXCLUDED.raw_values,
            detail = EXCLUDED.detail,
-           import_run_id = EXCLUDED.import_run_id
+           import_run_id = EXCLUDED.import_run_id,
+           status = 'open',
+           resolved_at = NULL,
+           resolved_by = NULL,
+           resolution_note = NULL
        WHERE import_review_items.status = 'open'
+          OR import_review_items.raw_values->>'content_sha256' IS DISTINCT FROM EXCLUDED.raw_values->>'content_sha256'
      RETURNING id::text AS id`,
     [input.runId, input.issueCode, input.sourceName, input.sourceKey, JSON.stringify(input.raw), input.detail],
   );

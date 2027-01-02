@@ -177,12 +177,12 @@ describe("daily re-import", { skip: databaseUrl ? false : "DATABASE_URL is not s
     );
     await importOrders(corrected, source);
     const updated = await importShipments(corrected, shipSource, source);
-    assert.equal(updated.report?.outcomes.applied, 1);
+    assert.equal(updated.report?.outcomes.skipped_for_review, 1);
     const next = await client.query<{ cn: string }>(
       `SELECT s.cn FROM shipments s JOIN shipment_orders so ON so.shipment_id = s.id
        JOIN orders o ON o.id = so.order_id WHERE o.order_no = '#9303'`,
     );
-    assert.equal(next.rows[0]?.cn, "564152690000313");
+    assert.equal(next.rows[0]?.cn, "564152690000303");
   });
 
   it("applies a COD edit before dispatch and keeps a review after dispatch", async () => {
@@ -228,6 +228,93 @@ describe("daily re-import", { skip: databaseUrl ? false : "DATABASE_URL is not s
     assert.equal(skipped.report?.outcomes.skipped_for_review, 1);
     const kept = await client.query<{ sale_amount: string }>(`SELECT sale_amount::text FROM orders WHERE order_no = '#9304'`);
     assert.equal(Number(kept.rows[0]?.sale_amount), 1800);
+  });
+
+  it("does not lock a courier-delivered order when the sheet later says Delivered", async () => {
+    const source = "EXAMPLE: reimport tracked delivered";
+    const first = await writeSheet(
+      "tracked-1.example.csv",
+      row({ orderNo: "#9310", phone: "03009301010", status: "Dispatched", courier: "M&P", cn: "564152690000310" }),
+    );
+    await importOrders(first, source);
+    await importShipments(first, `${source} / shipments`, source);
+    const order = await client.query<{ id: string }>(`SELECT id::text AS id FROM orders WHERE order_no = '#9310'`);
+    await client.query(
+      `INSERT INTO order_status_history (order_id, from_status, to_status, change_source, source_detail, changed_at)
+       VALUES ($1::bigint, 'dispatched', 'delivered', 'courier', 'EXAMPLE: tracking', now() + interval '1 minute')`,
+      [order.rows[0]?.id],
+    );
+    await client.query(`SELECT set_config('selection.shipment_status_write', '1', true)`);
+    await client.query(
+      `UPDATE shipments AS s
+       SET last_tracking_sync_at = now(), status = 'delivered', delivered_at = timestamptz '2026-12-30 16:00:00+05'
+       FROM shipment_orders AS so
+       WHERE so.shipment_id = s.id AND so.order_id = $1::bigint`,
+      [order.rows[0]?.id],
+    );
+    await client.query(`SELECT set_config('selection.shipment_status_write', '', true)`);
+    const second = await writeSheet(
+      "tracked-2.example.csv",
+      row({ orderNo: "#9310", phone: "03009301010", status: "Delivered", courier: "M&P", cn: "564152690000310" }),
+    );
+    const applied = await importOrders(second, source);
+    assert.equal(applied.report?.outcomes.skipped_for_review, 0);
+    assert.equal(applied.report?.outcomes.applied, 1);
+    const stored = await client.query<{ status: string }>(`SELECT status::text AS status FROM orders WHERE order_no = '#9310'`);
+    assert.equal(stored.rows[0]?.status, "delivered");
+    const review = await client.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM import_review_items
+       WHERE source_name = $1 AND source_key = 'sheet_orders:#9310' AND status = 'open'`,
+      [source],
+    );
+    assert.equal(review.rows[0]?.n, 0);
+    const again = await importOrders(second, source);
+    assert.equal(again.rowsUnchanged, 1);
+  });
+
+  it("accepts a sheet cost the order line already holds, and fills a missing cost", async () => {
+    const source = "EXAMPLE: reimport cost";
+    const header =
+      "Date,Source,Order #,Customer Name,Phone,SKU,Qty,Sale Amount,Advance Received,COD Amount,Payment Mode,Payment Received,Courier,CN/Tracking #,Status,Order Stage,Product Cost\n";
+    const line = (cost: string) =>
+      `2026-11-02,Shopify,#9311,Example,03009301011,SEL-9001A,1,1500,0,1500,COD,Pending,,,Delivered,Delivered,${cost}\n`;
+    const firstPath = path.join(directory, "cost-1.example.csv");
+    await writeFile(firstPath, header + line(""));
+    await importOrders(firstPath, source);
+    await client.query(
+      `UPDATE order_lines AS ol
+       SET unit_cost_snapshot = 2400
+       FROM orders AS o
+       WHERE o.id = ol.order_id AND o.order_no = '#9311'`,
+    );
+    const samePath = path.join(directory, "cost-2.example.csv");
+    await writeFile(samePath, header + line("2400"));
+    const same = await importOrders(samePath, source);
+    assert.equal(same.report?.outcomes.skipped_for_review, 0);
+    assert.equal(same.report?.outcomes.applied, 1);
+
+    const fillSource = "EXAMPLE: reimport cost fill";
+    const blankPath = path.join(directory, "cost-fill-1.example.csv");
+    await writeFile(blankPath, header + line("").replace("#9311", "#9312").replace("03009301011", "03009301012"));
+    await importOrders(blankPath, fillSource);
+    const fillPath = path.join(directory, "cost-fill-2.example.csv");
+    await writeFile(fillPath, header + line("2400").replace("#9311", "#9312").replace("03009301011", "03009301012"));
+    const filled = await importOrders(fillPath, fillSource);
+    assert.equal(filled.report?.outcomes.applied, 1);
+    const cost = await client.query<{ unit_cost_snapshot: string }>(
+      `SELECT ol.unit_cost_snapshot::text AS unit_cost_snapshot
+       FROM order_lines ol JOIN orders o ON o.id = ol.order_id
+       WHERE o.order_no = '#9312'`,
+    );
+    assert.equal(Number(cost.rows[0]?.unit_cost_snapshot), 2400);
+    const audit = await client.query<{ n: number }>(
+      `SELECT count(*)::int AS n
+       FROM audit_log AS a
+       JOIN order_lines AS ol ON ol.id = a.row_id
+       JOIN orders AS o ON o.id = ol.order_id
+       WHERE o.order_no = '#9312' AND a.table_name = 'order_lines'`,
+    );
+    assert.equal(audit.rows[0]?.n, 1);
   });
 
   it("leaves a human-edited order alone", async () => {

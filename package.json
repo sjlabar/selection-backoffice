@@ -19,6 +19,7 @@
     "user:create-owner": "tsx scripts/create-owner.ts",
     "import:skus": "tsx scripts/import-skus.ts",
     "import:orders": "tsx scripts/import-orders.ts",
+    "import:close-stale-reviews": "tsx scripts/close-stale-import-reviews.ts",
     "import:manual-orders": "tsx scripts/import-manual-orders.ts",
     "import:shipments": "tsx scripts/import-shipments.ts",
     "import:returns": "tsx scripts/import-returns.ts",
