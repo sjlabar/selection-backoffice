@@ -32,10 +32,17 @@ const DEFAULT_ATTEMPTS = 3;
 const DEFAULT_BACKOFF_MS = 500;
 const DEFAULT_GAP_MS = 400;
 const ERROR_CAP = 12;
+const STALE_RUN_MINUTES = 5;
+const TIME_LIMIT_MESSAGE = "The sync stopped at the time limit. The next run continues.";
+
+// Session lock so a Hostinger cron call, the CLI, and a second cron tick cannot overlap.
+export const COURIER_TRACKING_LOCK_KEY = 861234040;
+// Hostinger stops a Node.js request after 120 seconds. Finish and release the lock before that.
+export const COURIER_CRON_DEADLINE_MS = 90_000;
 
 export type SyncCourierTrackingOptions = {
   fetch: typeof fetch;
-  trigger: "cli" | "app";
+  trigger: "cli" | "app" | "cron";
   isolate?: boolean;
   env?: NodeJS.ProcessEnv;
   sleep?: (ms: number) => Promise<void>;
@@ -44,7 +51,19 @@ export type SyncCourierTrackingOptions = {
   backoffMs?: number;
   gapMs?: number;
   actorEmail?: string;
+  account?: string;
+  cns?: readonly string[];
+  deadlineMs?: number;
 };
+
+export type CourierTrackingBusy = {
+  busy: true;
+  reason: string;
+};
+
+export function isCourierTrackingBusy(result: object): result is CourierTrackingBusy {
+  return "busy" in result && (result as CourierTrackingBusy).busy === true;
+}
 
 export type SyncSummary = {
   runId: string;
@@ -121,7 +140,8 @@ async function actorId(client: SqlClient, email: string): Promise<string> {
   return id;
 }
 
-async function loadAccounts(client: SqlClient): Promise<AccountRow[]> {
+async function loadAccounts(client: SqlClient, account?: string): Promise<AccountRow[]> {
+  const filter = account?.trim() || null;
   const result = await client.query(
     `
     SELECT
@@ -133,8 +153,14 @@ async function loadAccounts(client: SqlClient): Promise<AccountRow[]> {
     FROM courier_accounts AS a
     JOIN couriers AS c ON c.id = a.courier_id
     WHERE a.is_active AND a.api_enabled
+      AND (
+        $1::text IS NULL
+        OR a.id::text = $1
+        OR a.account_no = $1
+      )
     ORDER BY c.code, a.account_no
     `,
+    [filter],
   );
   return result.rows.map((row) => ({
     id: text(row.id),
@@ -145,7 +171,12 @@ async function loadAccounts(client: SqlClient): Promise<AccountRow[]> {
   }));
 }
 
-async function loadShipments(client: SqlClient, accountId: string): Promise<ShipmentRow[]> {
+async function loadShipments(
+  client: SqlClient,
+  accountId: string,
+  cns?: readonly string[],
+): Promise<ShipmentRow[]> {
+  const cnFilter = cns && cns.length > 0 ? [...cns] : null;
   const result = await client.query(
     `
     SELECT s.id::text AS id, s.cn
@@ -161,9 +192,10 @@ async function loadShipments(client: SqlClient, accountId: string): Promise<Ship
           AND canonical_courier_id(s.courier_id) = canonical_courier_id(a.courier_id)
         )
       )
+      AND ($2::text[] IS NULL OR upper(s.cn) = ANY ($2::text[]))
     ORDER BY s.id
     `,
-    [accountId],
+    [accountId, cnFilter],
   );
   return result.rows.map((row) => ({ id: text(row.id), cn: text(row.cn) }));
 }
@@ -242,6 +274,8 @@ async function syncAccount(
   ctx: TrackContext,
   actor: string,
   isolate: boolean,
+  cns: readonly string[] | undefined,
+  timedOut: () => boolean,
 ): Promise<AccountOutcome> {
   const adapter = trackingAdapter(account.courier_code);
   if (!adapter) {
@@ -273,7 +307,7 @@ async function syncAccount(
     };
   }
 
-  const shipments = await loadShipments(client, account.id);
+  const shipments = await loadShipments(client, account.id, cns);
   if (shipments.length === 0) {
     return {
       status: "finished",
@@ -293,7 +327,13 @@ async function syncAccount(
   };
   const results: TrackShipmentResult[] = [];
   const errors: string[] = [];
+  let stoppedEarly = false;
   for (const group of chunk(shipments, adapter.batchSize)) {
+    if (timedOut()) {
+      stoppedEarly = true;
+      errors.push(TIME_LIMIT_MESSAGE);
+      break;
+    }
     try {
       const batch = await adapter.trackShipments(
         group.map((shipment) => shipment.cn),
@@ -317,14 +357,16 @@ async function syncAccount(
   const allErrors = [...errors, ...written.errors];
   const failedCalls = results.filter((result) => result.error).length;
   let status: AccountOutcome["status"] = "finished";
-  if (allErrors.length > 0 && written.inserted === 0 && written.duplicate === 0 && failedCalls === results.length) {
+  if (stoppedEarly) {
+    status = results.length === 0 ? "failed" : "partial";
+  } else if (allErrors.length > 0 && written.inserted === 0 && written.duplicate === 0 && failedCalls === results.length) {
     status = "failed";
   } else if (allErrors.length > 0) {
     status = "partial";
   }
   return {
     status,
-    shipments: shipments.length,
+    shipments: results.length,
     inserted: written.inserted,
     duplicate: written.duplicate,
     unknown: written.unknown,
@@ -349,6 +391,13 @@ export async function syncCourierTracking(
     env,
   };
 
+  const deadlineAt =
+    options.deadlineMs != null && options.deadlineMs > 0 ? Date.now() + options.deadlineMs : null;
+  const timedOut = () => deadlineAt != null && Date.now() >= deadlineAt;
+  const cnFilter = (options.cns ?? [])
+    .map((cn) => normalizeCn(cn))
+    .filter((cn): cn is string => cn != null);
+
   const actor = await actorId(client, options.actorEmail ?? WAREHOUSE_ACTOR_EMAIL);
   const runId = await withOptionalTx(client, isolate, async () => {
     if (isolate) {
@@ -360,8 +409,9 @@ export async function syncCourierTracking(
           finished_at = now(),
           error_summary = coalesce(error_summary, 'The sync stopped before it finished.')
         WHERE status = 'running'
-          AND started_at < now() - interval '1 hour'
+          AND started_at < now() - ($1::int * interval '1 minute')
         `,
+        [STALE_RUN_MINUTES],
       );
     }
     const inserted = await client.query(
@@ -375,7 +425,7 @@ export async function syncCourierTracking(
     return text(inserted.rows[0]?.id);
   });
 
-  const accounts = await loadAccounts(client);
+  const accounts = await loadAccounts(client, options.account);
   let shipmentsConsidered = 0;
   let eventsInserted = 0;
   let eventsDuplicate = 0;
@@ -387,9 +437,21 @@ export async function syncCourierTracking(
   let failedAccounts = 0;
 
   for (const account of accounts) {
+    if (timedOut()) {
+      errors.push(TIME_LIMIT_MESSAGE);
+      break;
+    }
     let outcome: AccountOutcome;
     try {
-      outcome = await syncAccount(client, account, ctx, actor, isolate);
+      outcome = await syncAccount(
+        client,
+        account,
+        ctx,
+        actor,
+        isolate,
+        cnFilter.length > 0 ? cnFilter : undefined,
+        timedOut,
+      );
     } catch (error) {
       const message = error instanceof Error ? error.message : "Tracking sync failed for this account.";
       outcome = {
@@ -490,6 +552,46 @@ export async function syncCourierTracking(
     accountsSkipped,
     errorSummary,
   };
+}
+
+async function tryTrackingLock(client: SqlClient): Promise<boolean> {
+  const result = await client.query(`SELECT pg_try_advisory_lock($1) AS locked`, [COURIER_TRACKING_LOCK_KEY]);
+  return result.rows[0]?.locked === true;
+}
+
+async function unlockTracking(client: SqlClient): Promise<void> {
+  await client.query(`SELECT pg_advisory_unlock($1)`, [COURIER_TRACKING_LOCK_KEY]);
+}
+
+async function failAbandonedRuns(client: SqlClient): Promise<void> {
+  await client.query(
+    `
+    UPDATE courier_tracking_sync_runs
+    SET
+      status = 'failed',
+      finished_at = now(),
+      error_summary = coalesce(error_summary, 'The previous run did not finish.')
+    WHERE status = 'running'
+    `,
+  );
+}
+
+// CLI and the Hostinger cron URL share this lock. A leftover running row is
+// closed once the lock is free, so a killed request cannot stay locked.
+export async function runLiveCourierTracking(
+  client: SqlClient,
+  options: SyncCourierTrackingOptions,
+): Promise<SyncSummary | CourierTrackingBusy> {
+  const locked = await tryTrackingLock(client);
+  if (!locked) {
+    return { busy: true, reason: "A courier tracking sync is already running." };
+  }
+  try {
+    await failAbandonedRuns(client);
+    return await syncCourierTracking(client, options);
+  } finally {
+    await unlockTracking(client);
+  }
 }
 
 const REF_NAME = /^[A-Z][A-Z0-9_]{1,63}$/;

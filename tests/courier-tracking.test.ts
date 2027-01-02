@@ -487,6 +487,152 @@ describe("courier tracking sync", { skip: databaseUrl ? false : "DATABASE_URL is
     ]);
   });
 
+  it("maps Leopards Return To Sender to returned and leaves earlier return wordings unmapped", async () => {
+    const leo = await courier("leopards");
+    const postex = await courier("postex");
+    const rows = await client.query<{ raw: string; mapped: string | null }>(
+      `
+      SELECT raw, map_courier_status($1::bigint, raw)::text AS mapped
+      FROM unnest($2::text[]) AS raw
+      `,
+      [leo, ["Return To Sender", "return to sender", "Ready for Return", "Return to Origin", "Returned"]],
+    );
+    assert.deepEqual(rows.rows, [
+      { raw: "Return To Sender", mapped: "returned" },
+      { raw: "return to sender", mapped: "returned" },
+      { raw: "Ready for Return", mapped: null },
+      { raw: "Return to Origin", mapped: null },
+      { raw: "Returned", mapped: "returned" },
+    ]);
+    const other = await client.query<{ mapped: string | null }>(
+      `SELECT map_courier_status($1::bigint, 'Return To Sender')::text AS mapped`,
+      [postex],
+    );
+    assert.equal(other.rows[0]?.mapped, null);
+
+    await client.query(
+      `
+      INSERT INTO courier_status_map (
+        courier_id, courier_status_raw, mapped_status, match_kind, is_verified, notes
+      )
+      SELECT id, 'Return To Sender', 'returned', 'exact', true, 'idempotent fixture'
+      FROM couriers WHERE code = 'leopards'
+      ON CONFLICT ON CONSTRAINT courier_status_map_key DO NOTHING
+      `,
+    );
+    const again = await client.query<{ mapped: string | null }>(
+      `SELECT map_courier_status($1::bigint, 'Return To Sender')::text AS mapped`,
+      [leo],
+    );
+    assert.equal(again.rows[0]?.mapped, "returned");
+  });
+
+  it("applies Leopards Return To Sender as returned and does not treat Ready for Return as returned", async () => {
+    await silenceOtherAccounts();
+    const accountId = await openAccount("leopards", "EX-TRACK-109", "LEOPARDS_EX_109");
+    const returnOrder = await confirmedOrder("#919109", "03009191009");
+    const readyOrder = await confirmedOrder("#919110", "03009191010");
+    const returnShipment = await book(returnOrder, accountId, "MX7591000109");
+    const readyShipment = await book(readyOrder, accountId, "MX7591000110");
+    const payloads: Record<string, unknown> = {
+      MX7591000109: {
+        track_number: "MX7591000109",
+        "Tracking Detail": [
+          { Status: "Picked Up", Activity_Date: "2026-11-12", Activity_Time: "18:00:00" },
+          { Status: "Return To Sender", Activity_Date: "2026-11-18", Activity_Time: "11:00:00", Location: "Lahore" },
+        ],
+      },
+      MX7591000110: {
+        track_number: "MX7591000110",
+        "Tracking Detail": [
+          { Status: "Picked Up", Activity_Date: "2026-11-12", Activity_Time: "18:00:00" },
+          { Status: "Ready for Return", Activity_Date: "2026-11-16", Activity_Time: "10:00:00" },
+        ],
+      },
+    };
+    const first = createFetch((call) => {
+      const body = call.body ?? "";
+      const packets = Object.keys(payloads)
+        .filter((cn) => body.includes(cn))
+        .map((cn) => payloads[cn]);
+      return {
+        status: 200,
+        body: JSON.stringify({ status: 1, error: 0, packet_list: packets }),
+      };
+    });
+    const summary = await run(first.fetchImpl, {
+      LEOPARDS_EX_109_API_KEY: "fixture-key",
+      LEOPARDS_EX_109_API_PASSWORD: "fixture-password",
+    });
+    assert.equal(summary.unknownStatuses, 1);
+    const statuses = await client.query<{ id: string; status: string }>(
+      `SELECT id::text AS id, status::text AS status FROM shipments WHERE id IN ($1::bigint, $2::bigint) ORDER BY id`,
+      [returnShipment, readyShipment],
+    );
+    assert.equal(statuses.rows.find((row) => row.id === returnShipment)?.status, "returned");
+    assert.equal(statuses.rows.find((row) => row.id === readyShipment)?.status, "picked_up");
+    assert.equal((await orderState(returnOrder))?.status, "dispatched");
+    assert.equal((await orderState(returnOrder))?.flagged, true);
+    assert.equal((await orderState(readyOrder))?.flagged, false);
+
+    const delivered = leopardFetch({
+      MX7591000110: {
+        track_number: "MX7591000110",
+        "Tracking Detail": [
+          { Status: "Ready for Return", Activity_Date: "2026-11-16", Activity_Time: "10:00:00" },
+          { Status: "Delivered", Activity_Date: "2026-11-17", Activity_Time: "15:00:00" },
+        ],
+      },
+    });
+    await run(delivered.fetchImpl, {
+      LEOPARDS_EX_109_API_KEY: "fixture-key",
+      LEOPARDS_EX_109_API_PASSWORD: "fixture-password",
+    });
+    const after = await client.query<{ status: string }>(
+      `SELECT status::text AS status FROM shipments WHERE id = $1::bigint`,
+      [readyShipment],
+    );
+    assert.equal(after.rows[0]?.status, "delivered");
+    assert.equal((await orderState(readyOrder))?.status, "delivered");
+  });
+
+  it("does not move a delivered shipment backward when Leopards later says Return To Sender", async () => {
+    await silenceOtherAccounts();
+    const accountId = await openAccount("leopards", "EX-TRACK-111", "LEOPARDS_EX_111");
+    const orderId = await confirmedOrder("#919111", "03009191011");
+    const shipmentId = await book(orderId, accountId, "MX7591000111");
+    const first = leopardFetch({
+      MX7591000111: {
+        track_number: "MX7591000111",
+        "Tracking Detail": [
+          { Status: "Picked Up", Activity_Date: "2026-11-12", Activity_Time: "18:00:00" },
+          { Status: "Delivered", Activity_Date: "2026-11-14", Activity_Time: "16:00:00" },
+        ],
+      },
+    });
+    await run(first.fetchImpl, {
+      LEOPARDS_EX_111_API_KEY: "fixture-key",
+      LEOPARDS_EX_111_API_PASSWORD: "fixture-password",
+    });
+    assert.equal((await orderState(orderId))?.status, "delivered");
+    const user = await actor();
+    await client.query(
+      `SELECT record_api_tracking_event($1::bigint, timestamptz '2026-11-19 11:00:00+05', 'Return To Sender', 'Lahore', 'late-rts-919111', $2::bigint)`,
+      [shipmentId, user],
+    );
+    const applied = await client.query<{ result: string }>(
+      `SELECT apply_tracking_status($1::bigint, $2::bigint) AS result`,
+      [shipmentId, user],
+    );
+    assert.equal(applied.rows[0]?.result, "held");
+    const shipment = await client.query<{ status: string }>(
+      `SELECT status::text AS status FROM shipments WHERE id = $1::bigint`,
+      [shipmentId],
+    );
+    assert.equal(shipment.rows[0]?.status, "delivered");
+    assert.equal((await orderState(orderId))?.status, "delivered");
+  });
+
   it("dispatches from a pickup scan, delivers, and does not change payment status", async () => {
     await silenceOtherAccounts();
     const accountId = await openAccount("leopards", "EX-TRACK-101", "LEOPARDS_EX_101");
