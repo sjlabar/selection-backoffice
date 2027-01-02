@@ -3,7 +3,7 @@ import { after, afterEach, before, describe, it } from "node:test";
 import { Client } from "pg";
 import { loadLocalEnv } from "../scripts/load-env";
 import { mapUnknownCourierStatus, syncCourierTracking } from "../src/lib/courier-sync";
-import { MNP_PUBLIC_CREDENTIAL_REF, readCourierCredentials, readCourierTrackingCredentials } from "../src/lib/couriers/credentials";
+import { MNP_CREDENTIAL_REF, readCourierCredentials, readCourierTrackingCredentials } from "../src/lib/couriers/credentials";
 import { courierFetch } from "../src/lib/couriers/http";
 import { leopardsAdapter, LEOPARDS_TRACK_URL } from "../src/lib/couriers/leopards";
 import { mnpAdapter, MNP_PUBLIC_TRACK_URL, MNP_TRACK_URL } from "../src/lib/couriers/mnp";
@@ -123,14 +123,27 @@ describe("courier tracking adapters", () => {
     assert.equal(missing.ok, false);
     if (!missing.ok) assert.deepEqual(missing.missing, ["LEOPARDS_EX_API_PASSWORD"]);
 
-    const publicMode = readCourierTrackingCredentials("mnp", MNP_PUBLIC_CREDENTIAL_REF, testEnv());
+    const ready = readCourierTrackingCredentials(
+      "mnp",
+      MNP_CREDENTIAL_REF,
+      testEnv({ MNP_USERNAME: "fixture-mnp-user", MNP_PASSWORD: "fixture-mnp-password" }),
+    );
+    assert.equal(ready.ok, true);
+    if (ready.ok) {
+      assert.equal(ready.secrets.values.USERNAME, "fixture-mnp-user");
+      assert.equal(ready.secrets.values.PASSWORD, "fixture-mnp-password");
+    }
+    const blank = testEnv();
+    delete blank.MNP_USERNAME;
+    delete blank.MNP_PASSWORD;
+    const publicMode = readCourierTrackingCredentials("mnp", MNP_CREDENTIAL_REF, blank);
     assert.equal(publicMode.ok, true);
     if (publicMode.ok) assert.deepEqual(publicMode.secrets.values, {});
-    const bookingStillNeedsSecrets = readCourierCredentials("mnp", MNP_PUBLIC_CREDENTIAL_REF, testEnv());
+    const bookingStillNeedsSecrets = readCourierCredentials("mnp", MNP_CREDENTIAL_REF, blank);
     assert.equal(bookingStillNeedsSecrets.ok, false);
-    const half = readCourierTrackingCredentials("mnp", "MNP_18A675", testEnv({ MNP_18A675_USERNAME: "only-user" }));
+    const half = readCourierTrackingCredentials("mnp", MNP_CREDENTIAL_REF, { ...blank, MNP_USERNAME: "only-user" });
     assert.equal(half.ok, false);
-    if (!half.ok) assert.deepEqual(half.missing, ["MNP_18A675_PASSWORD"]);
+    if (!half.ok) assert.deepEqual(half.missing, ["MNP_PASSWORD"]);
   });
 
   it("tracks Leopards packets and does not book", async () => {
@@ -329,7 +342,7 @@ describe("courier tracking adapters", () => {
     }));
     const results = await mnpAdapter.trackShipments(
       ["564152610002496"],
-      { ref: MNP_PUBLIC_CREDENTIAL_REF, values: {}, secretValues: [] },
+      { ref: MNP_CREDENTIAL_REF, values: {}, secretValues: [] },
       ctx(fetchImpl, testEnv({ MNP_PUBLIC_TRACK_URL: "https://courier.test/mnp/CNTracking" })),
     );
     assert.equal(calls.length, 1);
@@ -355,22 +368,50 @@ describe("courier tracking adapters", () => {
         {
           isSuccess: "true",
           message: "Consignment Number Valid",
+          orderReferenceIdList: ["Succesfull"],
           tracking_Details: [
             {
               ConsignmentNumber: "564152610002431",
+              OrderId: "fixture-order",
+              OriginCity: "MULTAN",
+              BookingDate: "14 Dec 2026",
+              CODAmount: "3750",
+              Weight: "1",
+              Pieces: "1",
+              DestinationCity: "LAHORE",
+              ServiceType: "Overnight",
+              PaymentID: null,
+              InstrumentNumber: null,
+              PaymentDate: null,
+              AmountPaid: "0",
+              AdjustedPaymentID: "",
+              AdjustedPaymentDate: "",
               CNTrackingDetail: [
                 {
+                  ConsignmentNumber: "564152610002431",
                   TrackingTagID: "1",
                   TransactionTime: "12/14/2026 17:35:47",
-                  Location: "MULTAN",
+                  Location: null,
                   TrackingStatus: "Booked",
-                  TrackingNarration: "Your order has been placed.",
+                  TrackingNarration: "Your order has been placed...",
                   Event: null,
+                },
+              ],
+              CNTrackingInvDetail: [
+                {
+                  ConsignmentNumber: "564152610002431",
+                  InvoiceNumber: null,
+                  InvoiceDate: null,
+                  AmountInvoiced: "0",
+                  InvoiceType: "Courier Invoice",
                 },
               ],
             },
             {
               ConsignmentNumber: "564152610002497",
+              BookingDate: "19 Dec 2026",
+              PaymentID: "should-not-be-read",
+              AmountPaid: "3750",
               CNTrackingDetail: [
                 {
                   TrackingTagID: "15",
@@ -406,12 +447,15 @@ describe("courier tracking adapters", () => {
     assert.equal(calls[0]?.method, "POST");
     assert.match(calls[0]?.url ?? "", /Bulk_Consignment_Tracking_New/);
     assert.match(calls[0]?.body ?? "", /"AccountNo":"18A675"/);
+    assert.match(calls[0]?.body ?? "", /"Username":"fixture-mnp-user"/);
     assert.match(calls[0]?.body ?? "", /564152610002431/);
     assert.match(calls[0]?.body ?? "", /fixture-mnp-password/);
     assert.doesNotMatch(calls[0]?.body ?? "", /InsertBooking/i);
+    assert.doesNotMatch(calls[0]?.url ?? "", /CNTracking/);
     assertTrackingRead(calls[0]?.url ?? "");
     assert.equal(results[0]?.events[0]?.courierStatusRaw, "Booked");
     assert.equal(results[0]?.events[0]?.eventAt.toISOString(), "2026-12-14T12:35:47.000Z");
+    assert.equal(results[0]?.events[0]?.location, null);
     assert.equal(results[1]?.events[0]?.courierStatusRaw, "Return to Vendor/Return to Shipper");
     assert.equal(results[1]?.events[1]?.courierStatusRaw, "Failed Delivered");
     assert.equal(MNP_TRACK_URL.includes("Bulk_Consignment_Tracking_New"), true);
@@ -424,8 +468,11 @@ describe("courier tracking adapters", () => {
     }));
     const results = await mnpAdapter.trackShipments(
       ["564152610002000"],
-      { ref: MNP_PUBLIC_CREDENTIAL_REF, values: {}, secretValues: [] },
-      ctx(fetchImpl, testEnv({ MNP_PUBLIC_TRACK_URL: "https://courier.test/mnp/CNTracking" })),
+      secrets({ USERNAME: "fixture-mnp-user", PASSWORD: "fixture-mnp-password" }),
+      {
+        ...ctx(fetchImpl, testEnv({ MNP_TRACK_URL: "https://courier.test/mnp/Tracking/Bulk_Consignment_Tracking_New" })),
+        accountNo: "18A675",
+      },
     );
     assert.equal(results[0]?.events.length, 0);
     assert.match(results[0]?.error ?? "", /Consignment Number Invalid/);
@@ -1567,24 +1614,30 @@ describe("courier tracking sync", { skip: databaseUrl ? false : "DATABASE_URL is
     assert.equal(again.rows[0]?.mapped, "out_for_delivery");
   });
 
-  it("tracks M&P in public mode without credentials and puts a 12/26 delivery in December", async () => {
+  it("tracks M&P with bulk credentials and puts a 12/26 delivery in December", async () => {
     await silenceOtherAccounts();
-    const accountId = await openAccount("mnp", "EX-TRACK-214", MNP_PUBLIC_CREDENTIAL_REF);
+    const accountId = await openAccount("mnp", "EX-TRACK-214", MNP_CREDENTIAL_REF);
     const orderId = await confirmedOrder("#919214", "03009192114");
     await stampHistory(orderId, "2026-11-12 10:00:00+05");
     const shipmentId = await book(orderId, accountId, "564152610002496");
     const { fetchImpl, calls } = createFetch((call) => {
-      assert.equal(call.method, "GET");
-      assert.match(call.url, /consignment=564152610002496/);
+      assert.equal(call.method, "POST");
+      assert.match(call.url, /Bulk_Consignment_Tracking_New/);
+      assert.match(call.body ?? "", /"AccountNo":"EX-TRACK-214"/);
+      assert.match(call.body ?? "", /564152610002496/);
       return {
         status: 200,
         body: JSON.stringify([
           {
             isSuccess: "true",
             message: "Consignment Number Valid",
+            orderReferenceIdList: ["Succesfull"],
             tracking_Details: [
               {
                 ConsignmentNumber: "564152610002496",
+                BookingDate: "19 Dec 2026",
+                PaymentID: null,
+                AmountPaid: "0",
                 CNTrackingDetail: [
                   {
                     TrackingTagID: "10",
@@ -1626,7 +1679,9 @@ describe("courier tracking sync", { skip: databaseUrl ? false : "DATABASE_URL is
       };
     });
     const summary = await run(fetchImpl, {
-      MNP_PUBLIC_TRACK_URL: "https://courier.test/mnp/CNTracking",
+      MNP_TRACK_URL: "https://courier.test/mnp/Tracking/Bulk_Consignment_Tracking_New",
+      MNP_USERNAME: "fixture-mnp-user",
+      MNP_PASSWORD: "fixture-mnp-password",
     });
     assert.equal(calls.length, 1);
     assert.equal(summary.accountsSkipped, 0);
@@ -1649,7 +1704,7 @@ describe("courier tracking sync", { skip: databaseUrl ? false : "DATABASE_URL is
 
   it("does not mark an M&P parcel delivered on Failed Delivered or returned on a Return scan", async () => {
     await silenceOtherAccounts();
-    const accountId = await openAccount("mnp", "EX-TRACK-215", "MNP_PUBLIC");
+    const accountId = await openAccount("mnp", "EX-TRACK-215", MNP_CREDENTIAL_REF);
     const failOrder = await confirmedOrder("#919215", "03009192115");
     const returnOrder = await confirmedOrder("#919216", "03009192116");
     const failShipment = await book(failOrder, accountId, "564152610002498");
@@ -1694,10 +1749,25 @@ describe("courier tracking sync", { skip: databaseUrl ? false : "DATABASE_URL is
       ],
     };
     const first = createFetch((call) => {
-      const cn = new URL(call.url).searchParams.get("consignment") ?? "";
-      return { status: 200, body: JSON.stringify(payloads[cn] ?? []) };
+      assert.equal(call.method, "POST");
+      const body = JSON.parse(call.body ?? "{}") as { AccountNo?: string; Consignments?: string[] };
+      assert.equal(body.AccountNo, "EX-TRACK-215");
+      const details = (body.Consignments ?? []).flatMap((cn) => {
+        const payload = payloads[cn];
+        if (!Array.isArray(payload)) return [];
+        const row = payload[0] as { tracking_Details?: unknown[] };
+        return row.tracking_Details ?? [];
+      });
+      return {
+        status: 200,
+        body: JSON.stringify([{ isSuccess: "true", message: "Consignment Number Valid", tracking_Details: details }]),
+      };
     });
-    await run(first.fetchImpl, { MNP_PUBLIC_TRACK_URL: "https://courier.test/mnp/CNTracking" });
+    await run(first.fetchImpl, {
+      MNP_TRACK_URL: "https://courier.test/mnp/Tracking/Bulk_Consignment_Tracking_New",
+      MNP_USERNAME: "fixture-mnp-user",
+      MNP_PASSWORD: "fixture-mnp-password",
+    });
     const mid = await client.query<{ id: string; status: string }>(
       `SELECT id::text AS id, status::text AS status FROM shipments WHERE id IN ($1::bigint, $2::bigint)`,
       [failShipment, returnShipment],
@@ -1708,34 +1778,39 @@ describe("courier tracking sync", { skip: databaseUrl ? false : "DATABASE_URL is
     assert.equal((await orderState(returnOrder))?.flagged, false);
 
     const finished = createFetch((call) => {
-      const cn = new URL(call.url).searchParams.get("consignment") ?? "";
-      if (cn !== "564152610002497") {
-        return { status: 200, body: JSON.stringify(payloads[cn] ?? []) };
-      }
+      assert.equal(call.method, "POST");
+      const body = JSON.parse(call.body ?? "{}") as { Consignments?: string[] };
+      const details = (body.Consignments ?? []).flatMap((cn) => {
+        if (cn === "564152610002497") {
+          return [
+            {
+              ConsignmentNumber: "564152610002497",
+              CNTrackingDetail: [
+                {
+                  TrackingTagID: "15",
+                  TransactionTime: "12/29/2026 12:08:02",
+                  Location: "MULTAN",
+                  TrackingStatus: "Return to Vendor/Return to Shipper",
+                },
+              ],
+            },
+          ];
+        }
+        const payload = payloads[cn];
+        if (!Array.isArray(payload)) return [];
+        const row = payload[0] as { tracking_Details?: unknown[] };
+        return row.tracking_Details ?? [];
+      });
       return {
         status: 200,
-        body: JSON.stringify([
-          {
-            isSuccess: "true",
-            message: "Consignment Number Valid",
-            tracking_Details: [
-              {
-                ConsignmentNumber: "564152610002497",
-                CNTrackingDetail: [
-                  {
-                    TrackingTagID: "15",
-                    TransactionTime: "12/29/2026 12:08:02",
-                    Location: "MULTAN",
-                    TrackingStatus: "Return to Vendor/Return to Shipper",
-                  },
-                ],
-              },
-            ],
-          },
-        ]),
+        body: JSON.stringify([{ isSuccess: "true", message: "Consignment Number Valid", tracking_Details: details }]),
       };
     });
-    await run(finished.fetchImpl, { MNP_PUBLIC_TRACK_URL: "https://courier.test/mnp/CNTracking" });
+    await run(finished.fetchImpl, {
+      MNP_TRACK_URL: "https://courier.test/mnp/Tracking/Bulk_Consignment_Tracking_New",
+      MNP_USERNAME: "fixture-mnp-user",
+      MNP_PASSWORD: "fixture-mnp-password",
+    });
     const after = await client.query<{ status: string }>(
       `SELECT status::text AS status FROM shipments WHERE id = $1::bigint`,
       [returnShipment],

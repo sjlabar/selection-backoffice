@@ -42,11 +42,11 @@ export function readCourierCredentials(
   };
 }
 
-// Documented prefix for M&P public tracking. No USERNAME or PASSWORD is read.
-export const MNP_PUBLIC_CREDENTIAL_REF = "MNP_PUBLIC";
+// Documented prefix for M&P. Tracking reads MNP_USERNAME and MNP_PASSWORD.
+export const MNP_CREDENTIAL_REF = "MNP";
 
-// Tracking may run without M&P API credentials. Booking still uses
-// readCourierCredentials and needs USERNAME and PASSWORD.
+// Tracking falls back to the public CN lookup when M&P username and password
+// are both unset. Booking still uses readCourierCredentials and needs both.
 export function readCourierTrackingCredentials(
   code: string,
   ref: string,

@@ -241,7 +241,7 @@ Env vars, with no real values in the repo. `PREFIX` is `courier_accounts.api_cre
 - `PREFIX_TOKEN` — PostEx.
 - `PREFIX_API_KEY` — Trax.
 - `PREFIX_CLIENT_ID`, `PREFIX_CLIENT_SECRET` — TCS. The sync exchanges these for a bearer token and does not store the token.
-- `PREFIX_USERNAME`, `PREFIX_PASSWORD` — M&P, once M&P has issued API credentials. Until then, set the account prefix to `MNP_PUBLIC` and leave those two variables unset. Tracking then uses the public CN lookup and does not skip the account. Booking still needs a username and password, and booking stays off.
+- `PREFIX_USERNAME`, `PREFIX_PASSWORD` — M&P. Set the account prefix to `MNP` and set `MNP_USERNAME` and `MNP_PASSWORD`. Tracking then POSTs bulk tracking with `AccountNo` from the courier account. If both variables are unset, tracking falls back to the public CN lookup. Booking still needs the username and password, and booking stays off.
 - `COURIER_CRON_SECRET` — shared secret for `GET` or `POST /api/couriers/cron/tracking`. Hostinger cron can call that URL. The secret may be sent as `X-Courier-Cron-Secret`, `Authorization: Bearer …`, or `?secret=`. If the variable is missing, the endpoint refuses and does not run. A second call while a run is in progress returns 409. The handler stops at 90 seconds so Hostinger's 120-second Node.js request limit does not leave the lock held. A leftover `running` row is closed on the next call once the lock is free.
 
 Hostinger cron, every 15 or 30 minutes, with no shell on the app:
@@ -265,8 +265,8 @@ Optional URL overrides. Leave them unset to use the default. Several defaults ar
 - `TRAX_TRACK_URL` — default `https://sonic.pk/api/shipment/track`. TODO-verify: path, `tracking_number` plus `type=0`, the `Authorization` header (the key, not Bearer), and `details.tracking_history`. sonic.pk is Trax's merchant platform. Sonic and Trax are the same courier, so a Sonic-labelled parcel is tracked with this adapter and account `002272`. One CN per call.
 - `TCS_AUTH_URL` — default `https://ociconnect.tcscourier.com/auth/api/auth`.
 - `TCS_TRACK_URL` — default `https://ociconnect.tcscourier.com/tracking/api/Tracking/GetDynamicTrackDetail`. The COD API guide says GET with a JSON body `{ "consignee": ["CN"] }`. TODO-verify: GET versus POST, and whether more than one CN is accepted. This sends one.
-- `MNP_PUBLIC_TRACK_URL` — default `https://tracking.mulphilog.com.pk/api/CNTracking`. GET with `consignment` and `id=4`. Used when the account prefix has no `PREFIX_USERNAME` and `PREFIX_PASSWORD`. One CN per call, three at a time.
-- `MNP_TRACK_URL` — default `https://mnpcourier.com/mycodapi/api/Tracking/Bulk_Consignment_Tracking_New`. POST `{ Username, Password, AccountNo, Consignments }` with up to 200 CNs. Used when the prefix username and password are set. `AccountNo` is the courier account number.
+- `MNP_TRACK_URL` — default `https://mnpcourier.com/mycodapi/api/Tracking/Bulk_Consignment_Tracking_New`. POST `{ Username, Password, AccountNo, Consignments }` with up to 200 CNs. Primary path when `MNP_USERNAME` and `MNP_PASSWORD` are set. `AccountNo` is the courier account number (`18A675`). Event time is `TransactionTime` (`MM/dd/yyyy HH:mm:ss`, Asia/Karachi). `BookingDate` (`dd Mon yyyy`) and payment fields are not used.
+- `MNP_PUBLIC_TRACK_URL` — default `https://tracking.mulphilog.com.pk/api/CNTracking`. GET with `consignment` and `id=4`. Fallback only when the prefix username and password are unset. One CN per call, three at a time.
 
 The example seed stores one tracking event and one unknown wording, `Hub scan pending review`, on `M-9001`, plus a sync run whose note starts with `EXAMPLE:`. No courier was called. Remove them with `pnpm db:purge-example`. Tests use fake payloads and a mocked `fetch`. They do not call a courier.
 

@@ -14,10 +14,11 @@ import {
   type TrackShipmentResult,
 } from "@/lib/couriers/types";
 
-// Public single-CN tracking. No username or password. id is always 4.
-export const MNP_PUBLIC_TRACK_URL = "https://tracking.mulphilog.com.pk/api/CNTracking";
-// Authenticated bulk tracking. Up to 200 CNs. Credentials go in the JSON body.
+// Authenticated bulk tracking is the primary path. Up to 200 CNs.
+// Credentials go in the JSON body. AccountNo is the courier account number.
 export const MNP_TRACK_URL = "https://mnpcourier.com/mycodapi/api/Tracking/Bulk_Consignment_Tracking_New";
+// Public single-CN tracking. Used only when username and password are unset.
+export const MNP_PUBLIC_TRACK_URL = "https://tracking.mulphilog.com.pk/api/CNTracking";
 export const MNP_BULK_LIMIT = 200;
 // Public calls stay polite: a few at a time, with the shared timeout and retries.
 export const MNP_PUBLIC_CONCURRENCY = 3;
@@ -77,6 +78,8 @@ function eventsFromDetail(cn: string, detail: Record<string, unknown>): Normaliz
     const row = asRecord(item);
     if (!row) continue;
     const raw = textField(row, ["TrackingStatus", "trackingStatus"]);
+    // TransactionTime is MM/dd/yyyy. BookingDate on the parent is dd Mon yyyy
+    // and is not used. PaymentID, AmountPaid, and the invoice list are ignored.
     const eventAt = parseMnpTimestamp(textField(row, ["TransactionTime", "transactionTime"]));
     if (!raw || !eventAt) continue;
     events.push({
