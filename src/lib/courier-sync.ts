@@ -508,7 +508,9 @@ async function syncAccount(
     }
   }
 
-  const failedCalls = results.filter((result) => result.error).length;
+  const failedCalls = results.filter(
+    (result) => result.error && !/no tracking history/i.test(result.error),
+  ).length;
   let status: AccountOutcome["status"] = "finished";
   if (stoppedEarly) {
     status = results.length === 0 ? "failed" : "partial";

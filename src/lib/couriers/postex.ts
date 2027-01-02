@@ -1,6 +1,6 @@
 import { codNumber, httpFailure, labelFromRecord, readOptionalLabel, runCourierCall } from "@/lib/couriers/call";
-import { asRecord, createTrackLimiter, listField, readJson, redactSecrets, textField } from "@/lib/couriers/http";
-import { parsePktTimestamp, trackingUrl } from "@/lib/couriers/time";
+import { asRecord, courierFetch, createTrackLimiter, listField, readJson, redactSecrets, textField } from "@/lib/couriers/http";
+import { parsePostexTimestamp, trackingUrl } from "@/lib/couriers/time";
 import {
   CourierHttpError,
   type BookShipmentInput,
@@ -15,11 +15,12 @@ import {
 } from "@/lib/couriers/types";
 
 // GET /order/v1/track-bulk-order with header `token` and query TrackingNumbers.
-// The v4.1.9 guide describes a JSON body; public clients say the API wants the query.
-// TODO-verify: TrackingNumbers query versus a JSON body, and the history field names.
-// TODO-verify: updatedAt timezone. A value with no zone is read as Asia/Karachi.
-// TODO-verify: the batch cap. A public client says 10, so this sends 10.
+// Live bulk rows are { trackingNumber, message, trackingResponse }. History sits
+// on trackingResponse.transactionStatusHistory. A public client caps a call at 10.
 export const POSTEX_TRACK_URL = "https://api.postex.pk/services/integration/api/order/v1/track-bulk-order";
+// Single-CN track. Used when a bulk row has no history. dist is the journey.
+export const POSTEX_TRACK_ORDER_URL = "https://api.postex.pk/services/integration/api/order/v1/track-order";
+export const POSTEX_TRACK_CONCURRENCY = 3;
 
 // Public merchant API. TODO-verify these paths against the v4.1.9 guide.
 // TODO-verify: invoiceDivision (default 1), pickupAddressCode, and cancel PUT versus POST.
@@ -31,20 +32,29 @@ export const POSTEX_LABEL_URL = "https://api.postex.pk/services/integration/api/
 
 const BATCH = 10;
 
+function packetBody(packet: Record<string, unknown>): Record<string, unknown> {
+  return asRecord(packet.trackingResponse) ?? packet;
+}
+
 function historyEvents(cn: string, packet: Record<string, unknown>): TrackShipmentResult {
-  const history = listField(packet, ["transactionStatusHistory", "trackingHistory", "trackingResponse"]);
+  const body = packetBody(packet);
+  const history = listField(body, ["transactionStatusHistory", "trackingHistory"]);
   const events: NormalizedTrackingEvent[] = [];
   for (const item of history) {
     const row = asRecord(item);
     if (!row) continue;
-    const raw = textField(row, ["transactionStatusMessage", "status", "orderStatus"]);
-    const eventAt = parsePktTimestamp(textField(row, ["updatedAt", "dateTime", "transactionDate"]));
+    const raw =
+      textField(row, ["transactionStatusMessage", "status", "orderStatus"]) ??
+      textField(row, ["transactionStatusMessageCode"]);
+    const eventAt = parsePostexTimestamp(
+      textField(row, ["updatedAt", "modifiedDatetime", "createdDatetime", "dateTime", "transactionDate"]),
+    );
     if (!raw || !eventAt) continue;
     events.push({
       cn,
       eventAt,
       courierStatusRaw: raw,
-      location: textField(row, ["location", "city"]),
+      location: textField(row, ["location", "city", "cityName"]),
     });
   }
   if (events.length === 0) {
@@ -67,6 +77,72 @@ function packetsOf(parsed: Record<string, unknown>): Record<string, unknown>[] {
     return [one];
   }
   return [];
+}
+
+function packetCn(packet: Record<string, unknown>): string | null {
+  return (
+    textField(packet, ["trackingNumber", "tracking_number", "cn"]) ??
+    textField(packetBody(packet), ["trackingNumber", "tracking_number", "cn"])
+  );
+}
+
+async function mapPool<T, R>(items: readonly T[], concurrency: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  async function worker(): Promise<void> {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      const item = items[index];
+      if (item === undefined) return;
+      out[index] = await fn(item);
+    }
+  }
+  const workers = Math.max(1, Math.min(concurrency, items.length || 1));
+  await Promise.all(Array.from({ length: items.length === 0 ? 0 : workers }, () => worker()));
+  return out;
+}
+
+async function trackOne(
+  cn: string,
+  secrets: CourierSecrets,
+  ctx: TrackContext,
+): Promise<TrackShipmentResult> {
+  if (ctx.deadlineAt != null && Date.now() >= ctx.deadlineAt) {
+    return { cn, events: [], error: "The sync stopped at the time limit. The next run continues." };
+  }
+  let base = "";
+  try {
+    base = trackingUrl(ctx.env, "POSTEX_TRACK_ORDER_URL", POSTEX_TRACK_ORDER_URL);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "POSTEX_TRACK_ORDER_URL is not a valid URL.";
+    return { cn, events: [], error: message };
+  }
+  try {
+    const response = await courierFetch(ctx, {
+      url: `${base.replace(/\/$/, "")}/${encodeURIComponent(cn)}`,
+      method: "GET",
+      headers: { token: secrets.values.TOKEN ?? "", accept: "application/json" },
+    });
+    if (response.status < 200 || response.status >= 300) {
+      return { cn, events: [], error: `PostEx tracking returned HTTP ${response.status}.` };
+    }
+    const parsed = asRecord(readJson(response.text));
+    if (!parsed) return { cn, events: [], error: "PostEx tracking response was not JSON." };
+    const code = textField(parsed, ["statusCode"]);
+    if (code && code !== "200") {
+      return {
+        cn,
+        events: [],
+        error: redactSecrets(textField(parsed, ["statusMessage", "message"]) ?? "PostEx rejected the tracking request.", secrets.secretValues),
+      };
+    }
+    const packet = packetsOf(parsed)[0] ?? asRecord(parsed.dist) ?? parsed;
+    return historyEvents(cn, packet);
+  } catch (error) {
+    const message = error instanceof CourierHttpError ? error.message : "PostEx tracking request failed.";
+    return { cn, events: [], error: redactSecrets(message, secrets.secretValues) };
+  }
 }
 
 function postexOk(parsed: Record<string, unknown>): boolean {
@@ -261,17 +337,21 @@ export const postexAdapter: CourierTrackingAdapter = {
     const packets = packetsOf(parsed);
     const byCn = new Map<string, Record<string, unknown>>();
     for (const packet of packets) {
-      const track = textField(packet, ["trackingNumber", "tracking_number", "cn"]);
+      const track = packetCn(packet);
       if (track) byCn.set(track.toUpperCase(), packet);
     }
-    if (packets.length === 1 && cns.length === 1 && byCn.size === 0) {
-      return [historyEvents(cns[0] ?? "", packets[0] ?? {})];
-    }
-    return cns.map((cn) => {
-      const packet = byCn.get(cn.toUpperCase());
+    const initial = cns.map((cn) => {
+      const packet = byCn.get(cn.toUpperCase()) ?? (packets.length === 1 && cns.length === 1 ? packets[0] : undefined);
       if (!packet) return { cn, events: [], error: "PostEx did not return this CN." };
       return historyEvents(cn, packet);
     });
+    const missing = initial.filter(
+      (result) => result.events.length === 0 && result.error === "PostEx returned no tracking history for this CN.",
+    );
+    if (missing.length === 0) return initial;
+    const filled = await mapPool(missing, POSTEX_TRACK_CONCURRENCY, (result) => trackOne(result.cn, secrets, ctx));
+    const byFilled = new Map(filled.map((result) => [result.cn.toUpperCase(), result]));
+    return initial.map((result) => byFilled.get(result.cn.toUpperCase()) ?? result);
   },
   bookShipment: postexBook,
   cancelBooking: postexCancel,
